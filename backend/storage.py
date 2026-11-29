@@ -119,23 +119,23 @@ def _month_range(since, until):
 # =====================================
 
 
-
 def save_accounts(accounts):
     """
-    Lưu tài khoản hiện tại và bảo toàn lịch sử tài khoản
-    đã từng xuất hiện trong Meta Access Token.
+    Lưu danh sách tài khoản hiện tại và bảo toàn lịch sử.
 
-    Chỉ gọi hàm này sau khi get_ad_accounts()
-    hoàn thành thành công toàn bộ phân trang.
+    Chỉ gọi sau khi Meta API hoàn thành toàn bộ phân trang.
     """
+
+    if not isinstance(accounts, list):
+        raise RuntimeError(
+            "Danh sách tài khoản Meta không hợp lệ."
+        )
 
     now = datetime.now(timezone.utc).isoformat()
 
     old_payload = _read_json(
         ACCOUNTS_DATA_FILE,
-        {
-            "accounts": [],
-        },
+        {"accounts": []},
     )
 
     if not isinstance(old_payload, dict):
@@ -151,15 +151,26 @@ def save_accounts(accounts):
     previous_map = {}
 
     for item in old_accounts:
+
         if not isinstance(item, dict):
-            continue
+            raise RuntimeError(
+                "accounts.json chứa bản ghi tài khoản không hợp lệ."
+            )
 
         account_id = str(item.get("account_id", ""))
 
-        if account_id:
-            previous_map[account_id] = item
+        if not re.fullmatch(r"[0-9]+", account_id):
+            raise RuntimeError(
+                f"Account ID cũ không hợp lệ: {account_id}"
+            )
 
-    
+        if account_id in previous_map:
+            raise RuntimeError(
+                f"Account ID bị trùng trong accounts.json: {account_id}"
+            )
+
+        previous_map[account_id] = item
+
     current_map = {}
 
     for account in accounts:
@@ -178,6 +189,14 @@ def save_accounts(accounts):
                 f"Account ID không hợp lệ: {account_id}"
             )
 
+        if account_id in current_map:
+            if current_map[account_id] != account:
+                raise RuntimeError(
+                    f"Meta trả về dữ liệu khác nhau cho "
+                    f"cùng tài khoản: {account_id}"
+                )
+            continue
+
         old = previous_map.get(account_id, {})
 
         current = dict(old)
@@ -195,16 +214,14 @@ def save_accounts(accounts):
 
         current_map[account_id] = current
 
-    # Bảo vệ dữ liệu nếu Meta trả về danh sách rỗng.
+    # Không cho phép danh sách rỗng ghi đè lịch sử.
     if previous_map and not current_map:
         raise RuntimeError(
             "Meta API trả về 0 tài khoản trong khi "
             "trước đó vẫn có tài khoản. "
-            "Không cập nhật accounts.json để tránh "
-            "đánh dấu nhầm toàn bộ tài khoản mất quyền."
+            "Không cập nhật accounts.json."
         )
 
-    # Giữ lại tài khoản cũ không còn trong Token.
     merged_map = dict(current_map)
 
     for account_id, old in previous_map.items():
@@ -216,8 +233,6 @@ def save_accounts(accounts):
 
         removed["account_id"] = account_id
         removed["access_status"] = "REMOVED_FROM_TOKEN"
-
-        # Chỉ ghi nhận thời điểm mất quyền lần đầu.
         removed["removed_at"] = (
             old.get("removed_at") or now
         )
@@ -236,15 +251,10 @@ def save_accounts(accounts):
 
     payload = {
         "updated_at": now,
-
-        # Giữ total_accounts là số tài khoản hiện tại
-        # để hạn chế ảnh hưởng đến Dashboard cũ.
         "total_accounts": active_count,
-
         "active_accounts": active_count,
         "removed_accounts": removed_count,
         "total_known_accounts": len(all_accounts),
-
         "accounts": all_accounts,
     }
 
