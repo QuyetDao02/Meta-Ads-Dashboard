@@ -118,28 +118,111 @@ def _month_range(since, until):
 # ACCOUNT STORAGE
 # =====================================
 
-def save_accounts(accounts):
-    account_map = {}
 
-    for account in accounts:
-        account_id = str(
-            account.get("account_id", "")
+def save_accounts(accounts):
+    """
+    Lưu tài khoản hiện tại và bảo toàn lịch sử tài khoản
+    đã từng xuất hiện trong Meta Access Token.
+
+    Chỉ gọi hàm này sau khi get_ad_accounts()
+    hoàn thành thành công toàn bộ phân trang.
+    """
+
+    now = datetime.now(timezone.utc).isoformat()
+
+    old_payload = _read_json(
+        ACCOUNTS_DATA_FILE,
+        {
+            "accounts": [],
+        },
+    )
+
+    if not isinstance(old_payload, dict):
+        raise RuntimeError("accounts.json không hợp lệ.")
+
+    old_accounts = old_payload.get("accounts", [])
+
+    if not isinstance(old_accounts, list):
+        raise RuntimeError(
+            "accounts.json: accounts phải là danh sách."
         )
 
+    previous_map = {}
+
+    for item in old_accounts:
+        if not isinstance(item, dict):
+            continue
+
+        account_id = str(item.get("account_id", ""))
+
         if account_id:
-            account_map[account_id] = account
+            previous_map[account_id] = item
+
+    current_map = {}
+
+    for account in accounts:
+        account_id = str(account.get("account_id", ""))
+
+        if not account_id:
+            continue
+
+        old = previous_map.get(account_id, {})
+
+        current = dict(old)
+        current.update(account)
+
+        current["account_id"] = account_id
+        current["access_status"] = "ACTIVE"
+        current["first_seen_at"] = (
+            old.get("first_seen_at") or now
+        )
+        current["last_seen_at"] = now
+        current["removed_at"] = None
+
+        current_map[account_id] = current
+
+    # Giữ lại tài khoản cũ không còn trong Token.
+    merged_map = dict(current_map)
+
+    for account_id, old in previous_map.items():
+
+        if account_id in current_map:
+            continue
+
+        removed = dict(old)
+
+        removed["account_id"] = account_id
+        removed["access_status"] = "REMOVED_FROM_TOKEN"
+
+        # Chỉ ghi nhận thời điểm mất quyền lần đầu.
+        removed["removed_at"] = (
+            old.get("removed_at") or now
+        )
+
+        merged_map[account_id] = removed
+
+    all_accounts = sorted(
+        merged_map.values(),
+        key=lambda item: str(
+            item.get("name", "")
+        ).lower(),
+    )
+
+    active_count = len(current_map)
+    removed_count = len(all_accounts) - active_count
 
     payload = {
-        "updated_at": datetime.now(
-            timezone.utc
-        ).isoformat(),
-        "total_accounts": len(account_map),
-        "accounts": sorted(
-            account_map.values(),
-            key=lambda item: str(
-                item.get("name", "")
-            ).lower(),
-        ),
+        "updated_at": now,
+
+        # Giữ total_accounts là số tài khoản hiện tại
+        # để hạn chế ảnh hưởng đến Dashboard cũ.
+        "total_accounts": active_count,
+
+        "active_accounts": active_count,
+        "removed_accounts": removed_count,
+        "total_known_accounts": len(all_accounts),
+
+        "accounts": all_accounts,
     }
 
     _atomic_write_json(
@@ -148,8 +231,11 @@ def save_accounts(accounts):
     )
 
     logger.info(
-        "Đã lưu danh sách %s tài khoản.",
-        len(account_map),
+        "Đã cập nhật danh sách tài khoản: "
+        "ACTIVE=%s | REMOVED_FROM_TOKEN=%s | TOTAL=%s",
+        active_count,
+        removed_count,
+        len(all_accounts),
     )
 
 
