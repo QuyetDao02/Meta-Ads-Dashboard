@@ -4,8 +4,8 @@ name: Meta Ads Dashboard - Full Sync
 on:
   workflow_dispatch:
 
-  # schedule:
-  #   - cron: "*/59 * * * *"
+  schedule:
+    - cron: "*/59 * * * *"
 
 permissions:
   contents: write
@@ -39,6 +39,7 @@ jobs:
       MAX_RETRIES: "10"
       REQUEST_TIMEOUT: "90"
       PYTHONUNBUFFERED: "1"
+      AUDIT_LOOKBACK_DAYS: "5"
 
     steps:
       - name: Checkout repository
@@ -124,6 +125,7 @@ jobs:
       MAX_RETRIES: "10"
       REQUEST_TIMEOUT: "90"
       PYTHONUNBUFFERED: "1"
+      AUDIT_LOOKBACK_DAYS: "5"
 
     steps:
       - name: Checkout repository
@@ -209,6 +211,7 @@ jobs:
       MAX_RETRIES: "10"
       REQUEST_TIMEOUT: "90"
       PYTHONUNBUFFERED: "1"
+      AUDIT_LOOKBACK_DAYS: "5"
 
     steps:
       - name: Checkout repository
