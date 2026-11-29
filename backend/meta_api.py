@@ -6,6 +6,7 @@ import time
 from typing import Iterator, List, Optional
 from urllib.parse import parse_qs, urlsplit
 import requests
+import re
 
 from config import (
     API_PAGE_LIMIT,
@@ -363,6 +364,7 @@ class MetaAPIClient:
     # GET AD ACCOUNTS
     # =====================================
 
+    
     def get_ad_accounts(self) -> List[dict]:
 
         fields = (
@@ -372,6 +374,7 @@ class MetaAPIClient:
 
         url = f"{GRAPH_API_BASE}/me/adaccounts"
 
+        # Chỉ nhận kết quả sau khi phân trang hoàn tất.
         accounts = list(
             self._paginate(
                 url,
@@ -388,26 +391,38 @@ class MetaAPIClient:
 
             account_id = account.get("account_id")
 
-            if not account_id:
-                raw_id = account.get("id", "")
-                account_id = raw_id.replace("act_", "")
+            if account_id is None or account_id == "":
+                raw_id = str(account.get("id") or "")
 
-            if account_id:
-                account_id = str(account_id)
+                if raw_id.startswith("act_"):
+                    account_id = raw_id[4:]
+                else:
+                    account_id = raw_id
 
-                account["account_id"] = account_id
-                account["id"] = f"act_{account_id}"
+            account_id = str(account_id)
 
-                unique[account_id] = account
+            # Kiểm tra Account ID phải là chuỗi số.
+            if not re.fullmatch(r"[0-9]+", account_id):
+                raise MetaAPIError(
+                    "Meta trả về tài khoản có ID không hợp lệ. "
+                    "Không cập nhật danh sách tài khoản để "
+                    "tránh đánh dấu nhầm tài khoản mất quyền."
+                )
+
+            account["account_id"] = account_id
+            account["id"] = f"act_{account_id}"
+
+            unique[account_id] = account
 
         result = list(unique.values())
 
         logger.info(
-            "Tìm thấy %s tài khoản quảng cáo.",
+            "Tìm thấy %s tài khoản quảng cáo hợp lệ.",
             len(result),
         )
 
         return result
+
 
     # =====================================
     # INSIGHT FIELDS
