@@ -449,6 +449,16 @@ def update_ads(
 
         existing_rows = payload.get("data", [])
 
+        if not isinstance(existing_rows, list):
+            raise RuntimeError(
+                f"Trường data không hợp lệ: {path}"
+            )
+        
+        for row in existing_rows:
+            if not isinstance(row, dict):
+                raise RuntimeError(
+                    f"Bản ghi dữ liệu cũ không hợp lệ: {path}"
+                )
         total_before += len(existing_rows)
 
         merged = {}
