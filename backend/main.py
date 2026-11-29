@@ -350,14 +350,23 @@ def run_initial_sync(
             tasks[task_index]
         )
 
-        account = account_map.get(account_id)
 
+        account = account_map.get(account_id)
+        
         if account is None:
-            raise RuntimeError(
-                f"Tài khoản {account_id} không còn "
-                "trong danh sách tài khoản truy cập được. "
-                "Không thể tiếp tục tiến độ lịch sử."
+            logger.warning(
+                "Bỏ qua đồng bộ lịch sử: account=%s "
+                "không còn trong Token. Giữ nguyên dữ liệu cũ.",
+                account_id,
             )
+        
+            task_index += 1
+            state["initial_sync_task_index"] = task_index
+            state["initial_sync_tasks_total"] = total_tasks
+        
+            save_sync_state(state)
+            continue
+
 
         rows_count, updated_at = process_task(
             client=client,
@@ -492,13 +501,23 @@ def run_incremental_sync(
 
         account_id, level = tasks[task_index]
 
-        account = account_map.get(account_id)
 
+        account = account_map.get(account_id)
+        
         if account is None:
-            raise RuntimeError(
-                f"Tài khoản {account_id} không còn "
-                "trong danh sách truy cập được."
+            logger.warning(
+                "Bỏ qua đồng bộ định kỳ: account=%s "
+                "không còn trong Token. Giữ nguyên dữ liệu cũ.",
+                account_id,
             )
+        
+            task_index += 1
+            state["incremental_task_index"] = task_index
+            state["incremental_tasks_total"] = total_tasks
+        
+            save_sync_state(state)
+            continue
+
 
         rows_count, updated_at = process_task(
             client=client,
@@ -662,15 +681,24 @@ def run_recent_audit(
         if elapsed >= PROCESS_BUDGET_SECONDS:
             break
 
+                
         account_id, level = tasks[task_index]
-
         account = account_map.get(account_id)
-
+        
         if account is None:
-            raise RuntimeError(
-                f"Tài khoản {account_id} không còn "
-                "quyền truy cập. Audit bị dừng."
+            logger.warning(
+                "Bỏ qua audit: account=%s | level=%s "
+                "không còn trong Token. Giữ nguyên dữ liệu cũ.",
+                account_id,
+                level,
             )
+        
+            task_index += 1
+            state["audit_task_index"] = task_index
+        
+            save_sync_state(state)
+            continue
+
 
         logger.info(
             "Đang audit: account=%s | level=%s | %s đến %s",
