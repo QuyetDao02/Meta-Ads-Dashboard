@@ -159,13 +159,24 @@ def save_accounts(accounts):
         if account_id:
             previous_map[account_id] = item
 
+    
     current_map = {}
 
     for account in accounts:
-        account_id = str(account.get("account_id", ""))
 
-        if not account_id:
-            continue
+        if not isinstance(account, dict):
+            raise RuntimeError(
+                "Dữ liệu tài khoản Meta không hợp lệ."
+            )
+
+        account_id = str(
+            account.get("account_id", "")
+        )
+
+        if not re.fullmatch(r"[0-9]+", account_id):
+            raise RuntimeError(
+                f"Account ID không hợp lệ: {account_id}"
+            )
 
         old = previous_map.get(account_id, {})
 
@@ -174,13 +185,24 @@ def save_accounts(accounts):
 
         current["account_id"] = account_id
         current["access_status"] = "ACTIVE"
+
         current["first_seen_at"] = (
             old.get("first_seen_at") or now
         )
+
         current["last_seen_at"] = now
         current["removed_at"] = None
 
         current_map[account_id] = current
+
+    # Bảo vệ dữ liệu nếu Meta trả về danh sách rỗng.
+    if previous_map and not current_map:
+        raise RuntimeError(
+            "Meta API trả về 0 tài khoản trong khi "
+            "trước đó vẫn có tài khoản. "
+            "Không cập nhật accounts.json để tránh "
+            "đánh dấu nhầm toàn bộ tài khoản mất quyền."
+        )
 
     # Giữ lại tài khoản cũ không còn trong Token.
     merged_map = dict(current_map)
