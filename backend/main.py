@@ -328,7 +328,15 @@ def run_initial_sync(
     task_index = int(
         state.get("initial_sync_task_index", 0)
     )
-
+    if task_index < 0 or task_index > total_tasks:
+        raise RuntimeError(
+            "Checkpoint đồng bộ lịch sử không hợp lệ."
+        )
+    
+    if not isinstance(account_ids, list):
+        raise RuntimeError(
+            "Danh sách tài khoản trong checkpoint lịch sử không hợp lệ."
+        )
     logger.info(
         "Tiến độ lịch sử: %s/%s tác vụ.",
         task_index,
@@ -482,7 +490,15 @@ def run_incremental_sync(
     task_index = int(
         state.get("incremental_task_index", 0)
     )
-
+    if task_index < 0 or task_index > total_tasks:
+        raise RuntimeError(
+            "Checkpoint đồng bộ định kỳ không hợp lệ."
+        )
+    
+    if not isinstance(account_ids, list):
+        raise RuntimeError(
+            "Danh sách tài khoản trong checkpoint định kỳ không hợp lệ."
+        )
     logger.info(
         "Đồng bộ định kỳ: %s đến %s",
         since,
@@ -634,6 +650,10 @@ def run_recent_audit(
     until = state["audit_until"]
 
     account_ids = state["audit_account_ids"]
+    if not isinstance(account_ids, list):
+        raise RuntimeError(
+            "Danh sách tài khoản trong checkpoint audit không hợp lệ."
+        )
 
     tasks = [
         (account_id, level)
