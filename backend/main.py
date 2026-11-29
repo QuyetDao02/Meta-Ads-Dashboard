@@ -18,6 +18,7 @@ from config import (
 
 from meta_api import MetaAPIClient
 from processor import normalize_insights
+
 from storage import (
     load_sync_state,
     save_sync_state,
@@ -41,21 +42,35 @@ CHUNK_DAYS = int(
     os.getenv("INITIAL_SYNC_CHUNK_DAYS", "7")
 )
 
-# Commit sau mỗi 50 tác vụ thành công.
 COMMIT_EVERY_TASKS = int(
     os.getenv("COMMIT_EVERY_TASKS", "50")
 )
 
-if COMMIT_EVERY_TASKS < 1:
-    raise ValueError("COMMIT_EVERY_TASKS phải lớn hơn 0.")
 AUDIT_LOOKBACK_DAYS = int(
     os.getenv("AUDIT_LOOKBACK_DAYS", "5")
 )
+
+
+if PROCESS_BUDGET_SECONDS < 1:
+    raise ValueError(
+        "PROCESS_BUDGET_SECONDS phải lớn hơn 0."
+    )
+
+if CHUNK_DAYS < 1:
+    raise ValueError(
+        "INITIAL_SYNC_CHUNK_DAYS phải lớn hơn 0."
+    )
+
+if COMMIT_EVERY_TASKS < 1:
+    raise ValueError(
+        "COMMIT_EVERY_TASKS phải lớn hơn 0."
+    )
 
 if AUDIT_LOOKBACK_DAYS < 1:
     raise ValueError(
         "AUDIT_LOOKBACK_DAYS phải lớn hơn 0."
     )
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -72,7 +87,7 @@ logger = logging.getLogger(__name__)
 
 def commit_progress():
     """
-    Commit và push hai file JSON lên GitHub.
+    Commit và push dữ liệu JSON lên GitHub.
 
     Chỉ thực hiện khi chạy trong GitHub Actions.
     """
@@ -84,7 +99,9 @@ def commit_progress():
         )
         return
 
-    logger.info("Bắt đầu commit dữ liệu lên GitHub...")
+    logger.info(
+        "Bắt đầu commit dữ liệu lên GitHub..."
+    )
 
     subprocess.run(
         [
@@ -106,6 +123,7 @@ def commit_progress():
         check=True,
     )
 
+    # Chỉ commit dữ liệu trong docs/data.
     subprocess.run(
         [
             "git",
@@ -115,14 +133,21 @@ def commit_progress():
         check=True,
     )
 
-    # Kiểm tra có dữ liệu thay đổi hay không.
+    # Kiểm tra có thay đổi hay không.
     result = subprocess.run(
-        ["git", "diff", "--cached", "--quiet"],
+        [
+            "git",
+            "diff",
+            "--cached",
+            "--quiet",
+        ],
         check=False,
     )
 
     if result.returncode == 0:
-        logger.info("Không có thay đổi cần commit.")
+        logger.info(
+            "Không có thay đổi cần commit."
+        )
         return
 
     if result.returncode != 1:
@@ -141,7 +166,7 @@ def commit_progress():
         check=True,
     )
 
-    # Đồng bộ với nhánh main trước khi push.
+    # Đồng bộ với GitHub trước khi push.
     subprocess.run(
         [
             "git",
@@ -153,7 +178,7 @@ def commit_progress():
         check=True,
     )
 
-    # Đẩy dữ liệu lên GitHub.
+    # Push dữ liệu.
     subprocess.run(
         [
             "git",
@@ -170,10 +195,98 @@ def commit_progress():
 
 
 # =====================================
+# CHECKPOINT VALIDATION
+# =====================================
+
+def validate_checkpoint_account_ids(
+    account_ids,
+    name,
+):
+    """
+    Kiểm tra danh sách tài khoản trong checkpoint.
+    """
+
+    if not isinstance(account_ids, list):
+        raise RuntimeError(
+            f"Danh sách tài khoản trong checkpoint "
+            f"{name} không hợp lệ."
+        )
+
+    for account_id in account_ids:
+
+        if (
+            not isinstance(account_id, str)
+            or not account_id.isascii()
+            or not account_id.isdigit()
+        ):
+            raise RuntimeError(
+                f"Account ID trong checkpoint {name} "
+                f"không hợp lệ: {account_id}"
+            )
+
+    if len(account_ids) != len(set(account_ids)):
+        raise RuntimeError(
+            f"Checkpoint {name} chứa Account ID bị trùng."
+        )
+
+
+def validate_checkpoint_task_index(
+    task_index,
+    total_tasks,
+    name,
+):
+    """
+    Kiểm tra vị trí tác vụ trong checkpoint.
+    """
+
+    if task_index < 0 or task_index > total_tasks:
+        raise RuntimeError(
+            f"Checkpoint {name} không hợp lệ."
+        )
+
+
+def validate_checkpoint_total(
+    state,
+    key,
+    total_tasks,
+    name,
+):
+    """
+    Kiểm tra tổng số tác vụ đã lưu có thay đổi hay không.
+    """
+
+    saved_total = state.get(key)
+
+    if saved_total is None:
+        return
+
+    try:
+        saved_total = int(saved_total)
+
+    except (TypeError, ValueError):
+        raise RuntimeError(
+            f"Tổng số tác vụ trong checkpoint {name} "
+            f"không hợp lệ."
+        )
+
+    if saved_total != total_tasks:
+        raise RuntimeError(
+            f"Số lượng tác vụ {name} đã thay đổi. "
+            f"Checkpoint cũ={saved_total}, "
+            f"hiện tại={total_tasks}. "
+            f"Không tự động tiếp tục để tránh sai tiến độ."
+        )
+
+
+# =====================================
 # DATE HELPERS
 # =====================================
 
-def build_date_chunks(since, until, chunk_days=7):
+def build_date_chunks(
+    since,
+    until,
+    chunk_days=7,
+):
     """
     Chia khoảng thời gian thành các đoạn ngày liên tiếp.
     """
@@ -181,7 +294,18 @@ def build_date_chunks(since, until, chunk_days=7):
     start = date.fromisoformat(since)
     end = date.fromisoformat(until)
 
+    if chunk_days < 1:
+        raise ValueError(
+            "chunk_days phải lớn hơn 0."
+        )
+
+    if start > end:
+        raise ValueError(
+            "Ngày bắt đầu không được lớn hơn ngày kết thúc."
+        )
+
     chunks = []
+
     current = start
 
     while current <= end:
@@ -191,10 +315,12 @@ def build_date_chunks(since, until, chunk_days=7):
             end,
         )
 
-        chunks.append((
-            current.isoformat(),
-            chunk_end.isoformat(),
-        ))
+        chunks.append(
+            (
+                current.isoformat(),
+                chunk_end.isoformat(),
+            )
+        )
 
         current = chunk_end + timedelta(days=1)
 
@@ -202,6 +328,10 @@ def build_date_chunks(since, until, chunk_days=7):
 
 
 def get_account_map(accounts):
+    """
+    Tạo dictionary để tra cứu tài khoản nhanh.
+    """
+
     return {
         str(account["account_id"]): account
         for account in accounts
@@ -212,15 +342,17 @@ def get_account_map(accounts):
 # PROCESS ONE TASK
 # =====================================
 
-
 def process_task(
     client,
     account,
     level,
     since,
     until,
-    accounts=None,
 ):
+    """
+    Lấy dữ liệu Meta, chuẩn hóa và lưu JSON.
+    """
+
     account_id = account["account_id"]
 
     logger.info(
@@ -244,7 +376,6 @@ def process_task(
         level=level,
     )
 
-    # Chỉ cập nhật các file tháng liên quan.
     updated_at = update_ads(
         account=account,
         new_rows=normalized_rows,
@@ -263,7 +394,6 @@ def process_task(
     return len(normalized_rows), updated_at
 
 
-
 # =====================================
 # INITIAL SYNC
 # =====================================
@@ -274,6 +404,15 @@ def run_initial_sync(
     state,
     start_time,
 ):
+    """
+    Đồng bộ dữ liệu lịch sử.
+
+    - Chia nhỏ theo từng khoảng ngày.
+    - Lưu checkpoint sau mỗi tác vụ.
+    - Tạm dừng an toàn khi hết thời gian.
+    - Không xóa dữ liệu cũ nếu tài khoản biến mất.
+    """
+
     account_map = get_account_map(accounts)
 
     # Khởi tạo tiến độ lần đầu.
@@ -281,10 +420,13 @@ def run_initial_sync(
 
         since, until = initial_date_range()
 
-        account_ids = sorted(account_map.keys())
+        account_ids = sorted(
+            account_map.keys()
+        )
 
         state["initial_sync_since"] = since
         state["initial_sync_until"] = until
+
         state["initial_sync_account_ids"] = account_ids
         state["initial_sync_task_index"] = 0
 
@@ -301,6 +443,11 @@ def run_initial_sync(
 
     account_ids = state["initial_sync_account_ids"]
 
+    validate_checkpoint_account_ids(
+        account_ids,
+        "đồng bộ lịch sử",
+    )
+
     chunks = build_date_chunks(
         since,
         until,
@@ -309,34 +456,41 @@ def run_initial_sync(
 
     tasks = []
 
-    # Thứ tự tác vụ được giữ cố định.
+    # Giữ cố định thứ tự tác vụ trong chu kỳ.
     for account_id in account_ids:
 
         for level in AD_LEVELS:
 
             for chunk_since, chunk_until in chunks:
 
-                tasks.append((
-                    account_id,
-                    level,
-                    chunk_since,
-                    chunk_until,
-                ))
+                tasks.append(
+                    (
+                        account_id,
+                        level,
+                        chunk_since,
+                        chunk_until,
+                    )
+                )
 
     total_tasks = len(tasks)
+
+    validate_checkpoint_total(
+        state,
+        "initial_sync_tasks_total",
+        total_tasks,
+        "đồng bộ lịch sử",
+    )
 
     task_index = int(
         state.get("initial_sync_task_index", 0)
     )
-    if task_index < 0 or task_index > total_tasks:
-        raise RuntimeError(
-            "Checkpoint đồng bộ lịch sử không hợp lệ."
-        )
-    
-    if not isinstance(account_ids, list):
-        raise RuntimeError(
-            "Danh sách tài khoản trong checkpoint lịch sử không hợp lệ."
-        )
+
+    validate_checkpoint_task_index(
+        task_index,
+        total_tasks,
+        "đồng bộ lịch sử",
+    )
+
     logger.info(
         "Tiến độ lịch sử: %s/%s tác vụ.",
         task_index,
@@ -348,33 +502,37 @@ def run_initial_sync(
 
     while task_index < total_tasks:
 
-        # Chừa thời gian để commit dữ liệu.
         elapsed = time.monotonic() - start_time
 
         if elapsed >= PROCESS_BUDGET_SECONDS:
             break
 
-        account_id, level, task_since, task_until = (
-            tasks[task_index]
-        )
-
+        (
+            account_id,
+            level,
+            task_since,
+            task_until,
+        ) = tasks[task_index]
 
         account = account_map.get(account_id)
-        
+
+        # Tài khoản không còn trong Token.
         if account is None:
+
             logger.warning(
                 "Bỏ qua đồng bộ lịch sử: account=%s "
                 "không còn trong Token. Giữ nguyên dữ liệu cũ.",
                 account_id,
             )
-        
+
             task_index += 1
+
             state["initial_sync_task_index"] = task_index
             state["initial_sync_tasks_total"] = total_tasks
-        
-            save_sync_state(state)
-            continue
 
+            save_sync_state(state)
+
+            continue
 
         rows_count, updated_at = process_task(
             client=client,
@@ -382,7 +540,6 @@ def run_initial_sync(
             level=level,
             since=task_since,
             until=task_until,
-            accounts=accounts,
         )
 
         total_rows += rows_count
@@ -392,8 +549,8 @@ def run_initial_sync(
 
         state["initial_sync_task_index"] = task_index
         state["initial_sync_tasks_total"] = total_tasks
+
         state["last_successful_sync"] = updated_at
-        
 
         save_sync_state(state)
 
@@ -405,24 +562,26 @@ def run_initial_sync(
             total_tasks,
         )
 
-        # Commit định kỳ sau mỗi nhóm tác vụ.
+        # Commit định kỳ.
         if completed_since_commit >= COMMIT_EVERY_TASKS:
 
             commit_progress()
 
             completed_since_commit = 0
 
+    # Hoàn thành toàn bộ đồng bộ lịch sử.
     if task_index >= total_tasks:
 
         state["initial_sync_completed"] = True
 
-        state["last_successful_sync"] = datetime.now(
-            timezone.utc
-        ).isoformat()
+        state["last_successful_sync"] = (
+            datetime.now(timezone.utc).isoformat()
+        )
 
         state.pop("initial_sync_account_ids", None)
         state.pop("initial_sync_task_index", None)
         state.pop("initial_sync_tasks_total", None)
+
         state.pop("initial_sync_since", None)
         state.pop("initial_sync_until", None)
 
@@ -442,7 +601,7 @@ def run_initial_sync(
             total_tasks,
         )
 
-    # Commit phần còn lại, kể cả chưa đủ 50 tác vụ.
+    # Commit phần còn lại.
     commit_progress()
 
     return total_rows
@@ -458,18 +617,29 @@ def run_incremental_sync(
     state,
     start_time,
 ):
+    """
+    Đồng bộ dữ liệu định kỳ.
+
+    - Sử dụng khoảng ngày do config.py xác định.
+    - Snapshot danh sách tài khoản đầu chu kỳ.
+    - Lưu checkpoint sau từng tác vụ.
+    - Tiếp tục đúng vị trí nếu lần chạy trước bị dừng.
+    """
+
     account_map = get_account_map(accounts)
 
-    # Nếu lần trước chưa hoàn thành, tiếp tục đúng khoảng ngày đó.
+    # Khởi tạo chu kỳ mới nếu chưa có checkpoint.
     if "incremental_account_ids" not in state:
 
         since, until = incremental_date_range()
 
         state["incremental_since"] = since
         state["incremental_until"] = until
+
         state["incremental_account_ids"] = sorted(
             account_map.keys()
         )
+
         state["incremental_task_index"] = 0
 
         save_sync_state(state)
@@ -479,6 +649,11 @@ def run_incremental_sync(
 
     account_ids = state["incremental_account_ids"]
 
+    validate_checkpoint_account_ids(
+        account_ids,
+        "đồng bộ định kỳ",
+    )
+
     tasks = [
         (account_id, level)
         for account_id in account_ids
@@ -487,22 +662,33 @@ def run_incremental_sync(
 
     total_tasks = len(tasks)
 
+    validate_checkpoint_total(
+        state,
+        "incremental_tasks_total",
+        total_tasks,
+        "đồng bộ định kỳ",
+    )
+
     task_index = int(
         state.get("incremental_task_index", 0)
     )
-    if task_index < 0 or task_index > total_tasks:
-        raise RuntimeError(
-            "Checkpoint đồng bộ định kỳ không hợp lệ."
-        )
-    
-    if not isinstance(account_ids, list):
-        raise RuntimeError(
-            "Danh sách tài khoản trong checkpoint định kỳ không hợp lệ."
-        )
+
+    validate_checkpoint_task_index(
+        task_index,
+        total_tasks,
+        "đồng bộ định kỳ",
+    )
+
     logger.info(
         "Đồng bộ định kỳ: %s đến %s",
         since,
         until,
+    )
+
+    logger.info(
+        "Tiến độ định kỳ: %s/%s tác vụ.",
+        task_index,
+        total_tasks,
     )
 
     total_rows = 0
@@ -517,23 +703,25 @@ def run_incremental_sync(
 
         account_id, level = tasks[task_index]
 
-
         account = account_map.get(account_id)
-        
+
+        # Tài khoản không còn trong Token.
         if account is None:
+
             logger.warning(
                 "Bỏ qua đồng bộ định kỳ: account=%s "
                 "không còn trong Token. Giữ nguyên dữ liệu cũ.",
                 account_id,
             )
-        
+
             task_index += 1
+
             state["incremental_task_index"] = task_index
             state["incremental_tasks_total"] = total_tasks
-        
-            save_sync_state(state)
-            continue
 
+            save_sync_state(state)
+
+            continue
 
         rows_count, updated_at = process_task(
             client=client,
@@ -541,7 +729,6 @@ def run_incremental_sync(
             level=level,
             since=since,
             until=until,
-            accounts=accounts,
         )
 
         total_rows += rows_count
@@ -550,8 +737,8 @@ def run_incremental_sync(
 
         state["incremental_task_index"] = task_index
         state["incremental_tasks_total"] = total_tasks
+
         state["last_successful_sync"] = updated_at
-        
 
         save_sync_state(state)
 
@@ -563,18 +750,18 @@ def run_incremental_sync(
             total_tasks,
         )
 
-        # Commit định kỳ sau mỗi nhóm tác vụ.
         if completed_since_commit >= COMMIT_EVERY_TASKS:
 
             commit_progress()
 
             completed_since_commit = 0
 
+    # Hoàn thành chu kỳ định kỳ.
     if task_index >= total_tasks:
 
-        state["last_successful_sync"] = datetime.now(
-            timezone.utc
-        ).isoformat()
+        state["last_successful_sync"] = (
+            datetime.now(timezone.utc).isoformat()
+        )
 
         state["last_sync_since"] = since
         state["last_sync_until"] = until
@@ -582,6 +769,7 @@ def run_incremental_sync(
         state.pop("incremental_account_ids", None)
         state.pop("incremental_task_index", None)
         state.pop("incremental_tasks_total", None)
+
         state.pop("incremental_since", None)
         state.pop("incremental_until", None)
 
@@ -600,10 +788,10 @@ def run_incremental_sync(
             total_tasks,
         )
 
-    # Commit phần còn lại, kể cả chưa đủ 50 tác vụ.
     commit_progress()
 
     return total_rows
+
 
 # =====================================
 # RECENT DATA AUDIT
@@ -615,12 +803,20 @@ def run_recent_audit(
     state,
     start_time,
 ):
+    """
+    Kiểm tra và cập nhật lại dữ liệu gần nhất.
+
+    Audit không xóa các bản ghi cũ chỉ vì Meta
+    không trả về chúng trong lần truy vấn hiện tại.
+    """
+
     account_map = get_account_map(accounts)
 
-    # Khởi tạo tiến độ audit nếu chưa có.
+    # Khởi tạo audit nếu chưa có checkpoint.
     if "audit_account_ids" not in state:
 
         until = today_local()
+
         since = until - timedelta(
             days=AUDIT_LOOKBACK_DAYS - 1
         )
@@ -633,6 +829,7 @@ def run_recent_audit(
         )
 
         state["audit_task_index"] = 0
+
         state["audit_tasks_total"] = (
             len(account_map) * len(AD_LEVELS)
         )
@@ -650,10 +847,11 @@ def run_recent_audit(
     until = state["audit_until"]
 
     account_ids = state["audit_account_ids"]
-    if not isinstance(account_ids, list):
-        raise RuntimeError(
-            "Danh sách tài khoản trong checkpoint audit không hợp lệ."
-        )
+
+    validate_checkpoint_account_ids(
+        account_ids,
+        "audit",
+    )
 
     tasks = [
         (account_id, level)
@@ -663,20 +861,22 @@ def run_recent_audit(
 
     total_tasks = len(tasks)
 
+    validate_checkpoint_total(
+        state,
+        "audit_tasks_total",
+        total_tasks,
+        "audit",
+    )
+
     task_index = int(
         state.get("audit_task_index", 0)
     )
 
-    if task_index < 0 or task_index > total_tasks:
-        raise RuntimeError(
-            "Checkpoint audit không hợp lệ."
-        )
-
-    if int(state.get("audit_tasks_total", total_tasks)) != total_tasks:
-        raise RuntimeError(
-            "Số lượng tác vụ audit đã thay đổi. "
-            "Không tự động tiếp tục để tránh sai tiến độ."
-        )
+    validate_checkpoint_task_index(
+        task_index,
+        total_tasks,
+        "audit",
+    )
 
     logger.info(
         "Tiến độ audit: %s/%s",
@@ -701,24 +901,27 @@ def run_recent_audit(
         if elapsed >= PROCESS_BUDGET_SECONDS:
             break
 
-                
         account_id, level = tasks[task_index]
+
         account = account_map.get(account_id)
-        
+
+        # Tài khoản không còn trong Token.
         if account is None:
+
             logger.warning(
                 "Bỏ qua audit: account=%s | level=%s "
                 "không còn trong Token. Giữ nguyên dữ liệu cũ.",
                 account_id,
                 level,
             )
-        
-            task_index += 1
-            state["audit_task_index"] = task_index
-        
-            save_sync_state(state)
-            continue
 
+            task_index += 1
+
+            state["audit_task_index"] = task_index
+
+            save_sync_state(state)
+
+            continue
 
         logger.info(
             "Đang audit: account=%s | level=%s | %s đến %s",
@@ -728,7 +931,7 @@ def run_recent_audit(
             until,
         )
 
-        # Lấy dữ liệu mới trực tiếp từ Meta.
+        # Lấy dữ liệu mới từ Meta.
         raw_rows = client.get_insights(
             account_id=account_id,
             level=level,
@@ -742,7 +945,7 @@ def run_recent_audit(
             level=level,
         )
 
-        # Đối chiếu và cập nhật JSON an toàn.
+        # Đối chiếu và cập nhật JSON.
         stats = upsert_audit_ads(
             account=account,
             new_rows=normalized_rows,
@@ -752,6 +955,7 @@ def run_recent_audit(
         )
 
         for key in total_stats:
+
             total_stats[key] += stats[key]
 
         # Chỉ tăng tiến độ sau khi API và storage thành công.
@@ -794,6 +998,7 @@ def run_recent_audit(
         state.pop("audit_account_ids", None)
         state.pop("audit_task_index", None)
         state.pop("audit_tasks_total", None)
+
         state.pop("audit_since", None)
         state.pop("audit_until", None)
 
@@ -827,6 +1032,7 @@ def run_recent_audit(
 
     return total_stats
 
+
 # =====================================
 # MAIN
 # =====================================
@@ -844,22 +1050,32 @@ def run():
         COMMIT_EVERY_TASKS,
     )
 
+    # Kiểm tra cấu hình.
     validate_config()
 
+    # Khởi tạo Meta API.
     client = MetaAPIClient()
 
+    # Kiểm tra Token.
     profile = client.validate_token()
 
     logger.info(
         "Token hợp lệ. Người dùng/API identity: %s",
-        profile.get("name", profile.get("id", "Unknown")),
+        profile.get(
+            "name",
+            profile.get("id", "Unknown"),
+        ),
     )
 
+    # Lấy toàn bộ tài khoản từ Token.
+    # Hàm get_ad_accounts phải hoàn thành toàn bộ phân trang.
     accounts = client.get_ad_accounts()
 
     if not accounts:
+
         raise RuntimeError(
-            "Token không tìm thấy tài khoản quảng cáo nào."
+            "Token không tìm thấy tài khoản quảng cáo nào. "
+            "Không cập nhật danh sách tài khoản."
         )
 
     logger.info(
@@ -867,10 +1083,13 @@ def run():
         len(accounts),
     )
 
+    # Chỉ cập nhật danh sách sau khi API trả về thành công.
     save_accounts(accounts)
 
+    # Dọn dữ liệu quá thời hạn lưu trữ.
     prune_expired_data()
 
+    # Đọc checkpoint.
     state = load_sync_state()
 
     initial_completed = state.get(
@@ -878,7 +1097,13 @@ def run():
         False,
     )
 
+    total_rows = 0
+
     try:
+
+        # ---------------------------------
+        # INITIAL SYNC
+        # ---------------------------------
 
         if not initial_completed:
 
@@ -889,15 +1114,16 @@ def run():
                 start_time=start_time,
             )
 
-        # Nếu audit đang dở thì tiếp tục audit trước.
+        # ---------------------------------
+        # RESUME AUDIT
+        # ---------------------------------
+
         elif "audit_account_ids" in state:
 
             logger.info(
                 "Phát hiện audit chưa hoàn tất. "
                 "Tiếp tục từ checkpoint."
             )
-
-            total_rows = 0
 
             run_recent_audit(
                 client=client,
@@ -906,9 +1132,12 @@ def run():
                 start_time=start_time,
             )
 
+        # ---------------------------------
+        # INCREMENTAL SYNC
+        # ---------------------------------
+
         else:
 
-            # Nếu đồng bộ định kỳ chưa xong thì tiếp tục.
             total_rows = run_incremental_sync(
                 client=client,
                 accounts=accounts,
@@ -916,7 +1145,7 @@ def run():
                 start_time=start_time,
             )
 
-            # Chỉ audit khi incremental đã hoàn tất.
+            # Chỉ audit sau khi incremental hoàn tất.
             if "incremental_account_ids" not in state:
 
                 logger.info(
@@ -940,15 +1169,23 @@ def run():
 
     finally:
 
-        # Bảo vệ dữ liệu đã xử lý nếu tác vụ sau đó gặp lỗi.
+        # Bảo vệ dữ liệu đã xử lý nếu tác vụ gặp lỗi.
         commit_progress()
+
+    # ---------------------------------
+    # STORAGE STATISTICS
+    # ---------------------------------
 
     stats = get_storage_stats()
 
     logger.info("====================================")
     logger.info("SYNC RUN FINISHED")
     logger.info("Accounts available: %s", len(accounts))
-    logger.info("Rows processed this run: %s", total_rows)
+
+    logger.info(
+        "Rows processed this run: %s",
+        total_rows,
+    )
 
     logger.info(
         "Total stored rows: %s",
@@ -978,11 +1215,20 @@ def run():
     logger.info("====================================")
 
 
+# =====================================
+# ENTRY POINT
+# =====================================
+
 if __name__ == "__main__":
 
     try:
+
         run()
 
     except Exception:
-        logger.exception("META ADS SYNC FAILED")
+
+        logger.exception(
+            "META ADS SYNC FAILED"
+        )
+
         sys.exit(1)
