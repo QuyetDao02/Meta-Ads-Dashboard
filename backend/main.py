@@ -12,6 +12,7 @@ from config import (
     INITIAL_SYNC_DAYS,
     incremental_date_range,
     initial_date_range,
+    today_local,
     validate_config,
 )
 
@@ -22,6 +23,7 @@ from storage import (
     save_sync_state,
     save_accounts,
     update_ads,
+    upsert_audit_ads,
     prune_expired_data,
     get_storage_stats,
 )
@@ -46,7 +48,14 @@ COMMIT_EVERY_TASKS = int(
 
 if COMMIT_EVERY_TASKS < 1:
     raise ValueError("COMMIT_EVERY_TASKS phải lớn hơn 0.")
+AUDIT_LOOKBACK_DAYS = int(
+    os.getenv("AUDIT_LOOKBACK_DAYS", "5")
+)
 
+if AUDIT_LOOKBACK_DAYS < 1:
+    raise ValueError(
+        "AUDIT_LOOKBACK_DAYS phải lớn hơn 0."
+    )
 
 logging.basicConfig(
     level=logging.INFO,
@@ -561,6 +570,214 @@ def run_incremental_sync(
 
     return total_rows
 
+# =====================================
+# RECENT DATA AUDIT
+# =====================================
+
+def run_recent_audit(
+    client,
+    accounts,
+    state,
+    start_time,
+):
+    account_map = get_account_map(accounts)
+
+    # Khởi tạo tiến độ audit nếu chưa có.
+    if "audit_account_ids" not in state:
+
+        until = today_local()
+        since = until - timedelta(
+            days=AUDIT_LOOKBACK_DAYS - 1
+        )
+
+        state["audit_since"] = since.isoformat()
+        state["audit_until"] = until.isoformat()
+
+        state["audit_account_ids"] = sorted(
+            account_map.keys()
+        )
+
+        state["audit_task_index"] = 0
+        state["audit_tasks_total"] = (
+            len(account_map) * len(AD_LEVELS)
+        )
+
+        save_sync_state(state)
+
+        logger.info(
+            "Bắt đầu audit %s ngày gần nhất: %s đến %s",
+            AUDIT_LOOKBACK_DAYS,
+            state["audit_since"],
+            state["audit_until"],
+        )
+
+    since = state["audit_since"]
+    until = state["audit_until"]
+
+    account_ids = state["audit_account_ids"]
+
+    tasks = [
+        (account_id, level)
+        for account_id in account_ids
+        for level in AD_LEVELS
+    ]
+
+    total_tasks = len(tasks)
+
+    task_index = int(
+        state.get("audit_task_index", 0)
+    )
+
+    if task_index < 0 or task_index > total_tasks:
+        raise RuntimeError(
+            "Checkpoint audit không hợp lệ."
+        )
+
+    if int(state.get("audit_tasks_total", total_tasks)) != total_tasks:
+        raise RuntimeError(
+            "Số lượng tác vụ audit đã thay đổi. "
+            "Không tự động tiếp tục để tránh sai tiến độ."
+        )
+
+    logger.info(
+        "Tiến độ audit: %s/%s",
+        task_index,
+        total_tasks,
+    )
+
+    total_stats = {
+        "checked": 0,
+        "unchanged": 0,
+        "updated": 0,
+        "added": 0,
+        "files_changed": 0,
+    }
+
+    completed_since_commit = 0
+
+    while task_index < total_tasks:
+
+        elapsed = time.monotonic() - start_time
+
+        if elapsed >= PROCESS_BUDGET_SECONDS:
+            break
+
+        account_id, level = tasks[task_index]
+
+        account = account_map.get(account_id)
+
+        if account is None:
+            raise RuntimeError(
+                f"Tài khoản {account_id} không còn "
+                "quyền truy cập. Audit bị dừng."
+            )
+
+        logger.info(
+            "Đang audit: account=%s | level=%s | %s đến %s",
+            account_id,
+            level,
+            since,
+            until,
+        )
+
+        # Lấy dữ liệu mới trực tiếp từ Meta.
+        raw_rows = client.get_insights(
+            account_id=account_id,
+            level=level,
+            since=since,
+            until=until,
+        )
+
+        normalized_rows = normalize_insights(
+            rows=raw_rows,
+            account=account,
+            level=level,
+        )
+
+        # Đối chiếu và cập nhật JSON an toàn.
+        stats = upsert_audit_ads(
+            account=account,
+            new_rows=normalized_rows,
+            since=since,
+            until=until,
+            level=level,
+        )
+
+        for key in total_stats:
+            total_stats[key] += stats[key]
+
+        # Chỉ tăng tiến độ sau khi API và storage thành công.
+        task_index += 1
+
+        state["audit_task_index"] = task_index
+
+        save_sync_state(state)
+
+        completed_since_commit += 1
+
+        logger.info(
+            "Audit %s/%s | checked=%s | unchanged=%s | "
+            "updated=%s | added=%s | files_changed=%s",
+            task_index,
+            total_tasks,
+            stats["checked"],
+            stats["unchanged"],
+            stats["updated"],
+            stats["added"],
+            stats["files_changed"],
+        )
+
+        if completed_since_commit >= COMMIT_EVERY_TASKS:
+
+            commit_progress()
+
+            completed_since_commit = 0
+
+    # Hoàn thành toàn bộ audit.
+    if task_index >= total_tasks:
+
+        state["last_audit_since"] = since
+        state["last_audit_until"] = until
+
+        state["last_audit_completed_at"] = (
+            datetime.now(timezone.utc).isoformat()
+        )
+
+        state.pop("audit_account_ids", None)
+        state.pop("audit_task_index", None)
+        state.pop("audit_tasks_total", None)
+        state.pop("audit_since", None)
+        state.pop("audit_until", None)
+
+        save_sync_state(state)
+
+        logger.info(
+            "ĐÃ HOÀN THÀNH AUDIT %s NGÀY.",
+            AUDIT_LOOKBACK_DAYS,
+        )
+
+    else:
+
+        logger.info(
+            "Audit tạm dừng: %s/%s tác vụ. "
+            "Lần chạy sau tiếp tục từ checkpoint.",
+            task_index,
+            total_tasks,
+        )
+
+    commit_progress()
+
+    logger.info(
+        "AUDIT SUMMARY | checked=%s | unchanged=%s | "
+        "updated=%s | added=%s | files_changed=%s",
+        total_stats["checked"],
+        total_stats["unchanged"],
+        total_stats["updated"],
+        total_stats["added"],
+        total_stats["files_changed"],
+    )
+
+    return total_stats
 
 # =====================================
 # MAIN
@@ -594,18 +811,16 @@ def run():
 
     if not accounts:
         raise RuntimeError(
-            "Token không tìm thấy tài khoản quảng cáo nào. "
-            "Kiểm tra quyền ads_read và quyền truy cập."
+            "Token không tìm thấy tài khoản quảng cáo nào."
         )
 
     logger.info(
         "Tìm thấy %s tài khoản quảng cáo.",
         len(accounts),
     )
-    # Lưu danh sách tài khoản riêng.
+
     save_accounts(accounts)
-    
-    # Dọn dữ liệu đã quá 365 ngày.
+
     prune_expired_data()
 
     state = load_sync_state()
@@ -615,23 +830,70 @@ def run():
         False,
     )
 
-    if not initial_completed:
+    try:
 
-        total_rows = run_initial_sync(
-            client=client,
-            accounts=accounts,
-            state=state,
-            start_time=start_time,
-        )
+        if not initial_completed:
 
-    else:
+            total_rows = run_initial_sync(
+                client=client,
+                accounts=accounts,
+                state=state,
+                start_time=start_time,
+            )
 
-        total_rows = run_incremental_sync(
-            client=client,
-            accounts=accounts,
-            state=state,
-            start_time=start_time,
-        )
+        # Nếu audit đang dở thì tiếp tục audit trước.
+        elif "audit_account_ids" in state:
+
+            logger.info(
+                "Phát hiện audit chưa hoàn tất. "
+                "Tiếp tục từ checkpoint."
+            )
+
+            total_rows = 0
+
+            run_recent_audit(
+                client=client,
+                accounts=accounts,
+                state=state,
+                start_time=start_time,
+            )
+
+        else:
+
+            # Nếu đồng bộ định kỳ chưa xong thì tiếp tục.
+            total_rows = run_incremental_sync(
+                client=client,
+                accounts=accounts,
+                state=state,
+                start_time=start_time,
+            )
+
+            # Chỉ audit khi incremental đã hoàn tất.
+            if "incremental_account_ids" not in state:
+
+                logger.info(
+                    "Đồng bộ định kỳ hoàn tất. "
+                    "Bắt đầu kiểm tra dữ liệu gần nhất."
+                )
+
+                run_recent_audit(
+                    client=client,
+                    accounts=accounts,
+                    state=state,
+                    start_time=start_time,
+                )
+
+            else:
+
+                logger.info(
+                    "Đồng bộ định kỳ chưa hoàn tất. "
+                    "Chưa bắt đầu audit."
+                )
+
+    finally:
+
+        # Bảo vệ dữ liệu đã xử lý nếu tác vụ sau đó gặp lỗi.
+        commit_progress()
 
     stats = get_storage_stats()
 
@@ -644,12 +906,12 @@ def run():
         "Total stored rows: %s",
         stats["rows"],
     )
-    
+
     logger.info(
         "Total JSON files: %s",
         stats["files"],
     )
-    
+
     logger.info(
         "Total storage size: %.2f MB",
         stats["bytes"] / (1024 * 1024),
@@ -658,6 +920,11 @@ def run():
     logger.info(
         "Initial sync completed: %s",
         state.get("initial_sync_completed", False),
+    )
+
+    logger.info(
+        "Audit completed: %s",
+        "audit_account_ids" not in state,
     )
 
     logger.info("====================================")
