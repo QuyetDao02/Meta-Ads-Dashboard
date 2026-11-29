@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101827">
+  <title>Meta Ads Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./css/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="./">
+        <span class="brand-mark">M</span>
+        <span><strong>Meta Ads</strong><small>ANALYTICS DASHBOARD</small></span>
+      </a>
+      <div class="side-label">TỔNG QUAN</div>
+      <a class="nav-item active" href="#overview"><span>▦</span> Dashboard</a>
+      <div class="sidebar-bottom">
+        <div class="status-dot"></div>
+        <div><strong>Live data</strong><small>Dữ liệu từ GitHub JSON</small></div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">META MARKETING ANALYTICS</div>
+          <h1>Ads Performance</h1>
+          <p class="subtitle">Theo dõi hiệu quả quảng cáo trên tất cả tài khoản.</p>
+        </div>
+        <div class="top-actions">
+          <span class="updated-label" id="lastUpdated">Chưa tải dữ liệu</span>
+          <button class="btn btn-primary" id="refreshBtn">↻ <span>Làm mới</span></button>
+        </div>
+      </header>
+
+      <section class="filters panel" aria-label="Bộ lọc dữ liệu">
+        <div class="filter-field account-field">
+          <label for="accountFilter">TÀI KHOẢN QUẢNG CÁO</label>
+          <select id="accountFilter"><option value="all">Tất cả tài khoản đang hoạt động</option></select>
+        </div>
+        <div class="filter-field">
+          <label for="dateFrom">TỪ NGÀY</label>
+          <input type="date" id="dateFrom">
+        </div>
+        <div class="filter-field">
+          <label for="dateTo">ĐẾN NGÀY</label>
+          <input type="date" id="dateTo">
+        </div>
+        <button class="btn btn-dark apply-btn" id="applyBtn">Áp dụng</button>
+      </section>
+
+      <section class="manager-nav panel">
+        <div class="manager-nav-top">
+          <div class="manager-context">
+            <span class="context-icon">▤</span>
+            <div><strong>Quản lý quảng cáo</strong><small id="accountContext">Tất cả tài khoản quảng cáo</small></div>
+          </div>
+          <div class="hierarchy-breadcrumb" id="hierarchyBreadcrumb">
+            <button class="crumb active" data-level="campaign">Tất cả chiến dịch</button>
+          </div>
+        </div>
+        <div class="level-tabs" role="tablist" aria-label="Cấp quảng cáo">
+          <button class="level-tab active" data-level="campaign" role="tab"><span class="tab-icon">▦</span> Chiến dịch</button>
+          <button class="level-tab" data-level="adset" role="tab"><span class="tab-icon">▤</span> Nhóm quảng cáo <span class="tab-sub">Ad sets</span></button>
+          <button class="level-tab" data-level="ad" role="tab"><span class="tab-icon">▣</span> Quảng cáo <span class="tab-sub">Ads</span></button>
+        </div>
+      </section>
+
+      <div id="notice" class="notice hidden" role="status"></div>
+      <div id="loading" class="loading-panel"><span class="spinner"></span><span>Đang tải danh sách tài khoản...</span></div>
+
+      <section id="dashboard" class="hidden">
+        <div class="section-heading">
+          <div><h2>Hiệu quả quảng cáo</h2><p id="periodLabel">—</p></div>
+          <span class="data-level-pill" id="levelLabel">CAMPAIGN</span>
+        </div>
+
+        <div class="kpi-grid">
+          <article class="kpi-card spend-card">
+            <div class="kpi-top"><span>TỔNG CHI TIÊU</span><span class="kpi-icon">₫</span></div>
+            <div id="spendKpis" class="currency-kpis"><div class="muted">Chưa có dữ liệu</div></div>
+            <div class="kpi-foot">Hiển thị riêng theo từng loại tiền tệ</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-top"><span>LƯỢT HIỂN THỊ</span><span class="kpi-icon">◉</span></div>
+            <strong class="kpi-value" id="impressionsKpi">—</strong>
+            <div class="kpi-foot">Tổng impressions</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-top"><span>TIẾP CẬN</span><span class="kpi-icon">◎</span></div>
+            <strong class="kpi-value" id="reachKpi">—</strong>
+            <div class="kpi-foot">Cộng reach của các bản ghi, không phải người dùng duy nhất</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-top"><span>LƯỢT NHẤP</span><span class="kpi-icon">↗</span></div>
+            <strong class="kpi-value" id="clicksKpi">—</strong>
+            <div class="kpi-foot">Tổng clicks</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-top"><span>KẾT QUẢ TIN NHẮN</span><span class="kpi-icon">✉</span></div>
+            <strong class="kpi-value" id="resultsKpi">—</strong>
+            <div class="kpi-foot">Messaging conversations started</div>
+          </article>
+        </div>
+
+        <div class="chart-grid">
+          <article class="panel chart-panel">
+            <div class="panel-heading"><div><h3>Chi tiêu theo ngày</h3><p>Phân tách theo tiền tệ, không quy đổi gộp</p></div></div>
+            <div id="spendCharts" class="multi-chart-wrap"></div>
+          </article>
+          <article class="panel chart-panel">
+            <div class="panel-heading"><div><h3>Kết quả theo ngày</h3><p>Lượt bắt đầu cuộc trò chuyện</p></div></div>
+            <div class="chart-wrap"><canvas id="resultsChart"></canvas></div>
+          </article>
+        </div>
+
+        <section class="panel table-panel">
+          <div class="table-heading">
+            <div><h3>Chi tiết dữ liệu quảng cáo</h3><p id="rowCount">0 bản ghi</p></div>
+            <input id="tableSearch" class="search-input" type="search" placeholder="Tìm chiến dịch, nhóm, quảng cáo...">
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr>
+                <th>Ngày</th><th>Tài khoản</th><th>Chiến dịch</th><th>Nhóm quảng cáo</th><th>Quảng cáo</th>
+                <th>Tiền tệ</th><th class="numeric">Chi tiêu</th><th class="numeric">Hiển thị</th>
+                <th class="numeric">Nhấp</th><th class="numeric">CTR</th><th class="numeric">CPC</th><th class="numeric">Kết quả</th>
+              </tr></thead>
+              <tbody id="dataTable"></tbody>
+            </table>
+          </div>
+          <div class="table-footer"><span id="pageInfo">—</span><div><button class="btn btn-light" id="prevPage">Trước</button><button class="btn btn-light" id="nextPage">Tiếp</button></div></div>
+        </section>
+      </section>
+      <footer>Meta Ads Dashboard <span>•</span> Dữ liệu quảng cáo được đồng bộ tự động từ Meta API</footer>
+    </main>
+  </div>
+  <script src="./js/app.js"></script>
+</body>
+</html>

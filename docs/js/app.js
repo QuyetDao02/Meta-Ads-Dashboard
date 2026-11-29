@@ -1,0 +1,404 @@
+(() => {
+  "use strict";
+
+  // Khi docs/ được chọn làm GitHub Pages source, ./data/ chính là docs/data/.
+  const DATA_ROOT = new URL("./data/", window.location.href);
+  const PAGE_SIZE = 50;
+  const CONCURRENCY = 8;
+
+  const $ = (id) => document.getElementById(id);
+  const state = {
+    accounts: [],
+    rows: [],
+    filteredRows: [],
+    page: 1,
+    spendCharts: [],
+    resultsChart: null,
+    cache: new Map(),
+    loading: false,
+    level: "campaign",
+    selectedCampaignId: null,
+    selectedCampaignName: null,
+    selectedAdsetId: null,
+    selectedAdsetName: null
+  };
+
+  const today = new Date();
+  const toISO = (d) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  const from = new Date(today); from.setDate(from.getDate() - 6);
+  $("dateFrom").value = toISO(from);
+  $("dateTo").value = toISO(today);
+
+  function showNotice(message, type = "warning") {
+    const el = $("notice");
+    el.textContent = message;
+    el.className = `notice ${type === "error" ? "error" : ""}`;
+    el.classList.remove("hidden");
+  }
+  function hideNotice() { $("notice").classList.add("hidden"); }
+  function syncManagerNav() {
+    document.querySelectorAll(".level-tab").forEach(tab => {
+      const active = tab.dataset.level === state.level;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", String(active));
+    });
+    const account = $("accountFilter").selectedOptions[0]?.textContent || "Tất cả tài khoản";
+    $("accountContext").textContent = account;
+    const crumbs = [];
+    crumbs.push('<button class="crumb ' + (state.level === "campaign" ? "active" : "") + '" data-level="campaign">Tất cả chiến dịch</button>');
+    if (state.selectedCampaignId) {
+      crumbs.push('<span class="crumb-sep">›</span><button class="crumb ' + (state.level === "adset" ? "active" : "") + '" data-level="adset">' + safeText(state.selectedCampaignName || "Chiến dịch đã chọn") + '</button>');
+    }
+    if (state.selectedAdsetId) {
+      crumbs.push('<span class="crumb-sep">›</span><button class="crumb ' + (state.level === "ad" ? "active" : "") + '" data-level="ad">' + safeText(state.selectedAdsetName || "Nhóm quảng cáo đã chọn") + '</button>');
+    }
+    $("hierarchyBreadcrumb").innerHTML = crumbs.join("");
+    $("viewTitle").textContent = state.level === "campaign" ? "Hiệu quả chiến dịch" :
+      state.level === "adset" ? "Hiệu quả nhóm quảng cáo" : "Hiệu quả quảng cáo";
+    $("levelLabel").textContent = state.level.toUpperCase();
+  }
+  function setLevel(level) {
+    if (level === "campaign") {
+      state.selectedCampaignId = state.selectedCampaignName = null;
+      state.selectedAdsetId = state.selectedAdsetName = null;
+    } else if (level === "adset") {
+      state.selectedAdsetId = state.selectedAdsetName = null;
+    }
+    // Nếu chưa drill-down từ cấp cha, Ad Set/Ad hiển thị toàn bộ cấp tương ứng.
+    state.level = level;
+    syncManagerNav();
+    loadRows();
+  }
+  function fmtNumber(value) {
+    return new Intl.NumberFormat("vi-VN", {maximumFractionDigits: 0}).format(Number(value) || 0);
+  }
+  function fmtMoney(value, currency) {
+    const n = Number(value) || 0;
+    try {
+      return new Intl.NumberFormat("vi-VN", {
+        style: "currency", currency: currency || "USD",
+        maximumFractionDigits: ["VND","JPY","KRW"].includes(currency) ? 0 : 2
+      }).format(n);
+    } catch (_) {
+      return `${n.toLocaleString("vi-VN")} ${currency || ""}`;
+    }
+  }
+  function safeText(value) {
+    return String(value ?? "").replace(/[&<>"']/g, ch => ({
+      "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+    }[ch]));
+  }
+  function monthKeys(start, end) {
+    const result = [];
+    const d = new Date(`${start}T00:00:00`);
+    const last = new Date(`${end}T00:00:00`);
+    d.setDate(1);
+    while (d <= last) {
+      result.push(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`);
+      d.setMonth(d.getMonth()+1);
+    }
+    return result;
+  }
+  async function fetchJSON(url) {
+    const response = await fetch(url, {cache: "no-store"});
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${url}`);
+    return response.json();
+  }
+  async function loadAccounts() {
+    const payload = await fetchJSON(new URL("accounts.json", DATA_ROOT));
+    if (!payload || !Array.isArray(payload.accounts)) {
+      throw new Error("accounts.json không có cấu trúc accounts hợp lệ.");
+    }
+    state.accounts = payload.accounts.filter(a =>
+      a && a.account_id && a.access_status !== "REMOVED_FROM_TOKEN"
+    );
+    const select = $("accountFilter");
+    select.innerHTML = '<option value="all">Tất cả tài khoản đang hoạt động</option>';
+    state.accounts.forEach(account => {
+      const option = document.createElement("option");
+      option.value = String(account.account_id);
+      option.textContent = `${account.name || "Tài khoản"} · ${account.account_id} · ${account.currency || "?"}`;
+      select.appendChild(option);
+    });
+    $("lastUpdated").textContent = `Danh sách TK: ${state.accounts.length}`;
+  }
+  async function mapLimit(items, limit, worker) {
+    let index = 0;
+    const workers = Array.from({length: Math.min(limit, items.length)}, async () => {
+      while (index < items.length) {
+        const current = index++;
+        await worker(items[current], current);
+      }
+    });
+    await Promise.all(workers);
+  }
+  async function loadAccountMonth(accountId, month) {
+    const key = `${accountId}/${month}`;
+    if (state.cache.has(key)) return state.cache.get(key);
+    const promise = fetchJSON(new URL(`ads/${encodeURIComponent(accountId)}/${month}.json`, DATA_ROOT))
+      .then(payload => {
+        if (!payload || !Array.isArray(payload.data)) {
+          throw new Error(`File ${key} không có mảng data hợp lệ.`);
+        }
+        return payload.data;
+      });
+    state.cache.set(key, promise);
+    try { return await promise; }
+    catch (error) { state.cache.delete(key); throw error; }
+  }
+  function recordKey(row) {
+    const id = row.level === "campaign" ? row.campaign_id :
+      row.level === "adset" ? row.adset_id : row.ad_id;
+    return [row.account_id, row.level, id, row.date_start].join("|");
+  }
+  async function loadRows() {
+    if (state.loading) return;
+    state.loading = true;
+    $("refreshBtn").disabled = true;
+    $("loading").classList.remove("hidden");
+    $("dashboard").classList.add("hidden");
+    hideNotice();
+
+    try {
+      const start = $("dateFrom").value;
+      const end = $("dateTo").value;
+      if (!start || !end || start > end) throw new Error("Khoảng ngày không hợp lệ.");
+      const chosen = $("accountFilter").value;
+      const accounts = chosen === "all" ? state.accounts : state.accounts.filter(a => String(a.account_id) === chosen);
+      if (!accounts.length) throw new Error("Không tìm thấy tài khoản phù hợp.");
+
+      const months = monthKeys(start, end);
+      const jobs = accounts.flatMap(account => months.map(month => ({account, month})));
+      const loaded = [];
+      const errors = [];
+      let completed = 0;
+      await mapLimit(jobs, CONCURRENCY, async job => {
+        try {
+          const data = await loadAccountMonth(job.account.account_id, job.month);
+          loaded.push(...data);
+        } catch (error) {
+          errors.push(`${job.account.name || job.account.account_id}/${job.month}: ${error.message}`);
+        }
+        completed++;
+        $("loading").lastElementChild.textContent = `Đang tải dữ liệu ${completed}/${jobs.length} tệp...`;
+      });
+
+      const dedupe = new Map();
+      loaded.forEach(row => {
+        if (!row || typeof row !== "object") return;
+        if (row.date_start < start || row.date_start > end) return;
+        if (row.level !== state.level) return;
+        if (state.level === "adset" && state.selectedCampaignId &&
+            String(row.campaign_id) !== String(state.selectedCampaignId)) return;
+        if (state.level === "ad" && state.selectedAdsetId &&
+            String(row.adset_id) !== String(state.selectedAdsetId)) return;
+        const key = recordKey(row);
+        if (key && !dedupe.has(key)) dedupe.set(key, row);
+      });
+      state.rows = [...dedupe.values()];
+      state.rows.sort((a,b) => (b.date_start || "").localeCompare(a.date_start || ""));
+      state.page = 1;
+      renderDashboard();
+
+      if (errors.length) {
+        const sample = errors.slice(0, 3).join(" | ");
+        showNotice(`Đã tải dữ liệu nhưng có ${errors.length}/${jobs.length} tệp không đọc được. Ví dụ: ${sample}. Kiểm tra xem tệp tháng có tồn tại và GitHub Pages đã bật chưa.`, "warning");
+      }
+      $("lastUpdated").textContent = `Tải lúc ${new Date().toLocaleTimeString("vi-VN")}`;
+    } catch (error) {
+      showNotice(error.message || "Không thể tải dữ liệu.", "error");
+    } finally {
+      state.loading = false;
+      $("loading").classList.add("hidden");
+      $("refreshBtn").disabled = false;
+    }
+  }
+
+  function sum(rows, field) {
+    return rows.reduce((total, row) => total + (Number(row[field]) || 0), 0);
+  }
+  function groupByCurrency(rows) {
+    const groups = {};
+    rows.forEach(row => {
+      const currency = row.account_currency || "UNKNOWN";
+      groups[currency] = (groups[currency] || 0) + (Number(row.spend) || 0);
+    });
+    return groups;
+  }
+  function renderKPIs(rows) {
+    const spend = groupByCurrency(rows);
+    const spendEl = $("spendKpis");
+    const currencies = Object.keys(spend).sort();
+    spendEl.innerHTML = currencies.length ? currencies.map(currency =>
+      `<div class="currency-line"><strong>${safeText(fmtMoney(spend[currency], currency))}</strong><span>${safeText(currency)}</span></div>`
+    ).join("") : '<div class="muted">Không có chi tiêu trong kỳ</div>';
+    $("impressionsKpi").textContent = fmtNumber(sum(rows, "impressions"));
+    $("reachKpi").textContent = fmtNumber(sum(rows, "reach"));
+    $("clicksKpi").textContent = fmtNumber(sum(rows, "clicks"));
+    $("resultsKpi").textContent = fmtNumber(sum(rows, "results"));
+  }
+  function aggregateDaily(rows, field) {
+    const map = new Map();
+    rows.forEach(row => {
+      const key = row.date_start;
+      map.set(key, (map.get(key) || 0) + (Number(row[field]) || 0));
+    });
+    return map;
+  }
+  function drawCharts(rows) {
+    const dates = [...new Set(rows.map(r => r.date_start))].sort();
+    const currencies = [...new Set(rows.map(r => r.account_currency || "UNKNOWN"))].sort();
+    const spendHost = $("spendCharts");
+    state.spendCharts.forEach(chart => chart.destroy());
+    state.spendCharts = [];
+    spendHost.innerHTML = "";
+
+    if (!currencies.length) {
+      spendHost.innerHTML = '<div class="muted">Không có dữ liệu chi tiêu trong kỳ.</div>';
+    } else {
+      currencies.forEach((currency, index) => {
+        const card = document.createElement("div");
+        card.className = "mini-chart";
+        const title = document.createElement("div");
+        title.className = "mini-chart-title";
+        title.textContent = `CHI TIÊU · ${currency}`;
+        const canvasWrap = document.createElement("div");
+        canvasWrap.className = "mini-chart-canvas";
+        const canvas = document.createElement("canvas");
+        canvasWrap.appendChild(canvas);
+        card.append(title, canvasWrap);
+        spendHost.appendChild(card);
+
+        const values = dates.map(date => rows
+          .filter(r => r.date_start === date && (r.account_currency || "UNKNOWN") === currency)
+          .reduce((total, r) => total + (Number(r.spend) || 0), 0));
+        const chart = new Chart(canvas, {
+          type: "line",
+          data: {labels: dates, datasets: [{
+            label: currency, data: values, borderWidth: 2, tension: .3,
+            pointRadius: 2, fill: false
+          }]},
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            plugins: {legend:{display:false}, tooltip:{callbacks:{
+              label: context => `${currency}: ${fmtMoney(context.parsed.y, currency)}`
+            }}},
+            scales: {
+              x: {grid:{display:false}, ticks:{font:{size:8}, maxTicksLimit:6}},
+              y: {beginAtZero:true, grid:{color:"#eef1f6"}, ticks:{font:{size:8},
+                callback: value => new Intl.NumberFormat("vi-VN",{notation:"compact",maximumFractionDigits:1}).format(value)}}
+            }
+          }
+        });
+        state.spendCharts.push(chart);
+      });
+    }
+
+    const resultsMap = aggregateDaily(rows, "results");
+    if (state.resultsChart) state.resultsChart.destroy();
+    state.resultsChart = new Chart($("resultsChart"), {
+      type:"bar",
+      data:{labels:dates,datasets:[{label:"Kết quả",data:dates.map(d=>resultsMap.get(d)||0),borderRadius:4,backgroundColor:"#5279ed"}]},
+      options:{
+        responsive:true,maintainAspectRatio:false,
+        plugins:{legend:{display:false}},
+        scales:{
+          x:{grid:{display:false},ticks:{font:{size:9},maxTicksLimit:9}},
+          y:{beginAtZero:true,grid:{color:"#eef1f6"},ticks:{font:{size:9}}}
+        }
+      }
+    });
+  }
+
+  function renderTable() {
+    const query = $("tableSearch").value.trim().toLocaleLowerCase("vi");
+    const rows = state.rows.filter(row => {
+      if (!query) return true;
+      return [row.account_name,row.campaign_name,row.adset_name,row.ad_name,row.account_id]
+        .some(value => String(value || "").toLocaleLowerCase("vi").includes(query));
+    });
+    state.filteredRows = rows;
+    const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    state.page = Math.min(state.page, pages);
+    const start = (state.page - 1) * PAGE_SIZE;
+    const visible = rows.slice(start, start + PAGE_SIZE);
+    $("dataTable").innerHTML = visible.map(row => `
+      <tr>
+        <td>${safeText(row.date_start || "—")}</td>
+        <td title="${safeText(row.account_name)}">${safeText(row.account_name || row.account_id || "—")}</td>
+        <td title="${safeText(row.campaign_name)}">${state.level === "campaign" ? `<button class="row-link" data-action="open-campaign" data-id="${safeText(row.campaign_id)}" data-name="${safeText(row.campaign_name)}">${safeText(row.campaign_name || "—")} ↗</button>` : safeText(row.campaign_name || "—")}</td>
+        <td title="${safeText(row.adset_name)}">${state.level === "adset" ? `<button class="row-link" data-action="open-adset" data-id="${safeText(row.adset_id)}" data-name="${safeText(row.adset_name)}">${safeText(row.adset_name || "—")} ↗</button>` : safeText(row.adset_name || "—")}</td>
+        <td title="${safeText(row.ad_name)}">${safeText(row.ad_name || "—")}</td>
+        <td><span class="currency-tag">${safeText(row.account_currency || "—")}</span></td>
+        <td class="numeric">${safeText(fmtMoney(row.spend, row.account_currency))}</td>
+        <td class="numeric">${fmtNumber(row.impressions)}</td>
+        <td class="numeric">${fmtNumber(row.clicks)}</td>
+        <td class="numeric">${Number(row.ctr || 0).toLocaleString("vi-VN",{maximumFractionDigits:2})}%</td>
+        <td class="numeric">${safeText(fmtMoney(row.cpc, row.account_currency))}</td>
+        <td class="numeric">${fmtNumber(row.results)}</td>
+      </tr>`).join("") || '<tr><td colspan="12" style="text-align:center;padding:30px;color:#929caf">Không có dữ liệu phù hợp với bộ lọc.</td></tr>';
+    $("rowCount").textContent = `${fmtNumber(rows.length)} bản ghi`;
+    $("pageInfo").textContent = `Trang ${state.page}/${pages} · Hiển thị ${visible.length}/${rows.length}`;
+    $("prevPage").disabled = state.page <= 1;
+    $("nextPage").disabled = state.page >= pages;
+  }
+  function renderDashboard() {
+    const rows = state.rows;
+    $("dashboard").classList.remove("hidden");
+    $("periodLabel").textContent = `${$("dateFrom").value} đến ${$("dateTo").value} · ${$("accountFilter").selectedOptions[0].textContent}`;
+    syncManagerNav();
+    renderKPIs(rows);
+    drawCharts(rows);
+    renderTable();
+  }
+
+  $("applyBtn").addEventListener("click", loadRows);
+  $("refreshBtn").addEventListener("click", async () => {
+    state.cache.clear();
+    await loadRows();
+  });
+  document.querySelectorAll(".level-tab").forEach(tab => {
+    tab.addEventListener("click", () => setLevel(tab.dataset.level));
+  });
+  $("hierarchyBreadcrumb").addEventListener("click", event => {
+    const button = event.target.closest("[data-level]");
+    if (button) setLevel(button.dataset.level);
+  });
+  $("dataTable").addEventListener("click", event => {
+    const button = event.target.closest("[data-action]");
+    if (!button) return;
+    if (button.dataset.action === "open-campaign") {
+      state.selectedCampaignId = button.dataset.id;
+      state.selectedCampaignName = button.dataset.name;
+      state.selectedAdsetId = state.selectedAdsetName = null;
+      state.level = "adset";
+    } else if (button.dataset.action === "open-adset") {
+      state.selectedAdsetId = button.dataset.id;
+      state.selectedAdsetName = button.dataset.name;
+      state.level = "ad";
+    }
+    syncManagerNav();
+    loadRows();
+  });
+  $("accountFilter").addEventListener("change", () => {
+    state.selectedCampaignId = state.selectedCampaignName = null;
+    state.selectedAdsetId = state.selectedAdsetName = null;
+    state.level = "campaign";
+    syncManagerNav();
+    loadRows();
+  });
+  $("tableSearch").addEventListener("input", () => { state.page = 1; renderTable(); });
+  $("prevPage").addEventListener("click", () => { state.page--; renderTable(); });
+  $("nextPage").addEventListener("click", () => { state.page++; renderTable(); });
+
+  (async () => {
+    try {
+      await loadAccounts();
+      syncManagerNav();
+      await loadRows();
+    } catch (error) {
+      $("loading").classList.add("hidden");
+      showNotice(`Không tải được danh sách tài khoản: ${error.message}. Hãy kiểm tra GitHub Pages và tệp data/accounts.json.`, "error");
+    }
+  })();
+})();
