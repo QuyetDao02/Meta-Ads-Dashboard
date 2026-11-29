@@ -1,12 +1,13 @@
-import requests
 import json
 import logging
 import random
+import re
 import time
+
 from typing import Iterator, List, Optional
 from urllib.parse import parse_qs, urlsplit
+
 import requests
-import re
 
 from config import (
     API_PAGE_LIMIT,
