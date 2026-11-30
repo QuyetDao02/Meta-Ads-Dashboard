@@ -9,7 +9,8 @@
   const DATA_ROOT = new URL("./data/", window.location.href);
   const PAGE_SIZE = 50;
   const CONCURRENCY = 8;
-
+const REACH_API_URL =
+  "https://meta-ads-reach-api.quyetdao02.workers.dev/api/reach";
   const $ = (id) => document.getElementById(id);
 
   const state = {
@@ -21,6 +22,8 @@
     resultsChart: null,
     cache: new Map(),
     loading: false,
+    reach: null,
+reachError: null,
     loadVersion: 0,
     viewMode: "dashboard",
     level: "campaign",
@@ -275,7 +278,7 @@
   // CONCURRENT WORKER
   // =====================================
 
-  async function mapLimit(items, limit, worker) {
+  async function Limit(items, limit, worker) {
     let index = 0;
 
     const workers = Array.from(
@@ -290,6 +293,135 @@
 
     await Promise.all(workers);
   }
+
+  
+  // =====================================
+  // LOAD EXACT REACH FROM META
+  // =====================================
+
+  async function fetchReach(
+    accountId,
+    since,
+    until,
+    level = "account",
+    filterField = null,
+    filterId = null
+  ) {
+    const response = await fetch(REACH_API_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        account_id: String(accountId),
+        since,
+        until,
+        level,
+        ...(filterField && filterId
+          ? {
+              filter_field: filterField,
+              filter_id: String(filterId)
+            }
+          : {})
+      })
+    });
+
+    const result = await response.json();
+
+    if (!response.ok || !result.success) {
+      throw new Error(
+        result.error || `HTTP ${response.status}`
+      );
+    }
+
+    return Number(result.reach) || 0;
+  }
+
+  async function loadReachForSelection(accounts, since, until) {
+    state.reach = null;
+    state.reachError = null;
+
+    let level = "account";
+    let filterField = null;
+    let filterId = null;
+
+    if (
+      state.viewMode === "manager" &&
+      state.level === "adset" &&
+      state.selectedCampaignId
+    ) {
+      level = "campaign";
+      filterField = "campaign.id";
+      filterId = state.selectedCampaignId;
+    }
+
+    if (
+      state.viewMode === "manager" &&
+      state.level === "ad" &&
+      state.selectedAdsetId
+    ) {
+      level = "adset";
+      filterField = "adset.id";
+      filterId = state.selectedAdsetId;
+    }
+
+    if (filterId) {
+      const visibleAccountIds = new Set(
+        state.rows.map(row => String(row.account_id))
+      );
+
+      accounts = accounts.filter(account =>
+        visibleAccountIds.has(String(account.account_id))
+      );
+    }
+
+    if (!accounts.length) {
+      state.reachError = "Không xác định được tài khoản lấy Reach.";
+      return;
+    }
+
+    let total = 0;
+    let success = 0;
+    const errors = [];
+
+    await Limit(accounts, 5, async account => {
+      try {
+        const value = await fetchReach(
+          account.account_id,
+          since,
+          until,
+          level,
+          filterField,
+          filterId
+        );
+
+        total += value;
+        success++;
+      } catch (error) {
+        errors.push(
+          `${account.name || account.account_id}: ${error.message}`
+        );
+      }
+    });
+
+    if (success > 0) {
+      state.reach = total;
+    }
+
+    if (errors.length) {
+      state.reachError =
+        `${errors.length} tài khoản không lấy được Reach: ` +
+        errors.slice(0, 2).join(" | ");
+    }
+
+    if (!success) {
+      state.reach = null;
+      state.reachError =
+        errors.slice(0, 3).join(" | ") ||
+        "Không lấy được Reach từ Meta.";
+    }
+  }
+
 
   // =====================================
   // LOAD ACCOUNT MONTH
@@ -441,18 +573,18 @@
       const months = monthKeys(start, end);
 
       const jobs = accounts.flatMap(account =>
-        months.map(month => ({
-          account,
-          month
-        }))
-      );
+  months.map(month => ({
+    account,
+    month
+  }))
+);
 
       const loaded = [];
       const errors = [];
 
       let completed = 0;
 
-      await mapLimit(jobs, CONCURRENCY, async job => {
+      await Limit(jobs, CONCURRENCY, async job => {
         try {
           const data = await loadAccountMonth(
             job.account.account_id,
@@ -515,9 +647,23 @@
         (b.date_start || "").localeCompare(a.date_start || "")
       );
 
-      state.page = 1;
+     state.page = 1;
 
-      renderDashboard();
+renderDashboard();
+
+loadReachForSelection(accounts, start, end)
+  .then(() => {
+    if (version !== state.loadVersion) return;
+
+    renderKPIs(state.rows);
+  })
+  .catch(error => {
+    if (version !== state.loadVersion) return;
+
+    state.reach = null;
+    state.reachError = error.message;
+    renderKPIs(state.rows);
+  });
 
       if (errors.length) {
         const sample = errors.slice(0, 3).join(" | ");
@@ -567,33 +713,41 @@
   }
 
   function renderKPIs(rows) {
-    const spend = groupByCurrency(rows);
-    const spendEl = $("spendKpis");
+  const spend = groupByCurrency(rows);
+  const spendEl = $("spendKpis");
 
-    const currencies = Object.keys(spend).sort();
+  const currencies = Object.keys(spend).sort();
 
-    spendEl.innerHTML = currencies.length
-      ? currencies.map(currency => `
-          <div class="currency-line">
-            <strong>${safeText(fmtMoney(spend[currency], currency))}</strong>
-            <span>${safeText(currency)}</span>
-          </div>
-        `).join("")
-      : '<div class="muted">Không có chi tiêu trong kỳ</div>';
+  spendEl.innerHTML = currencies.length
+    ? currencies.map(currency => `
+        <div class="currency-line">
+          <strong>${safeText(fmtMoney(spend[currency], currency))}</strong>
+          <span>${safeText(currency)}</span>
+        </div>
+      `).join("")
+    : '<div class="muted">Không có chi tiêu trong kỳ</div>';
 
-    $("impressionsKpi").textContent =
-      fmtNumber(sum(rows, "impressions"));
+  $("impressionsKpi").textContent =
+    fmtNumber(sum(rows, "impressions"));
 
-    $("reachKpi").textContent = "—";
-    $("reachKpi").title =
-      "Không thể tính Reach duy nhất toàn kỳ từ dữ liệu tổng hợp theo ngày.";
+  $("reachKpi").textContent =
+    state.reach === null
+      ? "—"
+      : fmtNumber(state.reach);
 
-    $("clicksKpi").textContent =
-      fmtNumber(sum(rows, "clicks"));
+  $("reachKpi").title =
+    state.reachError ||
+    "Reach lấy trực tiếp từ Meta theo khoảng ngày.";
 
-    $("resultsKpi").textContent =
-      fmtNumber(sum(rows, "results"));
-  }
+  $("clicksKpi").textContent =
+    fmtNumber(sum(rows, "clicks"));
+
+  $("resultsKpi").textContent =
+    fmtNumber(sum(rows, "results"));
+
+  $("leadKpi").textContent =
+    fmtNumber(sum(rows, "lead_results"));
+}
 
   // =====================================
   // DAILY CHART DATA
@@ -830,7 +984,7 @@
           impressions: 0,
           clicks: 0,
           results: 0,
-
+lead_results: 0,
           reach: null,
           ctr: 0,
           cpc: null,
@@ -845,7 +999,7 @@
       item.impressions += Number(row.impressions) || 0;
       item.clicks += Number(row.clicks) || 0;
       item.results += Number(row.results) || 0;
-
+item.lead_results += Number(row.lead_results) || 0;
       item._daily_rows++;
 
       const dateStart = row.date_start || "";
@@ -967,6 +1121,7 @@ function renderTable() {
           "CTR",
           "CPC",
           "Kết quả"
+        "Lead"
         ]
       : state.level === "adset"
         ? [
@@ -978,6 +1133,7 @@ function renderTable() {
             "CTR",
             "CPC",
             "Kết quả"
+          "Lead"
           ]
         : [
             "Quảng cáo",
@@ -988,6 +1144,7 @@ function renderTable() {
             "CTR",
             "CPC",
             "Kết quả"
+          "Lead"
           ]
     : [
         "Ngày",
@@ -1002,6 +1159,7 @@ function renderTable() {
         "CTR",
         "CPC",
         "Kết quả"
+      "Lead"
       ];
 
   const headerRow = $("dataTable")
@@ -1038,6 +1196,7 @@ function renderTable() {
       </td>
 
       <td class="numeric">${fmtNumber(row.results)}</td>
+<td class="numeric">${fmtNumber(row.lead_results)}</td>
     `;
 
     if (isManager && state.level === "campaign") {
