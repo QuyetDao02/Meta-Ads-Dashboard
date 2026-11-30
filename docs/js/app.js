@@ -2,7 +2,10 @@
 (() => {
   "use strict";
 
-  // Khi docs/ được chọn làm GitHub Pages source, ./data/ chính là docs/data/.
+  // =====================================
+  // CONFIG
+  // =====================================
+
   const DATA_ROOT = new URL("./data/", window.location.href);
   const PAGE_SIZE = 50;
   const CONCURRENCY = 8;
@@ -18,6 +21,7 @@
     resultsChart: null,
     cache: new Map(),
     loading: false,
+    loadVersion: 0,
     viewMode: "dashboard",
     level: "campaign",
     selectedCampaignId: null,
@@ -50,6 +54,70 @@
 
   function hideNotice() {
     $("notice").classList.add("hidden");
+  }
+
+  // =====================================
+  // FORMAT
+  // =====================================
+
+  function safeText(value) {
+    return String(value ?? "").replace(/[&<>"']/g, ch => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    }[ch]));
+  }
+
+  function fmtNumber(value) {
+    return new Intl.NumberFormat("vi-VN", {
+      maximumFractionDigits: 0
+    }).format(Number(value) || 0);
+  }
+
+  function fmtMoney(value, currency) {
+    if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+      return "—";
+    }
+
+    const n = Number(value);
+
+    try {
+      return new Intl.NumberFormat("vi-VN", {
+        style: "currency",
+        currency: currency || "USD",
+        maximumFractionDigits:
+          ["VND", "JPY", "KRW"].includes(currency) ? 0 : 2
+      }).format(n);
+    } catch (_) {
+      return `${n.toLocaleString("vi-VN")} ${currency || ""}`;
+    }
+  }
+
+  function monthKeys(start, end) {
+    const result = [];
+    const d = new Date(`${start}T00:00:00`);
+    const last = new Date(`${end}T00:00:00`);
+
+    d.setDate(1);
+
+    while (d <= last) {
+      result.push(
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`
+      );
+
+      d.setMonth(d.getMonth() + 1);
+    }
+
+    return result;
+  }
+
+  function sum(rows, field) {
+    return rows.reduce(
+      (total, row) => total + (Number(row[field]) || 0),
+      0
+    );
   }
 
   // =====================================
@@ -113,81 +181,41 @@
     $("levelLabel").textContent = state.level.toUpperCase();
   }
 
+  function resetHierarchy() {
+    state.selectedCampaignId = null;
+    state.selectedCampaignName = null;
+    state.selectedAdsetId = null;
+    state.selectedAdsetName = null;
+    state.level = "campaign";
+  }
+
   function setLevel(level) {
     if (!["campaign", "adset", "ad"].includes(level)) return;
 
     if (level === "campaign") {
-      state.selectedCampaignId = null;
-      state.selectedCampaignName = null;
-      state.selectedAdsetId = null;
-      state.selectedAdsetName = null;
+      resetHierarchy();
     } else if (level === "adset") {
       state.selectedAdsetId = null;
       state.selectedAdsetName = null;
+
+      if (!state.selectedCampaignId) {
+        showNotice("Hãy chọn một chiến dịch trước.", "warning");
+        return;
+      }
+    } else if (level === "ad") {
+      if (!state.selectedCampaignId || !state.selectedAdsetId) {
+        showNotice("Hãy chọn chiến dịch và nhóm quảng cáo trước.", "warning");
+        return;
+      }
     }
 
     state.level = level;
-
     syncManagerNav();
     loadRows();
   }
 
   // =====================================
-  // FORMAT HELPERS
-  // =====================================
-
-  function fmtNumber(value) {
-    return new Intl.NumberFormat("vi-VN", {
-      maximumFractionDigits: 0
-    }).format(Number(value) || 0);
-  }
-
-  function fmtMoney(value, currency) {
-    const n = Number(value) || 0;
-
-    try {
-      return new Intl.NumberFormat("vi-VN", {
-        style: "currency",
-        currency: currency || "USD",
-        maximumFractionDigits:
-          ["VND", "JPY", "KRW"].includes(currency) ? 0 : 2
-      }).format(n);
-    } catch (_) {
-      return `${n.toLocaleString("vi-VN")} ${currency || ""}`;
-    }
-  }
-
-  function safeText(value) {
-    return String(value ?? "").replace(/[&<>"']/g, ch => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;"
-    }[ch]));
-  }
-
-  function monthKeys(start, end) {
-    const result = [];
-
-    const d = new Date(`${start}T00:00:00`);
-    const last = new Date(`${end}T00:00:00`);
-
-    d.setDate(1);
-
-    while (d <= last) {
-      result.push(
-        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`
-      );
-
-      d.setMonth(d.getMonth() + 1);
-    }
-
-    return result;
-  }
-
-  // =====================================
-  // FETCH JSON
+  // FETCH
   // =====================================
 
   async function fetchJSON(url) {
@@ -212,9 +240,7 @@
     );
 
     if (!payload || !Array.isArray(payload.accounts)) {
-      throw new Error(
-        "accounts.json không có cấu trúc accounts hợp lệ."
-      );
+      throw new Error("accounts.json không có cấu trúc accounts hợp lệ.");
     }
 
     state.accounts = payload.accounts.filter(account =>
@@ -283,9 +309,7 @@
       )
     ).then(payload => {
       if (!payload || !Array.isArray(payload.data)) {
-        throw new Error(
-          `File ${key} không có mảng data hợp lệ.`
-        );
+        throw new Error(`File ${key} không có mảng data hợp lệ.`);
       }
 
       return payload.data;
@@ -302,7 +326,7 @@
   }
 
   // =====================================
-  // RECORD ID
+  // OBJECT ID
   // =====================================
 
   function getObjectId(row) {
@@ -328,7 +352,6 @@
     const objectId = getObjectId(row);
     const dateStart = String(row.date_start || "").trim();
 
-    // Không tạo khóa cho bản ghi thiếu thông tin định danh.
     if (!accountId || !objectId || !dateStart) {
       return null;
     }
@@ -342,11 +365,49 @@
   }
 
   // =====================================
+  // FILTER HIERARCHY
+  // =====================================
+
+  function matchesHierarchy(row) {
+    if (state.level === "campaign") {
+      return true;
+    }
+
+    if (
+      state.level === "adset" &&
+      state.selectedCampaignId
+    ) {
+      return String(row.campaign_id || "") ===
+        String(state.selectedCampaignId);
+    }
+
+    if (state.level === "ad") {
+      if (
+        state.selectedCampaignId &&
+        String(row.campaign_id || "") !==
+          String(state.selectedCampaignId)
+      ) {
+        return false;
+      }
+
+      if (
+        state.selectedAdsetId &&
+        String(row.adset_id || "") !==
+          String(state.selectedAdsetId)
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  // =====================================
   // LOAD ALL DATA
   // =====================================
 
   async function loadRows() {
-    if (state.loading) return;
+    const version = ++state.loadVersion;
 
     state.loading = true;
 
@@ -408,11 +469,17 @@
 
         completed++;
 
-        if ($("loading").lastElementChild) {
+        if (
+          version === state.loadVersion &&
+          $("loading").lastElementChild
+        ) {
           $("loading").lastElementChild.textContent =
             `Đang tải dữ liệu ${completed}/${jobs.length} tệp...`;
         }
       });
+
+      // Bỏ kết quả của lần tải cũ nếu người dùng đổi bộ lọc.
+      if (version !== state.loadVersion) return;
 
       // =====================================
       // FILTER + DEDUPLICATE
@@ -422,41 +489,21 @@
 
       loaded.forEach(row => {
         if (!row || typeof row !== "object") return;
-
         if (!row.date_start) return;
 
         if (row.date_start < start || row.date_start > end) {
           return;
         }
 
-        if (row.level !== state.level) {
-          return;
-        }
-
-        if (
-          state.level === "adset" &&
-          state.selectedCampaignId &&
-          String(row.campaign_id) !==
-            String(state.selectedCampaignId)
-        ) {
-          return;
-        }
-
-        if (
-          state.level === "ad" &&
-          state.selectedAdsetId &&
-          String(row.adset_id) !==
-            String(state.selectedAdsetId)
-        ) {
-          return;
-        }
+        if (row.level !== state.level) return;
+        if (!matchesHierarchy(row)) return;
 
         const key = recordKey(row);
-
         if (!key) return;
 
-        // Dữ liệu hiện tại sử dụng một bản ghi cho mỗi
-        // đối tượng / cấp độ / ngày (không dùng breakdown).
+        // Chỉ khử trùng lặp bản ghi có cùng:
+        // tài khoản + cấp + ID + ngày.
+        // Không gộp các ID khác nhau dù trùng tên.
         if (!dedupe.has(key)) {
           dedupe.set(key, row);
         }
@@ -477,8 +524,7 @@
 
         showNotice(
           `Đã tải dữ liệu nhưng có ${errors.length}/${jobs.length} ` +
-          `tệp không đọc được. Ví dụ: ${sample}. ` +
-          `Kiểm tra xem tệp tháng có tồn tại và GitHub Pages đã bật chưa.`,
+          `tệp không đọc được. Ví dụ: ${sample}.`,
           "warning"
         );
       }
@@ -487,30 +533,24 @@
         `Tải lúc ${new Date().toLocaleTimeString("vi-VN")}`;
 
     } catch (error) {
-      showNotice(
-        error.message || "Không thể tải dữ liệu.",
-        "error"
-      );
-
+      if (version === state.loadVersion) {
+        showNotice(
+          error.message || "Không thể tải dữ liệu.",
+          "error"
+        );
+      }
     } finally {
-      state.loading = false;
-
-      $("loading").classList.add("hidden");
-      $("refreshBtn").disabled = false;
+      if (version === state.loadVersion) {
+        state.loading = false;
+        $("loading").classList.add("hidden");
+        $("refreshBtn").disabled = false;
+      }
     }
   }
 
   // =====================================
-  // BASIC CALCULATIONS
+  // CURRENCY KPI
   // =====================================
-
-  function sum(rows, field) {
-    return rows.reduce(
-      (total, row) =>
-        total + (Number(row[field]) || 0),
-      0
-    );
-  }
 
   function groupByCurrency(rows) {
     const groups = {};
@@ -526,13 +566,8 @@
     return groups;
   }
 
-  // =====================================
-  // KPI
-  // =====================================
-
   function renderKPIs(rows) {
     const spend = groupByCurrency(rows);
-
     const spendEl = $("spendKpis");
 
     const currencies = Object.keys(spend).sort();
@@ -540,9 +575,7 @@
     spendEl.innerHTML = currencies.length
       ? currencies.map(currency => `
           <div class="currency-line">
-            <strong>
-              ${safeText(fmtMoney(spend[currency], currency))}
-            </strong>
+            <strong>${safeText(fmtMoney(spend[currency], currency))}</strong>
             <span>${safeText(currency)}</span>
           </div>
         `).join("")
@@ -551,8 +584,6 @@
     $("impressionsKpi").textContent =
       fmtNumber(sum(rows, "impressions"));
 
-    // Reach của các ngày có thể trùng cùng một người.
-    // Không cộng Reach theo ngày để giả lập Reach duy nhất cả kỳ.
     $("reachKpi").textContent = "—";
     $("reachKpi").title =
       "Không thể tính Reach duy nhất toàn kỳ từ dữ liệu tổng hợp theo ngày.";
@@ -609,7 +640,6 @@
     if (!currencies.length) {
       spendHost.innerHTML =
         '<div class="muted">Không có dữ liệu chi tiêu trong kỳ.</div>';
-
     } else {
       currencies.forEach(currency => {
         const card = document.createElement("div");
@@ -681,9 +711,7 @@
                 },
 
                 ticks: {
-                  font: {
-                    size: 8
-                  },
+                  font: { size: 8 },
                   maxTicksLimit: 6
                 }
               },
@@ -696,9 +724,7 @@
                 },
 
                 ticks: {
-                  font: {
-                    size: 8
-                  },
+                  font: { size: 8 },
 
                   callback: value =>
                     new Intl.NumberFormat("vi-VN", {
@@ -742,21 +768,15 @@
           maintainAspectRatio: false,
 
           plugins: {
-            legend: {
-              display: false
-            }
+            legend: { display: false }
           },
 
           scales: {
             x: {
-              grid: {
-                display: false
-              },
+              grid: { display: false },
 
               ticks: {
-                font: {
-                  size: 9
-                },
+                font: { size: 9 },
                 maxTicksLimit: 9
               }
             },
@@ -769,9 +789,7 @@
               },
 
               ticks: {
-                font: {
-                  size: 9
-                }
+                font: { size: 9 }
               }
             }
           }
@@ -781,7 +799,7 @@
   }
 
   // =====================================
-  // MANAGER AGGREGATION
+  // AGGREGATE BY OBJECT ID
   // =====================================
 
   function aggregateByObject(rows) {
@@ -793,16 +811,11 @@
       const accountId = String(row.account_id || "").trim();
       const objectId = getObjectId(row);
 
-      // Không gộp những bản ghi không có ID đối tượng.
       if (!accountId || !objectId) return;
 
-      // Khóa theo tài khoản + cấp độ + ID.
-      // Không phụ thuộc tên file JSON hoặc tháng.
-      const key = [
-        accountId,
-        state.level,
-        objectId
-      ].join("|");
+      // Cùng tài khoản + cấp độ + ID chỉ còn một dòng.
+      // Không nhóm theo tên hoặc tên file tháng.
+      const key = `${accountId}|${state.level}|${objectId}`;
 
       if (!groups.has(key)) {
         groups.set(key, {
@@ -818,9 +831,9 @@
           clicks: 0,
           results: 0,
 
-          // Reach duy nhất cả kỳ không thể tính từ
-          // tổng các bản ghi Reach theo từng ngày.
           reach: null,
+          ctr: 0,
+          cpc: null,
 
           _daily_rows: 0
         });
@@ -828,7 +841,6 @@
 
       const item = groups.get(key);
 
-      // Chỉ cộng các chỉ số có thể cộng dồn.
       item.spend += Number(row.spend) || 0;
       item.impressions += Number(row.impressions) || 0;
       item.clicks += Number(row.clicks) || 0;
@@ -853,7 +865,6 @@
         item._period_end = dateStop;
       }
 
-      // Cập nhật tên mới nhất có dữ liệu.
       [
         "account_name",
         "campaign_name",
@@ -870,15 +881,13 @@
 
     return [...groups.values()]
       .map(item => {
-        // CTR = Tổng Click / Tổng Impression.
         item.ctr = item.impressions
           ? (item.clicks / item.impressions) * 100
           : 0;
 
-        // CPC = Tổng chi tiêu / Tổng Click.
         item.cpc = item.clicks
           ? item.spend / item.clicks
-          : 0;
+          : null;
 
         item.reach = null;
 
@@ -910,7 +919,10 @@
         row.campaign_name,
         row.adset_name,
         row.ad_name,
-        row.account_id
+        row.account_id,
+        row.campaign_id,
+        row.adset_id,
+        row.ad_id
       ].some(value =>
         String(value || "")
           .toLocaleLowerCase("vi")
@@ -929,106 +941,112 @@
 
     const start = (state.page - 1) * PAGE_SIZE;
 
-    const visible = rows.slice(
-      start,
-      start + PAGE_SIZE
-    );
+    const visible = rows.slice(start, start + PAGE_SIZE);
 
-    $("dataTable").innerHTML = visible.map(row => `
-      <tr>
-        <td>
-          ${safeText(
-            state.viewMode === "manager"
-              ? `${row._period_start || "—"} – ${row._period_end || "—"}`
-              : (row.date_start || "—")
-          )}
-        </td>
+    $("dataTable").innerHTML = visible.map(row => {
+      const canOpenCampaign =
+        state.viewMode === "manager" &&
+        state.level === "campaign" &&
+        row.campaign_id;
 
-        <td title="${safeText(row.account_name)}">
-          ${safeText(row.account_name || row.account_id || "—")}
-        </td>
+      const canOpenAdset =
+        state.viewMode === "manager" &&
+        state.level === "adset" &&
+        row.adset_id;
 
-        <td title="${safeText(row.campaign_name)}">
-          ${
-            state.viewMode === "manager" &&
-            state.level === "campaign"
-              ? `
-                <button
-                  class="row-link"
-                  data-action="open-campaign"
-                  data-id="${safeText(row.campaign_id)}"
-                  data-name="${safeText(row.campaign_name)}"
-                >
-                  ${safeText(row.campaign_name || "—")} ↗
-                </button>
-              `
-              : safeText(row.campaign_name || "—")
-          }
-        </td>
-
-        <td title="${safeText(row.adset_name)}">
-          ${
-            state.viewMode === "manager" &&
-            state.level === "adset"
-              ? `
-                <button
-                  class="row-link"
-                  data-action="open-adset"
-                  data-id="${safeText(row.adset_id)}"
-                  data-name="${safeText(row.adset_name)}"
-                >
-                  ${safeText(row.adset_name || "—")} ↗
-                </button>
-              `
-              : safeText(row.adset_name || "—")
-          }
-        </td>
-
-        <td title="${safeText(row.ad_name)}">
-          ${safeText(row.ad_name || "—")}
-        </td>
-
-        <td>
-          <span class="currency-tag">
-            ${safeText(row.account_currency || "—")}
-          </span>
-        </td>
-
-        <td class="numeric">
-          ${safeText(fmtMoney(row.spend, row.account_currency))}
-        </td>
-
-        <td class="numeric">
-          ${fmtNumber(row.impressions)}
-        </td>
-
-        <td class="numeric">
-          ${fmtNumber(row.clicks)}
-        </td>
-
-        <td class="numeric">
-          ${Number(row.ctr || 0).toLocaleString("vi-VN", {
-            maximumFractionDigits: 2
-          })}%
-        </td>
-
-        <td class="numeric">
-          ${safeText(fmtMoney(row.cpc, row.account_currency))}
-        </td>
-
-        <td class="numeric">
-          ${fmtNumber(row.results)}
-        </td>
-      </tr>
-    `).join("") ||
-      `
+      return `
         <tr>
-          <td colspan="12"
-              style="text-align:center;padding:30px;color:#929caf">
-            Không có dữ liệu phù hợp với bộ lọc.
+          <td>
+            ${safeText(
+              state.viewMode === "manager"
+                ? `${row._period_start || "—"} – ${row._period_end || "—"}`
+                : (row.date_start || "—")
+            )}
+          </td>
+
+          <td title="${safeText(row.account_name)}">
+            ${safeText(row.account_name || row.account_id || "—")}
+          </td>
+
+          <td title="${safeText(row.campaign_name)}">
+            ${
+              canOpenCampaign
+                ? `
+                  <button
+                    class="row-link"
+                    data-action="open-campaign"
+                    data-id="${safeText(row.campaign_id)}"
+                    data-name="${safeText(row.campaign_name)}"
+                  >
+                    ${safeText(row.campaign_name || "—")} ↗
+                  </button>
+                `
+                : safeText(row.campaign_name || "—")
+            }
+          </td>
+
+          <td title="${safeText(row.adset_name)}">
+            ${
+              canOpenAdset
+                ? `
+                  <button
+                    class="row-link"
+                    data-action="open-adset"
+                    data-id="${safeText(row.adset_id)}"
+                    data-name="${safeText(row.adset_name)}"
+                  >
+                    ${safeText(row.adset_name || "—")} ↗
+                  </button>
+                `
+                : safeText(row.adset_name || "—")
+            }
+          </td>
+
+          <td title="${safeText(row.ad_name)}">
+            ${safeText(row.ad_name || "—")}
+          </td>
+
+          <td>
+            <span class="currency-tag">
+              ${safeText(row.account_currency || "—")}
+            </span>
+          </td>
+
+          <td class="numeric">
+            ${safeText(fmtMoney(row.spend, row.account_currency))}
+          </td>
+
+          <td class="numeric">
+            ${fmtNumber(row.impressions)}
+          </td>
+
+          <td class="numeric">
+            ${fmtNumber(row.clicks)}
+          </td>
+
+          <td class="numeric">
+            ${Number(row.ctr || 0).toLocaleString("vi-VN", {
+              maximumFractionDigits: 2
+            })}%
+          </td>
+
+          <td class="numeric">
+            ${safeText(fmtMoney(row.cpc, row.account_currency))}
+          </td>
+
+          <td class="numeric">
+            ${fmtNumber(row.results)}
           </td>
         </tr>
       `;
+    }).join("") || `
+      <tr>
+        <td colspan="12"
+            style="text-align:center;padding:30px;color:#929caf">
+          Không có dữ liệu phù hợp với bộ lọc.
+        </td>
+      </tr>
+    `;
 
     $("rowCount").textContent =
       state.viewMode === "manager"
@@ -1114,21 +1132,43 @@
     );
 
     document.querySelector(".manager-nav")
-      .classList.toggle(
-        "hidden",
-        mode !== "manager"
-      );
+      .classList.toggle("hidden", mode !== "manager");
 
-    // Chuyển menu sẽ quay lại cấp Campaign.
-    state.level = "campaign";
+    resetHierarchy();
+    syncManagerNav();
+    loadRows();
+  }
 
-    state.selectedCampaignId = null;
-    state.selectedCampaignName = null;
+  // =====================================
+  // TABLE NAVIGATION
+  // =====================================
+
+  function openCampaign(button) {
+    const campaignId = button.dataset.id;
+    if (!campaignId) return;
+
+    state.selectedCampaignId = campaignId;
+    state.selectedCampaignName = button.dataset.name || "";
+
     state.selectedAdsetId = null;
     state.selectedAdsetName = null;
 
-    syncManagerNav();
+    state.level = "adset";
 
+    syncManagerNav();
+    loadRows();
+  }
+
+  function openAdset(button) {
+    const adsetId = button.dataset.id;
+    if (!adsetId) return;
+
+    state.selectedAdsetId = adsetId;
+    state.selectedAdsetName = button.dataset.name || "";
+
+    state.level = "ad";
+
+    syncManagerNav();
     loadRows();
   }
 
@@ -1188,45 +1228,17 @@
       if (!button) return;
 
       if (button.dataset.action === "open-campaign") {
-        const campaignId = button.dataset.id;
-
-        if (!campaignId) return;
-
-        state.selectedCampaignId = campaignId;
-        state.selectedCampaignName = button.dataset.name;
-
-        state.selectedAdsetId = null;
-        state.selectedAdsetName = null;
-
-        state.level = "adset";
-
+        openCampaign(button);
       } else if (button.dataset.action === "open-adset") {
-        const adsetId = button.dataset.id;
-
-        if (!adsetId) return;
-
-        state.selectedAdsetId = adsetId;
-        state.selectedAdsetName = button.dataset.name;
-
-        state.level = "ad";
+        openAdset(button);
       }
-
-      syncManagerNav();
-      loadRows();
     }
   );
 
   $("accountFilter").addEventListener(
     "change",
     () => {
-      state.selectedCampaignId = null;
-      state.selectedCampaignName = null;
-
-      state.selectedAdsetId = null;
-      state.selectedAdsetName = null;
-
-      state.level = "campaign";
-
+      resetHierarchy();
       syncManagerNav();
       loadRows();
     }
@@ -1272,11 +1284,8 @@
   (async () => {
     try {
       await loadAccounts();
-
       syncManagerNav();
-
       await loadRows();
-
     } catch (error) {
       $("loading").classList.add("hidden");
 
