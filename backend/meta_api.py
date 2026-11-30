@@ -425,46 +425,38 @@ class MetaAPIClient:
         return result
 
 
-    # =====================================
-    # INSIGHT FIELDS
+        # =====================================
+    # INSIGHT FIELDS - EXTENDED COLLECTOR
     # =====================================
 
+    # Các trường tối thiểu phải có để Dashboard
+    # và processor hiện tại tiếp tục hoạt động.
     @staticmethod
-    def _insight_fields(level: str) -> str:
-
-        common = [
+    def _required_insight_fields(level: str) -> List[str]:
+        fields = [
             "account_id",
             "account_name",
             "date_start",
             "date_stop",
             "spend",
             "impressions",
-            "reach",
-            "clicks",
-            "ctr",
-            "cpc",
             "actions",
         ]
 
         if level == "campaign":
-
-            common += [
+            fields += [
                 "campaign_id",
                 "campaign_name",
             ]
-
         elif level == "adset":
-
-            common += [
+            fields += [
                 "campaign_id",
                 "campaign_name",
                 "adset_id",
                 "adset_name",
             ]
-
         elif level == "ad":
-
-            common += [
+            fields += [
                 "campaign_id",
                 "campaign_name",
                 "adset_id",
@@ -472,13 +464,185 @@ class MetaAPIClient:
                 "ad_id",
                 "ad_name",
             ]
-
         else:
-            raise ValueError(
-                f"Level không hợp lệ: {level}"
+            raise ValueError(f"Level không hợp lệ: {level}")
+
+        return fields
+
+    @staticmethod
+    def _optional_insight_fields() -> List[str]:
+        """
+        Các trường Insights mở rộng.
+
+        Meta có thể không hỗ trợ một số trường tùy loại
+        tài khoản, mục tiêu, quyền và phiên bản API.
+        Truy vấn sẽ tự chia nhỏ nếu Meta từ chối trường.
+        """
+
+        return [
+            # Phân phối
+            "reach",
+            "frequency",
+            "impressions",
+            "social_spend",
+
+            # Chi phí
+            "cpm",
+            "cpp",
+            "cpc",
+            "ctr",
+            "cost_per_inline_link_click",
+            "cost_per_unique_click",
+            "cost_per_outbound_click",
+            "cost_per_thruplay",
+
+            # Click và traffic
+            "clicks",
+            "unique_clicks",
+            "inline_link_clicks",
+            "unique_inline_link_clicks",
+            "outbound_clicks",
+            "unique_outbound_clicks",
+            "inline_link_click_ctr",
+            "outbound_clicks_ctr",
+            "website_ctr",
+            "unique_ctr",
+
+            # Hành động và chuyển đổi
+            "actions",
+            "action_values",
+            "cost_per_action_type",
+            "cost_per_unique_action_type",
+            "conversions",
+            "conversion_values",
+            "cost_per_conversion",
+            "purchase_roas",
+            "website_purchase_roas",
+
+            # Video
+            "video_play_actions",
+            "video_30_sec_watched_actions",
+            "video_p25_watched_actions",
+            "video_p50_watched_actions",
+            "video_p75_watched_actions",
+            "video_p95_watched_actions",
+            "video_p100_watched_actions",
+            "video_avg_time_watched_actions",
+            "thruplay_watched_actions",
+
+            # Xếp hạng quảng cáo
+            "quality_ranking",
+            "engagement_rate_ranking",
+            "conversion_rate_ranking",
+
+            # Tương tác
+            "estimated_ad_recallers",
+            "estimated_ad_recall_rate",
+        ]
+
+    @staticmethod
+    def _insight_row_key(row: dict, level: str) -> str:
+        """
+        Ghép các kết quả truy vấn mở rộng thành một bản ghi.
+        Không dùng tên chiến dịch làm khóa.
+        """
+
+        object_id = {
+            "campaign": row.get("campaign_id"),
+            "adset": row.get("adset_id"),
+            "ad": row.get("ad_id"),
+        }.get(level)
+
+        return "|".join([
+            str(row.get("account_id") or ""),
+            level,
+            str(object_id or ""),
+            str(row.get("date_start") or ""),
+            str(row.get("date_stop") or ""),
+        ])
+
+    def _fetch_insight_field_set(
+        self,
+        url: str,
+        base_params: dict,
+        fields: List[str],
+        level: str,
+    ) -> List[dict]:
+        """
+        Truy vấn một bộ fields.
+
+        Nếu Meta báo lỗi do field không hợp lệ/không hỗ trợ,
+        tự chia đôi phần fields mở rộng để tìm các trường hợp lệ.
+        """
+
+        params = dict(base_params)
+        params["fields"] = ",".join(dict.fromkeys(fields))
+
+        try:
+            return list(self._paginate(url, params))
+
+        except MetaAPIError as exc:
+            error_text = str(exc).lower()
+
+            # Chỉ fallback khi có dấu hiệu lỗi tham số/field.
+            # Không chia nhỏ khi token hết hạn, thiếu quyền,
+            # lỗi mạng hoặc lỗi hệ thống.
+            field_error = (
+                "code=100" in error_text
+                or "unknown field" in error_text
+                or "nonexisting field" in error_text
+                or "non-existing field" in error_text
+                or "unsupported get request" in error_text
             )
 
-        return ",".join(common)
+            required = self._required_insight_fields(level)
+            optional = [
+                field for field in fields
+                if field not in required
+            ]
+
+            if not field_error or len(optional) == 0:
+                raise
+
+            if len(optional) == 1:
+                logger.warning(
+                    "Meta không hỗ trợ field '%s' "
+                    "| level=%s | Bỏ qua field này. Lỗi: %s",
+                    optional[0],
+                    level,
+                    exc,
+                )
+                return []
+
+            middle = len(optional) // 2
+            groups = [
+                optional[:middle],
+                optional[middle:],
+            ]
+
+            merged = {}
+
+            for group in groups:
+                sub_fields = list(dict.fromkeys(
+                    required + group
+                ))
+
+                rows = self._fetch_insight_field_set(
+                    url=url,
+                    base_params=base_params,
+                    fields=sub_fields,
+                    level=level,
+                )
+
+                for row in rows:
+                    key = self._insight_row_key(row, level)
+
+                    if key not in merged:
+                        merged[key] = dict(row)
+                    else:
+                        merged[key].update(row)
+
+            return list(merged.values())
 
     # =====================================
     # GET INSIGHTS
@@ -496,33 +660,66 @@ class MetaAPIClient:
             "act_", ""
         )
 
+        if not normalized_id.isdigit():
+            raise MetaAPIError(
+                f"Account ID không hợp lệ: {account_id}"
+            )
+
+        if level not in ("campaign", "adset", "ad"):
+            raise ValueError(
+                f"Level không hợp lệ: {level}"
+            )
+
         url = (
             f"{GRAPH_API_BASE}/act_"
             f"{normalized_id}/insights"
         )
 
-        params = {
+        base_params = {
             "level": level,
             "time_increment": 1,
             "time_range": json.dumps({
                 "since": since,
                 "until": until,
             }),
-            "fields": self._insight_fields(level),
             "limit": API_PAGE_LIMIT,
         }
 
-        rows = list(
-            self._paginate(url, params)
+        required = self._required_insight_fields(level)
+        optional = self._optional_insight_fields()
+
+        fields = list(dict.fromkeys(required + optional))
+
+        rows = self._fetch_insight_field_set(
+            url=url,
+            base_params=base_params,
+            fields=fields,
+            level=level,
         )
 
         logger.info(
-            "Account %s | level=%s | %s đến %s | %s dòng",
+            "META INSIGHTS | account=%s | level=%s | "
+            "%s đến %s | rows=%s | fields_requested=%s",
             normalized_id,
             level,
             since,
             until,
             len(rows),
+            len(fields),
         )
+
+        if rows:
+            sample_fields = sorted({
+                key
+                for row in rows[:20]
+                for key in row.keys()
+            })
+
+            logger.info(
+                "META FIELDS RECEIVED | account=%s | level=%s | %s",
+                normalized_id,
+                level,
+                ",".join(sample_fields),
+            )
 
         return rows
