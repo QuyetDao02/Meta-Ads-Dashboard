@@ -17,6 +17,58 @@ from processor import make_record_key
 
 logger = logging.getLogger(__name__)
 
+# =====================================
+# MERGE OLD AND NEW META RECORDS
+# =====================================
+
+def _merge_record(old_row, new_row):
+    """
+    Hợp nhất bản ghi cũ và mới.
+
+    - Dữ liệu mới được ưu tiên.
+    - Trường mới bị thiếu hoặc None không làm mất
+      giá trị cũ đã có.
+    - Giá trị 0 vẫn được giữ nguyên.
+    - raw_insights được hợp nhất riêng.
+    """
+
+    if not isinstance(old_row, dict):
+        old_row = {}
+
+    if not isinstance(new_row, dict):
+        new_row = {}
+
+    merged = dict(old_row)
+
+    for key, value in new_row.items():
+
+        if key == "raw_insights":
+            old_raw = old_row.get("raw_insights")
+            new_raw = value
+
+            if isinstance(old_raw, dict) and isinstance(new_raw, dict):
+                raw_merged = dict(old_raw)
+
+                for raw_key, raw_value in new_raw.items():
+                    if raw_value is not None:
+                        raw_merged[raw_key] = raw_value
+
+                merged["raw_insights"] = raw_merged
+
+            elif isinstance(new_raw, dict):
+                merged["raw_insights"] = dict(new_raw)
+
+            elif new_raw is not None:
+                merged["raw_insights"] = new_raw
+
+            continue
+
+        # Không ghi đè giá trị cũ bằng None.
+        if value is not None:
+            merged[key] = value
+
+    return merged
+
 
 # =====================================
 # JSON HELPERS
@@ -461,9 +513,13 @@ def update_ads(
                 )
         total_before += len(existing_rows)
 
+        
         merged = {}
+        old_refreshed = {}
 
-        # Giữ dữ liệu ngoài phạm vi làm mới.
+        # Phân loại dữ liệu cũ:
+        # - Ngoài phạm vi: giữ nguyên.
+        # - Trong phạm vi: lưu lại để hợp nhất.
         for row in existing_rows:
 
             row_date = str(
@@ -476,13 +532,48 @@ def update_ads(
                 and since <= row_date <= until
             )
 
-            if is_refreshed:
+            key = make_record_key(row)
+
+            if not key:
                 continue
+
+            if is_refreshed:
+                old_refreshed[key] = row
+            else:
+                merged[key] = row
+
+        # Hợp nhất dữ liệu mới với bản ghi cũ
+        # để không mất các trường Meta trước đó.
+        month_new_rows = new_rows_by_month.get(
+            month,
+            [],
+        )
+
+        for row in month_new_rows:
 
             key = make_record_key(row)
 
-            if key:
-                merged[key] = row
+            if not key:
+                continue
+
+            old_row = old_refreshed.get(key, {})
+
+            merged[key] = _merge_record(
+                old_row,
+                row,
+            )
+
+        # Bảo toàn bản ghi cũ trong phạm vi làm mới
+        # nếu API không trả về bản ghi đó.
+        # Tránh xóa dữ liệu khi Meta trả về thiếu dữ liệu.
+        for key, old_row in old_refreshed.items():
+
+            if key not in {
+                make_record_key(row)
+                for row in month_new_rows
+            }:
+                merged[key] = old_row
+
 
         # Thêm dữ liệu mới.
         month_new_rows = new_rows_by_month.get(
@@ -723,13 +814,20 @@ def upsert_audit_ads(
                 index = existing_index[key]
                 old_row = merged_rows[index]
 
-                if old_row == new_row:
+               
+                merged_row = _merge_record(
+                    old_row,
+                    new_row,
+                )
+
+                if old_row == merged_row:
                     stats["unchanged"] += 1
                     continue
 
-                merged_rows[index] = new_row
+                merged_rows[index] = merged_row
                 stats["updated"] += 1
                 changed = True
+
 
             else:
 
