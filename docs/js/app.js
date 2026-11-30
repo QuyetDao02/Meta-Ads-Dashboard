@@ -1108,6 +1108,7 @@ function renderTable() {
   // Cột hiển thị theo cấp quản lý.
   const isManager = state.viewMode === "manager";
 
+  
   const headers = isManager
     ? state.level === "campaign"
       ? [
@@ -1120,8 +1121,8 @@ function renderTable() {
           "Nhấp",
           "CTR",
           "CPC",
-          "Kết quả"
-        "Lead"
+          "Kết quả",
+          "Lead"
         ]
       : state.level === "adset"
         ? [
@@ -1132,8 +1133,8 @@ function renderTable() {
             "Nhấp",
             "CTR",
             "CPC",
-            "Kết quả"
-          "Lead"
+            "Kết quả",
+            "Lead"
           ]
         : [
             "Quảng cáo",
@@ -1143,8 +1144,8 @@ function renderTable() {
             "Nhấp",
             "CTR",
             "CPC",
-            "Kết quả"
-          "Lead"
+            "Kết quả",
+            "Lead"
           ]
     : [
         "Ngày",
@@ -1158,9 +1159,10 @@ function renderTable() {
         "Nhấp",
         "CTR",
         "CPC",
-        "Kết quả"
-      "Lead"
+        "Kết quả",
+        "Lead"
       ];
+
 
   const headerRow = $("dataTable")
     .closest("table")
