@@ -900,165 +900,232 @@
   // TABLE
   // =====================================
 
-  function renderTable() {
-    const query = $("tableSearch")
-      .value
-      .trim()
-      .toLocaleLowerCase("vi");
+  
+function renderTable() {
+  const query = $("tableSearch")
+    .value
+    .trim()
+    .toLocaleLowerCase("vi");
 
-    const sourceRows =
-      state.viewMode === "manager"
-        ? aggregateByObject(state.rows)
-        : state.rows;
+  const sourceRows =
+    state.viewMode === "manager"
+      ? aggregateByObject(state.rows)
+      : state.rows;
 
-    const rows = sourceRows.filter(row => {
-      if (!query) return true;
+  const rows = sourceRows.filter(row => {
+    if (!query) return true;
 
-      return [
-        row.account_name,
-        row.campaign_name,
-        row.adset_name,
-        row.ad_name,
-        row.account_id,
-        row.campaign_id,
-        row.adset_id,
-        row.ad_id
-      ].some(value =>
-        String(value || "")
-          .toLocaleLowerCase("vi")
-          .includes(query)
-      );
-    });
+    const searchable = state.level === "campaign"
+      ? [
+          row.campaign_name,
+          row.account_name,
+          row.account_id,
+          row.campaign_id
+        ]
+      : state.level === "adset"
+        ? [
+            row.adset_name,
+            row.adset_id
+          ]
+        : [
+            row.ad_name,
+            row.ad_id
+          ];
 
-    state.filteredRows = rows;
-
-    const pages = Math.max(
-      1,
-      Math.ceil(rows.length / PAGE_SIZE)
+    return searchable.some(value =>
+      String(value || "")
+        .toLocaleLowerCase("vi")
+        .includes(query)
     );
+  });
 
-    state.page = Math.min(state.page, pages);
+  state.filteredRows = rows;
 
-    const start = (state.page - 1) * PAGE_SIZE;
+  const pages = Math.max(
+    1,
+    Math.ceil(rows.length / PAGE_SIZE)
+  );
 
-    const visible = rows.slice(start, start + PAGE_SIZE);
+  state.page = Math.min(state.page, pages);
 
-    $("dataTable").innerHTML = visible.map(row => {
-      const canOpenCampaign =
-        state.viewMode === "manager" &&
-        state.level === "campaign" &&
-        row.campaign_id;
+  const start = (state.page - 1) * PAGE_SIZE;
+  const visible = rows.slice(start, start + PAGE_SIZE);
 
-      const canOpenAdset =
-        state.viewMode === "manager" &&
-        state.level === "adset" &&
-        row.adset_id;
+  // Cột hiển thị theo cấp quản lý.
+  const isManager = state.viewMode === "manager";
 
+  const headers = isManager
+    ? state.level === "campaign"
+      ? [
+          "Khoảng ngày",
+          "Tài khoản",
+          "Chiến dịch",
+          "Tiền tệ",
+          "Chi tiêu",
+          "Hiển thị",
+          "Nhấp",
+          "CTR",
+          "CPC",
+          "Kết quả"
+        ]
+      : state.level === "adset"
+        ? [
+            "Nhóm quảng cáo",
+            "Tiền tệ",
+            "Chi tiêu",
+            "Hiển thị",
+            "Nhấp",
+            "CTR",
+            "CPC",
+            "Kết quả"
+          ]
+        : [
+            "Quảng cáo",
+            "Tiền tệ",
+            "Chi tiêu",
+            "Hiển thị",
+            "Nhấp",
+            "CTR",
+            "CPC",
+            "Kết quả"
+          ]
+    : [
+        "Ngày",
+        "Tài khoản",
+        "Chiến dịch",
+        "Nhóm quảng cáo",
+        "Quảng cáo",
+        "Tiền tệ",
+        "Chi tiêu",
+        "Hiển thị",
+        "Nhấp",
+        "CTR",
+        "CPC",
+        "Kết quả"
+      ];
+
+  const headerRow = $("dataTable")
+    .closest("table")
+    .querySelector("thead tr");
+
+  if (headerRow) {
+    headerRow.innerHTML = headers
+      .map(header => `<th>${safeText(header)}</th>`)
+      .join("");
+  }
+
+  $("dataTable").innerHTML = visible.map(row => {
+    const commonMetrics = `
+      <td><span class="currency-tag">
+        ${safeText(row.account_currency || "—")}
+      </span></td>
+
+      <td class="numeric">
+        ${safeText(fmtMoney(row.spend, row.account_currency))}
+      </td>
+
+      <td class="numeric">${fmtNumber(row.impressions)}</td>
+      <td class="numeric">${fmtNumber(row.clicks)}</td>
+
+      <td class="numeric">
+        ${Number(row.ctr || 0).toLocaleString("vi-VN", {
+          maximumFractionDigits: 2
+        })}%
+      </td>
+
+      <td class="numeric">
+        ${safeText(fmtMoney(row.cpc, row.account_currency))}
+      </td>
+
+      <td class="numeric">${fmtNumber(row.results)}</td>
+    `;
+
+    if (isManager && state.level === "campaign") {
       return `
         <tr>
           <td>
             ${safeText(
-              state.viewMode === "manager"
-                ? `${row._period_start || "—"} – ${row._period_end || "—"}`
-                : (row.date_start || "—")
+              `${row._period_start || "—"} – ${row._period_end || "—"}`
             )}
           </td>
 
-          <td title="${safeText(row.account_name)}">
-            ${safeText(row.account_name || row.account_id || "—")}
-          </td>
-
-          <td title="${safeText(row.campaign_name)}">
-            ${
-              canOpenCampaign
-                ? `
-                  <button
-                    class="row-link"
-                    data-action="open-campaign"
-                    data-id="${safeText(row.campaign_id)}"
-                    data-name="${safeText(row.campaign_name)}"
-                  >
-                    ${safeText(row.campaign_name || "—")} ↗
-                  </button>
-                `
-                : safeText(row.campaign_name || "—")
-            }
-          </td>
-
-          <td title="${safeText(row.adset_name)}">
-            ${
-              canOpenAdset
-                ? `
-                  <button
-                    class="row-link"
-                    data-action="open-adset"
-                    data-id="${safeText(row.adset_id)}"
-                    data-name="${safeText(row.adset_name)}"
-                  >
-                    ${safeText(row.adset_name || "—")} ↗
-                  </button>
-                `
-                : safeText(row.adset_name || "—")
-            }
-          </td>
-
-          <td title="${safeText(row.ad_name)}">
-            ${safeText(row.ad_name || "—")}
-          </td>
+          <td>${safeText(row.account_name || "—")}</td>
 
           <td>
-            <span class="currency-tag">
-              ${safeText(row.account_currency || "—")}
-            </span>
+            <button
+              class="row-link"
+              data-action="open-campaign"
+              data-id="${safeText(row.campaign_id)}"
+              data-name="${safeText(row.campaign_name)}"
+            >
+              ${safeText(row.campaign_name || "—")} ↗
+            </button>
           </td>
 
-          <td class="numeric">
-            ${safeText(fmtMoney(row.spend, row.account_currency))}
-          </td>
-
-          <td class="numeric">
-            ${fmtNumber(row.impressions)}
-          </td>
-
-          <td class="numeric">
-            ${fmtNumber(row.clicks)}
-          </td>
-
-          <td class="numeric">
-            ${Number(row.ctr || 0).toLocaleString("vi-VN", {
-              maximumFractionDigits: 2
-            })}%
-          </td>
-
-          <td class="numeric">
-            ${safeText(fmtMoney(row.cpc, row.account_currency))}
-          </td>
-
-          <td class="numeric">
-            ${fmtNumber(row.results)}
-          </td>
+          ${commonMetrics}
         </tr>
       `;
-    }).join("") || `
+    }
+
+    if (isManager && state.level === "adset") {
+      return `
+        <tr>
+          <td>
+            <button
+              class="row-link"
+              data-action="open-adset"
+              data-id="${safeText(row.adset_id)}"
+              data-name="${safeText(row.adset_name)}"
+            >
+              ${safeText(row.adset_name || "—")} ↗
+            </button>
+          </td>
+
+          ${commonMetrics}
+        </tr>
+      `;
+    }
+
+    if (isManager && state.level === "ad") {
+      return `
+        <tr>
+          <td>${safeText(row.ad_name || "—")}</td>
+          ${commonMetrics}
+        </tr>
+      `;
+    }
+
+    return `
       <tr>
-        <td colspan="12"
-            style="text-align:center;padding:30px;color:#929caf">
-          Không có dữ liệu phù hợp với bộ lọc.
-        </td>
+        <td>${safeText(row.date_start || "—")}</td>
+        <td>${safeText(row.account_name || "—")}</td>
+        <td>${safeText(row.campaign_name || "—")}</td>
+        <td>${safeText(row.adset_name || "—")}</td>
+        <td>${safeText(row.ad_name || "—")}</td>
+        ${commonMetrics}
       </tr>
     `;
+  }).join("") || `
+    <tr>
+      <td colspan="${headers.length}"
+          style="text-align:center;padding:30px;color:#929caf">
+        Không có dữ liệu phù hợp với bộ lọc.
+      </td>
+    </tr>
+  `;
 
-    $("rowCount").textContent =
-      state.viewMode === "manager"
-        ? `${fmtNumber(rows.length)} đối tượng quảng cáo (đã cộng dồn theo ID)`
-        : `${fmtNumber(rows.length)} bản ghi theo ngày`;
+  $("rowCount").textContent =
+    isManager
+      ? `${fmtNumber(rows.length)} đối tượng quảng cáo (đã cộng dồn theo ID)`
+      : `${fmtNumber(rows.length)} bản ghi theo ngày`;
 
-    $("pageInfo").textContent =
-      `Trang ${state.page}/${pages} · Hiển thị ${visible.length}/${rows.length}`;
+  $("pageInfo").textContent =
+    `Trang ${state.page}/${pages} · Hiển thị ${visible.length}/${rows.length}`;
 
-    $("prevPage").disabled = state.page <= 1;
-    $("nextPage").disabled = state.page >= pages;
-  }
+  $("prevPage").disabled = state.page <= 1;
+  $("nextPage").disabled = state.page >= pages;
+}
+
 
   // =====================================
   // RENDER DASHBOARD
