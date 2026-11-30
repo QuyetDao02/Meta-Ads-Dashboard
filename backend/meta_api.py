@@ -561,6 +561,7 @@ class MetaAPIClient:
             str(row.get("date_stop") or ""),
         ])
 
+    
     def _fetch_insight_field_set(
         self,
         url: str,
@@ -569,14 +570,21 @@ class MetaAPIClient:
         level: str,
     ) -> List[dict]:
         """
-        Truy vấn một bộ fields.
+        Truy vấn bộ fields mở rộng.
 
-        Nếu Meta báo lỗi do field không hợp lệ/không hỗ trợ,
-        tự chia đôi phần fields mở rộng để tìm các trường hợp lệ.
+        Khi Meta từ chối field:
+        - Chia nhỏ nhóm field để xác định field lỗi.
+        - Bỏ qua field không hỗ trợ.
+        - Luôn truy vấn lại bộ field bắt buộc để không mất dữ liệu.
         """
 
+        required = self._required_insight_fields(level)
+        required = list(dict.fromkeys(required))
+
+        fields = list(dict.fromkeys(fields))
+
         params = dict(base_params)
-        params["fields"] = ",".join(dict.fromkeys(fields))
+        params["fields"] = ",".join(fields)
 
         try:
             return list(self._paginate(url, params))
@@ -584,9 +592,6 @@ class MetaAPIClient:
         except MetaAPIError as exc:
             error_text = str(exc).lower()
 
-            # Chỉ fallback khi có dấu hiệu lỗi tham số/field.
-            # Không chia nhỏ khi token hết hạn, thiếu quyền,
-            # lỗi mạng hoặc lỗi hệ thống.
             field_error = (
                 "code=100" in error_text
                 or "unknown field" in error_text
@@ -595,26 +600,37 @@ class MetaAPIClient:
                 or "unsupported get request" in error_text
             )
 
-            required = self._required_insight_fields(level)
             optional = [
                 field for field in fields
                 if field not in required
             ]
 
-            if not field_error or len(optional) == 0:
+            if not field_error or not optional:
                 raise
 
+            # Chỉ còn một field lỗi:
+            # bỏ field đó và lấy lại dữ liệu bằng fields bắt buộc.
             if len(optional) == 1:
+
+                invalid_field = optional[0]
+
                 logger.warning(
                     "Meta không hỗ trợ field '%s' "
-                    "| level=%s | Bỏ qua field này. Lỗi: %s",
-                    optional[0],
+                    "| level=%s | Truy vấn lại fields bắt buộc.",
+                    invalid_field,
                     level,
-                    exc,
                 )
-                return []
 
+                required_params = dict(base_params)
+                required_params["fields"] = ",".join(required)
+
+                return list(
+                    self._paginate(url, required_params)
+                )
+
+            # Chia đôi danh sách fields mở rộng.
             middle = len(optional) // 2
+
             groups = [
                 optional[:middle],
                 optional[middle:],
@@ -623,6 +639,7 @@ class MetaAPIClient:
             merged = {}
 
             for group in groups:
+
                 sub_fields = list(dict.fromkeys(
                     required + group
                 ))
@@ -635,14 +652,36 @@ class MetaAPIClient:
                 )
 
                 for row in rows:
-                    key = self._insight_row_key(row, level)
+
+                    key = self._insight_row_key(
+                        row,
+                        level,
+                    )
 
                     if key not in merged:
                         merged[key] = dict(row)
                     else:
                         merged[key].update(row)
 
+            # Nếu không có nhóm nào trả dữ liệu,
+            # thử lại bằng bộ fields bắt buộc.
+            if not merged:
+
+                logger.warning(
+                    "Không lấy được dữ liệu từ các nhóm fields mở rộng. "
+                    "Đang truy vấn lại fields bắt buộc | level=%s",
+                    level,
+                )
+
+                required_params = dict(base_params)
+                required_params["fields"] = ",".join(required)
+
+                return list(
+                    self._paginate(url, required_params)
+                )
+
             return list(merged.values())
+
 
     # =====================================
     # GET INSIGHTS
