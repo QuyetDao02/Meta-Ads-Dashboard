@@ -1154,11 +1154,7 @@ function renderTable() {
       state.viewMode !== "manager"
     );
 
-    $("dateColumnHeading").textContent =
-      state.viewMode === "manager"
-        ? "Khoảng ngày"
-        : "Ngày";
-
+    
     $("tableTitle").textContent =
       state.viewMode === "manager"
         ? "Hiệu quả cộng dồn theo đối tượng"
