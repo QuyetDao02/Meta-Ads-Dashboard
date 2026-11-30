@@ -10,6 +10,16 @@ MESSAGE_ACTION_TYPES = (
     "messaging_conversation_started",
 )
 
+# Các action_type có thể đại diện cho Lead.
+# Ưu tiên action_type cụ thể để tránh cộng trùng
+# nhiều biến thể của cùng một kết quả.
+LEAD_ACTION_TYPES = (
+    "onsite_conversion.lead_grouped",
+    "lead",
+    "offsite_conversion.fb_pixel_lead",
+    "onsite_conversion.lead",
+    "leadgen.other",
+)
 
 VALID_LEVELS = ("campaign", "adset", "ad")
 
@@ -29,9 +39,9 @@ def to_integer(value: Any) -> int:
     return int(number) if number is not None else 0
 
 
-def get_message_results(actions: Any):
+def get_action_result(actions: Any, action_types: tuple):
     if not isinstance(actions, list):
-        return None, "messaging_conversations_started"
+        return None, None
 
     action_map = {}
 
@@ -45,14 +55,32 @@ def get_message_results(actions: Any):
         if action_type and value is not None:
             action_map[action_type] = value
 
-    for action_type in MESSAGE_ACTION_TYPES:
+    for action_type in action_types:
         if action_type in action_map:
-            return (
-                action_map[action_type],
-                "messaging_conversations_started",
-            )
+            return action_map[action_type], action_type
 
-    return None, "messaging_conversations_started"
+    return None, None
+
+
+def get_message_results(actions: Any):
+    value, action_type = get_action_result(
+        actions,
+        MESSAGE_ACTION_TYPES,
+    )
+
+    return (
+        value,
+        "messaging_conversations_started",
+    )
+
+
+def get_lead_results(actions: Any):
+    value, action_type = get_action_result(
+        actions,
+        LEAD_ACTION_TYPES,
+    )
+
+    return value, action_type or "lead"
 
 
 def normalize_insight(
@@ -84,9 +112,10 @@ def normalize_insight(
             f"Ngày date_start không hợp lệ: {date_start}"
         ) from exc
 
-    results, result_type = get_message_results(
-        row.get("actions")
-    )
+    actions = row.get("actions")
+
+    results, result_type = get_message_results(actions)
+    lead_results, lead_result_type = get_lead_results(actions)
 
     normalized = {
         "level": level,
@@ -119,8 +148,13 @@ def normalize_insight(
         "ctr": to_number(row.get("ctr")),
         "cpc": to_number(row.get("cpc")),
 
+        # Kết quả tin nhắn
         "results": results,
         "result_type": result_type,
+
+        # Kết quả Lead
+        "lead_results": lead_results,
+        "lead_result_type": lead_result_type,
     }
 
     return normalized
