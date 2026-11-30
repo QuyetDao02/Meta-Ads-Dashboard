@@ -745,8 +745,12 @@ loadReachForSelection(accounts, start, end)
   $("resultsKpi").textContent =
     fmtNumber(sum(rows, "results"));
 
-  $("leadKpi").textContent =
+  const leadEl = $("leadKpi");
+
+if (leadEl) {
+  leadEl.textContent =
     fmtNumber(sum(rows, "lead_results"));
+}
 }
 
   // =====================================
