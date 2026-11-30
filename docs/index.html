@@ -113,7 +113,8 @@
     <span>KHÁCH HÀNG TIỀM NĂNG</span>
     <span class="kpi-icon">♙</span>
   </div>
-  <strong class="kpi-value" id="leadKpi">—</strong>
+  $("leadKpi").textContent =
+  fmtNumber(sum(rows, "lead_results"));
   <div class="kpi-foot">Lead theo dữ liệu actions từ Meta</div>
 </article>
         </div>
