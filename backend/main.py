@@ -764,11 +764,15 @@ def run():
     state = load_sync_state()
 
     # Support older state files that used a different completion key.
-    initial_complete = bool(
-        state.get("initial_sync_complete")
-        or state.get("initial_sync_completed")
-        or state.get("initial_completed")
-    )
+    if "initial_sync_complete" in state:
+        initial_complete = bool(
+            state["initial_sync_complete"]
+        )
+    else:
+        initial_complete = bool(
+            state.get("initial_sync_completed")
+            or state.get("initial_completed")
+        )
 
     if not initial_complete:
         LOGGER.info("Initial sync is not complete.")
