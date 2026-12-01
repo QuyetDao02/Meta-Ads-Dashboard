@@ -54,7 +54,12 @@ jobs:
         id: result
         run: |
           python backend/backfill_history.py
-          echo "complete=$(grep '^BACKFILL_COMPLETE=' <(python -c 'print("BACKFILL_COMPLETE=" + str(__import__("json").load(open("docs/data/sync_state.json")).get("backfill_complete", False)).lower())' ))" >> "$GITHUB_OUTPUT"
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          with open("docs/data/sync_state.json", encoding="utf-8") as f:
+              state = json.load(f)
+          print("complete=" + str(bool(state.get("backfill_complete"))).lower())
+          PY
       - name: Commit data and checkpoint
         if: always()
         run: |
