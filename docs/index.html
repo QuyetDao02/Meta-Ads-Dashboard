@@ -40,21 +40,109 @@
         </div>
       </header>
 
-      <section class="filters panel" aria-label="Bộ lọc dữ liệu">
-        <div class="filter-field account-field">
-          <label for="accountFilter">TÀI KHOẢN QUẢNG CÁO</label>
-          <select id="accountFilter"><option value="all">Tất cả tài khoản đang hoạt động</option></select>
+<section class="filters panel" aria-label="Bộ lọc dữ liệu">
+
+  <!-- TÀI KHOẢN -->
+  <div class="filter-field account-field">
+    <label for="accountSearch">TÀI KHOẢN QUẢNG CÁO</label>
+
+    <div class="account-picker" id="accountPicker">
+      <input
+        id="accountSearch"
+        type="search"
+        placeholder="Tìm theo tên hoặc ID tài khoản..."
+        autocomplete="off"
+      >
+
+      <button
+        type="button"
+        id="accountPickerToggle"
+        class="picker-toggle"
+        aria-label="Mở danh sách tài khoản"
+      >⌄</button>
+
+      <div id="accountDropdown" class="account-dropdown hidden">
+        <div class="account-dropdown-list" id="accountDropdownList">
+          <div class="picker-empty">Đang tải tài khoản...</div>
         </div>
-        <div class="filter-field">
-          <label for="dateFrom">TỪ NGÀY</label>
-          <input type="date" id="dateFrom">
+      </div>
+    </div>
+
+    <!-- Giữ ID để app.js cũ vẫn đọc được -->
+    <select id="accountFilter" class="compat-hidden"></select>
+  </div>
+
+  <!-- KHOẢNG NGÀY -->
+  <div class="filter-field date-field">
+    <label>KHOẢNG THỜI GIAN</label>
+
+    <button type="button" id="dateRangeButton" class="date-range-button">
+      <span id="dateRangeText">7 ngày qua</span>
+      <span>▾</span>
+    </button>
+
+    <div id="dateRangeDropdown" class="date-range-dropdown hidden">
+
+      <div class="date-presets">
+        <div class="preset-heading">Giá trị đặt sẵn của khoảng ngày</div>
+
+        <button type="button" data-preset="today">Hôm nay</button>
+        <button type="button" data-preset="yesterday">Hôm qua</button>
+        <button type="button" data-preset="today_yesterday">Hôm nay và hôm qua</button>
+        <button type="button" data-preset="last7">7 ngày qua</button>
+        <button type="button" data-preset="last14">14 ngày qua</button>
+        <button type="button" data-preset="last28">28 ngày qua</button>
+        <button type="button" data-preset="last30">30 ngày qua</button>
+        <button type="button" data-preset="this_week">Tuần này</button>
+        <button type="button" data-preset="last_week">Tuần trước</button>
+        <button type="button" data-preset="this_month">Tháng này</button>
+        <button type="button" data-preset="last_month">Tháng trước</button>
+        <button type="button" data-preset="maximum">Tối đa</button>
+        <button type="button" data-preset="custom">Tùy chỉnh</button>
+      </div>
+
+      <div class="calendar-area">
+        <div class="calendar-toolbar">
+          <strong id="calendarTitle">Chọn khoảng ngày</strong>
+          <div>
+            <button type="button" id="calendarPrev">‹</button>
+            <button type="button" id="calendarNext">›</button>
+          </div>
         </div>
-        <div class="filter-field">
-          <label for="dateTo">ĐẾN NGÀY</label>
-          <input type="date" id="dateTo">
+
+        <div id="calendarMonths" class="calendar-months"></div>
+
+        <div class="calendar-selected">
+          <div>
+            <small>Ngày bắt đầu</small>
+            <strong id="selectedStart">—</strong>
+          </div>
+          <span>–</span>
+          <div>
+            <small>Ngày kết thúc</small>
+            <strong id="selectedEnd">—</strong>
+          </div>
         </div>
-        <button class="btn btn-dark apply-btn" id="applyBtn">Áp dụng</button>
-      </section>
+
+        <div class="calendar-footer">
+          <span>Ngày hiển thị theo Giờ TP. Hồ Chí Minh</span>
+          <button type="button" id="dateRangeApply" class="btn btn-dark">
+            Áp dụng
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <button class="btn btn-dark apply-btn" id="applyBtn">
+    Áp dụng
+  </button>
+
+  <!-- Giữ tương thích với loadRows() hiện tại -->
+  <input type="date" id="dateFrom" class="compat-hidden">
+  <input type="date" id="dateTo" class="compat-hidden">
+
+</section>
 
       <section class="manager-nav panel">
         <div class="manager-nav-top">
