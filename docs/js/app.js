@@ -35,16 +35,61 @@
     selectedAdsetName: null
   };
 
-  const today = new Date();
+// =====================================
+// DATE HELPERS - HO CHI MINH TIME
+// =====================================
 
-  const toISO = d =>
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+function hcmToday() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
 
-  const from = new Date(today);
-  from.setDate(from.getDate() - 6);
+  const values = {};
+  parts.forEach(p => values[p.type] = p.value);
 
-  $("dateFrom").value = toISO(from);
-  $("dateTo").value = toISO(today);
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function parseISO(value) {
+  const [y, m, d] = value.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d));
+}
+
+function toISO(date) {
+  return [
+    date.getUTCFullYear(),
+    String(date.getUTCMonth() + 1).padStart(2, "0"),
+    String(date.getUTCDate()).padStart(2, "0")
+  ].join("-");
+}
+
+function addDays(value, amount) {
+  const date = parseISO(value);
+  date.setUTCDate(date.getUTCDate() + amount);
+  return toISO(date);
+}
+
+function formatVietnamDate(value) {
+  if (!value) return "—";
+
+  const date = parseISO(value);
+
+  return new Intl.DateTimeFormat("vi-VN", {
+    timeZone: "UTC",
+    day: "numeric",
+    month: "long",
+    year: "numeric"
+  }).format(date);
+}
+
+const today = hcmToday();
+const defaultFrom = addDays(today, -6);
+
+$("dateFrom").value = defaultFrom;
+$("dateTo").value = today;
 
   // =====================================
   // NOTICE
