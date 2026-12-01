@@ -595,17 +595,15 @@ def normalize_insights(
 # STORAGE RECORD KEY
 # =====================================
 
+
 def make_record_key(
     row: Dict[str, Any],
 ) -> str:
     """
     Tạo khóa duy nhất cho một bản ghi.
 
-    Cấu trúc:
-    account_id|level|object_id|date_start
-
-    Không sử dụng tên chiến dịch, nhóm quảng cáo
-    hoặc quảng cáo làm khóa vì tên có thể trùng.
+    Hỗ trợ cả dữ liệu mới có object_id
+    và dữ liệu cũ chỉ có campaign_id/adset_id/ad_id.
     """
 
     if not isinstance(row, dict):
@@ -613,21 +611,25 @@ def make_record_key(
 
     account_id = row.get("account_id")
     level = row.get("level")
-    object_id = row.get("object_id")
     date_start = row.get("date_start")
 
-    if not all((
-        account_id,
-        level,
-        object_id,
-        date_start,
-    )):
+    if not all((account_id, level, date_start)):
         return ""
 
     account_id = str(account_id).strip()
     level = str(level).strip()
-    object_id = str(object_id).strip()
 
+    # Ưu tiên object_id của dữ liệu mới.
+    object_id = row.get("object_id")
+
+    # Tương thích dữ liệu lịch sử chưa có object_id.
+    if not object_id:
+        object_id = get_object_id(row, level)
+
+    if not object_id:
+        return ""
+
+    object_id = str(object_id).strip()
     date_start = _validate_date(date_start)
 
     if not account_id.isdigit():
