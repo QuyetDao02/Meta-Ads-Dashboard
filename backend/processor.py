@@ -124,6 +124,7 @@ def get_object_id(row: dict, level: str) -> str:
 # NORMALIZE ONE INSIGHT
 # =====================================
 
+
 def normalize_insight(
     row: dict,
     account: dict,
@@ -131,9 +132,7 @@ def normalize_insight(
 ) -> dict:
 
     if level not in VALID_LEVELS:
-        raise ValueError(
-            f"Level không hợp lệ: {level}"
-        )
+        raise ValueError(f"Level không hợp lệ: {level}")
 
     if not isinstance(row, dict):
         raise ValueError("Insight row không hợp lệ")
@@ -145,9 +144,7 @@ def normalize_insight(
     ).replace("act_", "")
 
     if not account_id.isdigit():
-        raise ValueError(
-            f"Account ID không hợp lệ: {account_id}"
-        )
+        raise ValueError(f"Account ID không hợp lệ: {account_id}")
 
     date_start = str(row.get("date_start") or "")
 
@@ -157,6 +154,27 @@ def normalize_insight(
         raise ValueError(
             f"Ngày date_start không hợp lệ: {date_start}"
         ) from exc
+
+    date_stop = str(row.get("date_stop") or "")
+
+    if date_stop:
+        try:
+            date.fromisoformat(date_stop)
+        except ValueError as exc:
+            raise ValueError(
+                f"Ngày date_stop không hợp lệ: {date_stop}"
+            ) from exc
+
+    object_id = str(row.get({
+        "campaign": "campaign_id",
+        "adset": "adset_id",
+        "ad": "ad_id",
+    }[level]) or "")
+
+    if not object_id:
+        raise ValueError(
+            f"Thiếu ID đối tượng ở cấp {level}"
+        )
 
     actions = row.get("actions")
 
@@ -168,21 +186,9 @@ def normalize_insight(
         get_lead_results(actions)
     )
 
-    # =================================
-    # GIỮ TOÀN BỘ DỮ LIỆU META TRẢ VỀ
-    # =================================
-
-    # Sao chép độc lập để không làm thay đổi
-    # dữ liệu gốc do API trả về.
-    raw_insights = copy.deepcopy(row)
-
-    # Đưa các trường Insights mở rộng lên cấp
-    # bản ghi để dễ lọc và xử lý ở frontend.
+    # Giữ toàn bộ field Meta trả về.
+    # Không tạo thêm bản sao raw_insights vì sẽ làm JSON phình to.
     normalized = copy.deepcopy(row)
-
-    # =================================
-    # CHUẨN HÓA CÁC TRƯỜNG CỐ ĐỊNH
-    # =================================
 
     normalized.update({
         "level": level,
@@ -199,103 +205,70 @@ def normalize_insight(
             or ""
         ),
 
-        "campaign_id": str(
-            row.get("campaign_id") or ""
-        ),
-        "campaign_name": (
-            row.get("campaign_name") or ""
-        ),
+        "campaign_id": str(row.get("campaign_id") or ""),
+        "campaign_name": row.get("campaign_name") or "",
 
-        "adset_id": str(
-            row.get("adset_id") or ""
-        ),
-        "adset_name": (
-            row.get("adset_name") or ""
-        ),
+        "adset_id": str(row.get("adset_id") or ""),
+        "adset_name": row.get("adset_name") or "",
 
-        "ad_id": str(
-            row.get("ad_id") or ""
-        ),
-        "ad_name": (
-            row.get("ad_name") or ""
-        ),
+        "ad_id": str(row.get("ad_id") or ""),
+        "ad_name": row.get("ad_name") or "",
 
         "date_start": date_start,
-        "date_stop": str(
-            row.get("date_stop") or ""
-        ),
+        "date_stop": date_stop,
 
-        # Các chỉ số cũ - giữ tương thích Dashboard
+        # Các trường tương thích Dashboard hiện tại.
         "spend": to_number(row.get("spend")) or 0,
-        "impressions": to_integer(
-            row.get("impressions")
-        ),
-        "reach": to_integer(
-            row.get("reach")
-        ),
-        "clicks": to_integer(
-            row.get("clicks")
-        ),
-        "ctr": to_number(
-            row.get("ctr")
-        ),
-        "cpc": to_number(
-            row.get("cpc")
-        ),
+        "impressions": to_integer(row.get("impressions")),
+        "reach": to_integer(row.get("reach")),
+        "clicks": to_integer(row.get("clicks")),
+        "ctr": to_number(row.get("ctr")),
+        "cpc": to_number(row.get("cpc")),
 
-        # Tin nhắn
+        # Các chỉ số số học bổ sung.
+        "frequency": to_number(row.get("frequency")),
+        "social_spend": to_number(row.get("social_spend")),
+        "cpm": to_number(row.get("cpm")),
+        "cpp": to_number(row.get("cpp")),
+        "cost_per_inline_link_click": to_number(
+            row.get("cost_per_inline_link_click")
+        ),
+        "cost_per_unique_click": to_number(
+            row.get("cost_per_unique_click")
+        ),
+        "cost_per_outbound_click": to_number(
+            row.get("cost_per_outbound_click")
+        ),
+        "cost_per_thruplay": to_number(
+            row.get("cost_per_thruplay")
+        ),
+        "unique_clicks": to_integer(row.get("unique_clicks")),
+        "inline_link_clicks": to_integer(
+            row.get("inline_link_clicks")
+        ),
+        "unique_inline_link_clicks": to_integer(
+            row.get("unique_inline_link_clicks")
+        ),
+        "inline_link_click_ctr": to_number(
+            row.get("inline_link_click_ctr")
+        ),
+        "outbound_clicks_ctr": to_number(
+            row.get("outbound_clicks_ctr")
+        ),
+        "unique_ctr": to_number(row.get("unique_ctr")),
+
+        # Giữ tên trường cũ cho Dashboard.
         "results": message_results,
         "result_type": message_result_type,
 
-        # Lead tổng hợp
+        # Lead tổng hợp, không chứa thông tin cá nhân.
         "lead_results": lead_results,
         "lead_result_type": lead_result_type,
-
-        # Dữ liệu hành động gốc
-        "actions": copy.deepcopy(
-            row.get("actions")
-        ),
-
-        "action_values": copy.deepcopy(
-            row.get("action_values")
-        ),
-
-        "cost_per_action_type": copy.deepcopy(
-            row.get("cost_per_action_type")
-        ),
-
-        "cost_per_unique_action_type": copy.deepcopy(
-            row.get("cost_per_unique_action_type")
-        ),
-
-        # Giá trị chuyển đổi
-        "conversions": copy.deepcopy(
-            row.get("conversions")
-        ),
-
-        "conversion_values": copy.deepcopy(
-            row.get("conversion_values")
-        ),
-
-        "purchase_roas": copy.deepcopy(
-            row.get("purchase_roas")
-        ),
-
-        "website_purchase_roas": copy.deepcopy(
-            row.get("website_purchase_roas")
-        ),
-
-        # Dữ liệu gốc để kiểm tra và tái xử lý
-        "raw_insights": raw_insights,
     })
-
-    # =================================
-    # THÔNG TIN KIỂM TRA
-    # =================================
 
     normalized["_collector"] = {
         "processor_version": "2.0.0",
-        "raw_field_count": len(raw_insights),
+        "raw_field_count": len(row),
         "action_count": (
             len(actions)
             if isinstance(actions, list)
@@ -305,6 +278,7 @@ def normalize_insight(
     }
 
     return normalized
+
 
 
 # =====================================
