@@ -1,4 +1,3 @@
-
 (() => {
   "use strict";
 
@@ -35,11 +34,9 @@
     viewMode: "dashboard",
     level: "campaign",
 
-    // Dashboard: all hoặc custom
     accountScope: "all",
     selectedAccountIds: new Set(),
 
-    // Manager: chỉ một tài khoản
     selectedManagerAccountId: null,
 
     selectedCampaignId: null,
@@ -453,7 +450,6 @@
       select.appendChild(option);
     });
 
-    // Dashboard mặc định tất cả tài khoản.
     state.accountScope = "all";
 
     state.selectedAccountIds = new Set(
@@ -462,7 +458,6 @@
       )
     );
 
-    // Manager mặc định tài khoản đầu tiên.
     state.selectedManagerAccountId =
       normalizeAccountId(state.accounts[0].account_id);
 
@@ -476,8 +471,6 @@
 
   // =====================================
   // ACCOUNT PICKER
-  // Dashboard: multi-select
-  // Manager: single-select
   // =====================================
 
   function renderAccountPicker(keyword = "") {
@@ -625,13 +618,11 @@
       if (!account) return;
 
       if (state.viewMode === "manager") {
-        // Manager chỉ chọn một tài khoản.
         state.selectedManagerAccountId = id;
         select.value = id;
 
         closeDropdown();
       } else {
-        // Dashboard cho phép chọn nhiều tài khoản.
         if (state.accountScope === "all") {
           state.accountScope = "custom";
 
@@ -681,17 +672,24 @@
 
   // =====================================
   // DATE RANGE PICKER
-  // Draft dates và Applied dates tách riêng
+  //
+  // PRESET:
+  // Bấm là áp dụng và tải dữ liệu ngay.
+  //
+  // CUSTOM:
+  // Chọn ngày chỉ là ngày tạm.
+  // Chỉ bấm nút Áp dụng mới tải dữ liệu.
   // =====================================
 
   const datePickerState = {
     month: parseISO(hcmToday()),
 
-    // Ngày đã áp dụng, đang dùng để tải dữ liệu.
+    // Ngày đã áp dụng và đang dùng để tải dữ liệu.
     appliedStart: $("dateFrom").value,
     appliedEnd: $("dateTo").value,
+    appliedPreset: "last7",
 
-    // Ngày tạm chọn trên lịch.
+    // Ngày đang chọn tạm trên lịch.
     start: $("dateFrom").value,
     end: $("dateTo").value,
 
@@ -796,6 +794,8 @@
       formatVietnamDate(datePickerState.end);
   }
 
+  // Nhãn phía ngoài luôn hiển thị khoảng ngày ĐÃ ÁP DỤNG.
+  // Không hiển thị ngày tùy chỉnh chưa bấm Áp dụng.
   function updateDateRangeLabel() {
     const labels = {
       today: "Hôm nay",
@@ -813,16 +813,36 @@
       custom: "Tùy chỉnh"
     };
 
-    const label = labels[datePickerState.preset] || "Tùy chỉnh";
+    const label =
+      labels[datePickerState.appliedPreset] || "Tùy chỉnh";
 
     $("dateRangeText").textContent =
-      `${label} · ${formatVietnamDate(datePickerState.start)} – ` +
-      `${formatVietnamDate(datePickerState.end)}`;
+      `${label} · ${formatVietnamDate(datePickerState.appliedStart)} – ` +
+      `${formatVietnamDate(datePickerState.appliedEnd)}`;
   }
 
-  // Chọn preset chỉ cập nhật ngày tạm.
-  // Không tải dữ liệu ở đây.
-  function applyDatePreset(preset) {
+  // Đánh dấu preset hiện đang được áp dụng.
+  function updateActivePreset() {
+    document.querySelectorAll("[data-preset]")
+      .forEach(item => {
+        item.classList.toggle(
+          "active",
+          item.dataset.preset === datePickerState.appliedPreset
+        );
+      });
+  }
+
+  // =====================================
+  // APPLY DATE PRESET
+  //
+  // autoLoad = true:
+  //   Áp dụng ngay và gọi loadRows().
+  //
+  // autoLoad = false:
+  //   Chỉ khởi tạo trạng thái ban đầu.
+  // =====================================
+
+  function applyDatePreset(preset, autoLoad = true) {
     const now = hcmToday();
     const todayDate = parseISO(now);
 
@@ -900,54 +920,86 @@
         break;
 
       case "custom":
+        // Chế độ tùy chỉnh không tự áp dụng.
+        // Giữ ngày đã áp dụng làm ngày tạm ban đầu.
         datePickerState.preset = "custom";
+        datePickerState.start = datePickerState.appliedStart;
+        datePickerState.end = datePickerState.appliedEnd;
         datePickerState.choosingEnd = false;
+
+        datePickerState.month = monthStart(
+          parseISO(datePickerState.start || now)
+        );
+
         renderCalendar();
-        updateDateRangeLabel();
+        updateActivePreset();
+
+        // Không gọi loadRows().
         return;
     }
 
+    // Cập nhật ngày tạm.
     datePickerState.start = start;
     datePickerState.end = end;
     datePickerState.preset = preset;
     datePickerState.choosingEnd = false;
     datePickerState.month = monthStart(parseISO(start));
 
-    // Chỉ cập nhật lịch, không gọi loadRows().
+    // PRESET ĐƯỢC ÁP DỤNG NGAY.
+    datePickerState.appliedStart = start;
+    datePickerState.appliedEnd = end;
+    datePickerState.appliedPreset = preset;
+
+    // Đồng bộ với input chính.
+    $("dateFrom").value = start;
+    $("dateTo").value = end;
+
+    // Đóng lịch sau khi chọn preset.
+    $("dateRangeDropdown").classList.add("hidden");
+
     renderCalendar();
     updateDateRangeLabel();
+    updateActivePreset();
+
+    // Chỉ gọi loadRows khi người dùng bấm preset.
+    // Khi khởi tạo mặc định thì không tải lần thứ hai.
+    if (autoLoad) {
+      loadRows();
+    }
   }
+
+  // =====================================
+  // INIT DATE PICKER
+  // =====================================
 
   function initDatePicker() {
     const dropdown = $("dateRangeDropdown");
+    const dateButton = $("dateRangeButton");
 
-    // Mở lịch: khôi phục ngày đã áp dụng.
-    $("dateRangeButton").addEventListener("click", () => {
+    // Mở lịch.
+    dateButton.addEventListener("click", () => {
       const willOpen = dropdown.classList.contains("hidden");
 
       if (willOpen) {
+        // Khi mở lại lịch, bỏ mọi ngày tùy chỉnh chưa áp dụng.
         datePickerState.start = datePickerState.appliedStart;
         datePickerState.end = datePickerState.appliedEnd;
+        datePickerState.preset = datePickerState.appliedPreset;
         datePickerState.choosingEnd = false;
 
         datePickerState.month = monthStart(
-          parseISO(datePickerState.start)
+          parseISO(datePickerState.appliedStart)
         );
-
-        document.querySelectorAll("[data-preset]")
-          .forEach(item => item.classList.remove("active"));
-
-        document.querySelector(
-          `[data-preset="${datePickerState.preset}"]`
-        )?.classList.add("active");
 
         renderCalendar();
         updateDateRangeLabel();
+        updateActivePreset();
       }
 
       dropdown.classList.toggle("hidden");
     });
 
+    // Lùi tháng.
     $("calendarPrev").addEventListener("click", () => {
       datePickerState.month = shiftMonth(
         datePickerState.month,
@@ -957,6 +1009,7 @@
       renderCalendar();
     });
 
+    // Tiến tháng.
     $("calendarNext").addEventListener("click", () => {
       datePickerState.month = shiftMonth(
         datePickerState.month,
@@ -966,21 +1019,33 @@
       renderCalendar();
     });
 
-    // Chọn preset: không tải dữ liệu.
+    // =====================================
+    // CLICK PRESET
+    // Bấm là áp dụng và tải ngay.
+    // =====================================
+
     document.querySelector(".date-presets")
       .addEventListener("click", event => {
         const button = event.target.closest("[data-preset]");
         if (!button) return;
 
-        document.querySelectorAll("[data-preset]")
-          .forEach(item => item.classList.remove("active"));
+        const preset = button.dataset.preset;
 
-        button.classList.add("active");
+        // Preset tùy chỉnh không tự tải.
+        if (preset === "custom") {
+          applyDatePreset("custom");
+          return;
+        }
 
-        applyDatePreset(button.dataset.preset);
+        // Các preset còn lại tự áp dụng và tải dữ liệu.
+        applyDatePreset(preset, true);
       });
 
-    // Chọn ngày: chỉ cập nhật ngày tạm trên lịch.
+    // =====================================
+    // CLICK NGÀY TRÊN LỊCH
+    // Chỉ chọn ngày tạm, KHÔNG tải dữ liệu.
+    // =====================================
+
     $("calendarMonths").addEventListener("click", event => {
       const button = event.target.closest("[data-date]");
       if (!button) return;
@@ -992,10 +1057,12 @@
         !datePickerState.start ||
         datePickerState.end
       ) {
+        // Chọn ngày bắt đầu.
         datePickerState.start = value;
         datePickerState.end = "";
         datePickerState.choosingEnd = true;
       } else {
+        // Chọn ngày kết thúc.
         if (value < datePickerState.start) {
           datePickerState.end = datePickerState.start;
           datePickerState.start = value;
@@ -1006,19 +1073,29 @@
         datePickerState.choosingEnd = false;
       }
 
+      // Đánh dấu đang chọn tùy chỉnh.
       datePickerState.preset = "custom";
 
+      // Chỉ đánh dấu nút tùy chỉnh trong lịch.
+      // Không thay đổi appliedPreset.
       document.querySelectorAll("[data-preset]")
         .forEach(item => item.classList.remove("active"));
 
       document.querySelector('[data-preset="custom"]')
         ?.classList.add("active");
 
+      // Chỉ cập nhật phần lịch và ngày bắt đầu/kết thúc tạm.
       renderCalendar();
-      updateDateRangeLabel();
+
+      // KHÔNG gọi updateDateRangeLabel().
+      // KHÔNG gọi loadRows().
     });
 
-    // Chỉ nút ÁP DỤNG mới cập nhật ngày chính thức và tải dữ liệu.
+    // =====================================
+    // NÚT ÁP DỤNG NGÀY TÙY CHỈNH
+    // Chỉ tại đây mới tải dữ liệu.
+    // =====================================
+
     $("dateRangeApply").addEventListener("click", () => {
       const start = datePickerState.start;
       const end = datePickerState.end;
@@ -1039,50 +1116,65 @@
         return;
       }
 
-      // Lưu khoảng ngày đã áp dụng.
+      if (end > hcmToday()) {
+        showNotice(
+          "Ngày kết thúc không được lớn hơn ngày hiện tại.",
+          "warning"
+        );
+        return;
+      }
+
+      // Lưu ngày đã áp dụng.
       datePickerState.appliedStart = start;
       datePickerState.appliedEnd = end;
+      datePickerState.appliedPreset = "custom";
+      datePickerState.preset = "custom";
 
-      // Đồng bộ với input dữ liệu chính.
+      // Đồng bộ input chính.
       $("dateFrom").value = start;
       $("dateTo").value = end;
 
+      // Đóng lịch.
       dropdown.classList.add("hidden");
 
+      // Cập nhật nhãn theo khoảng ngày mới.
       updateDateRangeLabel();
+      updateActivePreset();
 
       // Tải dữ liệu đúng một lần.
       loadRows();
     });
 
-    // Bấm ra ngoài lịch: bỏ ngày tạm chưa áp dụng.
+    // =====================================
+    // CLICK RA NGOÀI
+    // Hủy ngày tùy chỉnh chưa áp dụng.
+    // =====================================
+
     document.addEventListener("click", event => {
       if (!event.target.closest(".date-field")) {
         if (!dropdown.classList.contains("hidden")) {
+          // Khôi phục ngày đã áp dụng.
           datePickerState.start = datePickerState.appliedStart;
           datePickerState.end = datePickerState.appliedEnd;
+          datePickerState.preset = datePickerState.appliedPreset;
           datePickerState.choosingEnd = false;
 
           dropdown.classList.add("hidden");
 
           renderCalendar();
           updateDateRangeLabel();
+          updateActivePreset();
         }
       }
     });
 
-    // Khởi tạo mặc định 7 ngày gần nhất.
-    applyDatePreset("last7");
+    // =====================================
+    // KHỞI TẠO MẶC ĐỊNH 7 NGÀY GẦN NHẤT
+    // Không gọi loadRows ở đây vì phần
+    // INITIALIZATION sẽ gọi loadRows một lần.
+    // =====================================
 
-    // Đồng bộ khoảng ngày áp dụng ban đầu.
-    datePickerState.appliedStart = datePickerState.start;
-    datePickerState.appliedEnd = datePickerState.end;
-
-    $("dateFrom").value = datePickerState.start;
-    $("dateTo").value = datePickerState.end;
-
-    renderCalendar();
-    updateDateRangeLabel();
+    applyDatePreset("last7", false);
   }
 
   // =====================================
@@ -1329,8 +1421,6 @@
 
   // =====================================
   // LOAD DATA
-  // Dashboard: all / selected accounts
-  // Manager: one account only
   // =====================================
 
   async function loadRows() {
@@ -1404,7 +1494,6 @@
 
       if (version !== state.loadVersion) return;
 
-      // Chỉ giữ dữ liệu của các tài khoản đang được chọn.
       const activeIds = new Set(
         activeAccounts.map(account =>
           normalizeAccountId(account.account_id)
@@ -1415,7 +1504,6 @@
         activeIds.has(normalizeAccountId(row.account_id))
       );
 
-      // Lọc ngày, cấp dữ liệu và loại bản ghi trùng.
       const dedupe = new Map();
 
       accountRows.forEach(row => {
@@ -1447,7 +1535,6 @@
 
       renderDashboard();
 
-      // Reach được truy vấn riêng cho từng tài khoản.
       loadReachForSelection(
         activeAccounts,
         start,
@@ -2262,6 +2349,7 @@
       syncManagerNav();
       updateAccountPickerLabel();
 
+      // Tải dữ liệu mặc định đúng một lần.
       await loadRows();
 
     } catch (error) {
