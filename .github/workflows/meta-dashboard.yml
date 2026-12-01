@@ -73,13 +73,15 @@ jobs:
           with open("docs/data/sync_state.json", encoding="utf-8") as f:
               state = json.load(f)
 
-          completed = str(
-              bool(
-                  state.get("initial_sync_complete")
-                  or state.get("initial_sync_completed")
+          if "initial_sync_complete" in state:
+              is_complete = bool(state["initial_sync_complete"])
+          else:
+              is_complete = bool(
+                  state.get("initial_sync_completed")
                   or state.get("initial_completed")
               )
-          ).lower()
+
+          completed = str(is_complete).lower()
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"initial_complete={completed}\n")
@@ -163,13 +165,15 @@ jobs:
           with open("docs/data/sync_state.json", encoding="utf-8") as f:
               state = json.load(f)
 
-          completed = str(
-              bool(
-                  state.get("initial_sync_complete")
-                  or state.get("initial_sync_completed")
+          if "initial_sync_complete" in state:
+              is_complete = bool(state["initial_sync_complete"])
+          else:
+              is_complete = bool(
+                  state.get("initial_sync_completed")
                   or state.get("initial_completed")
               )
-          ).lower()
+
+          completed = str(is_complete).lower()
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"initial_complete={completed}\n")
@@ -253,13 +257,15 @@ jobs:
           with open("docs/data/sync_state.json", encoding="utf-8") as f:
               state = json.load(f)
 
-          completed = str(
-              bool(
-                  state.get("initial_sync_complete")
-                  or state.get("initial_sync_completed")
+          if "initial_sync_complete" in state:
+              is_complete = bool(state["initial_sync_complete"])
+          else:
+              is_complete = bool(
+                  state.get("initial_sync_completed")
                   or state.get("initial_completed")
               )
-          ).lower()
+
+          completed = str(is_complete).lower()
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"initial_complete={completed}\n")
