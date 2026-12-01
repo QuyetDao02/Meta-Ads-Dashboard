@@ -292,13 +292,14 @@ class MetaAPIClient:
 
         return error
 
+    
     @staticmethod
     def _is_field_error(
         error: MetaAPIError,
     ) -> bool:
         """
-        Nhận diện lỗi thường gặp khi Meta từ chối
-        một hoặc nhiều trường Insights.
+        Nhận diện lỗi khi Meta từ chối một hoặc nhiều
+        trường Insights không hợp lệ hoặc không được hỗ trợ.
         """
 
         if error.graph_code != 100:
@@ -316,12 +317,15 @@ class MetaAPIClient:
             "not a valid field",
             "cannot be used",
             "is not supported",
+            "is not valid",
+            "not valid for fields param",
         )
 
         return any(
             indicator in message
             for indicator in field_indicators
         )
+
 
     # =================================
     # REQUEST
