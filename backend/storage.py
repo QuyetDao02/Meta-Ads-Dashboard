@@ -417,6 +417,7 @@ def load_month_data(account_id, month):
 # UPDATE ONE ACCOUNT / DATE RANGE
 # =====================================
 
+
 def update_ads(
     account,
     new_rows,
@@ -425,67 +426,136 @@ def update_ads(
     level,
 ):
     """
-    Chỉ cập nhật những file tháng thuộc:
-    - Tài khoản đang đồng bộ.
-    - Cấp dữ liệu đang đồng bộ.
-    - Khoảng ngày đang đồng bộ.
+    Cập nhật dữ liệu quảng cáo theo tài khoản, cấp và khoảng ngày.
+
+    Nguyên tắc:
+    - Dữ liệu mới được merge với dữ liệu cũ.
+    - Không ghi đè trường cũ bằng None hoặc trường bị thiếu.
+    - Giá trị 0 từ Meta vẫn được cập nhật.
+    - Không xóa bản ghi cũ chỉ vì API không trả về.
+    - Không xóa dữ liệu thuộc tài khoản, cấp hoặc ngày khác.
+    - Không ghi file nếu dữ liệu đầu vào không hợp lệ.
     """
+
+    # =====================================
+    # VALIDATE INPUT
+    # =====================================
+
+    if not isinstance(account, dict):
+        raise ValueError("account phải là JSON object.")
 
     account_id = str(
         account.get("account_id", "")
-    )
+    ).strip()
 
-    if not account_id:
-        raise ValueError("Thiếu account_id.")
+    if not re.fullmatch(r"[0-9]+", account_id):
+        raise ValueError(
+            f"Account ID không hợp lệ: {account_id}"
+        )
 
     if level not in ("campaign", "adset", "ad"):
-        raise ValueError(f"Level không hợp lệ: {level}")
+        raise ValueError(
+            f"Level không hợp lệ: {level}"
+        )
 
-    if date.fromisoformat(since) > date.fromisoformat(until):
-        raise ValueError("Khoảng ngày không hợp lệ.")
+    if not isinstance(new_rows, list):
+        raise ValueError(
+            "new_rows phải là danh sách."
+        )
+
+    try:
+        start = date.fromisoformat(since)
+        end = date.fromisoformat(until)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "Ngày since hoặc until không hợp lệ."
+        ) from exc
+
+    if start > end:
+        raise ValueError(
+            "since không được lớn hơn until."
+        )
+
+    # =====================================
+    # VALIDATE AND INDEX NEW ROWS
+    # =====================================
 
     new_rows_by_month = {}
 
     for row in new_rows:
 
-        row_account_id = str(row.get("account_id", ""))
-        row_level = row.get("level")
-        row_date = str(row.get("date_start", ""))
-    
+        if not isinstance(row, dict):
+            raise ValueError(
+                "Bản ghi mới không phải JSON object."
+            )
+
+        row_account_id = str(
+            row.get("account_id", "")
+        ).strip()
+
         if row_account_id != account_id:
             raise ValueError(
                 f"Sai account_id: mong đợi {account_id}, "
                 f"nhận được {row_account_id}"
             )
-    
-        if row_level != level:
+
+        if row.get("level") != level:
             raise ValueError(
                 f"Sai level: mong đợi {level}, "
-                f"nhận được {row_level}"
+                f"nhận được {row.get('level')}"
             )
-    
+
+        row_date = str(
+            row.get("date_start", "")
+        ).strip()
+
         try:
-            date.fromisoformat(row_date)
-        except ValueError as exc:
+            parsed_date = date.fromisoformat(row_date)
+        except (TypeError, ValueError) as exc:
             raise ValueError(
                 f"date_start không hợp lệ: {row_date}"
             ) from exc
-    
-        if not since <= row_date <= until:
+
+        if not start <= parsed_date <= end:
             raise ValueError(
                 f"Bản ghi nằm ngoài khoảng đồng bộ: {row_date}"
             )
-    
-        month = row_date[:7]
-    
-        new_rows_by_month.setdefault(
+
+        key = make_record_key(row)
+
+        if not key:
+            raise ValueError(
+                "Không tạo được khóa bản ghi mới."
+            )
+
+        month = parsed_date.strftime("%Y-%m")
+
+        month_index = new_rows_by_month.setdefault(
             month,
-            [],
-        ).append(row)
+            {},
+        )
+
+        # Phòng trường hợp API trả cùng một bản ghi nhiều lần.
+        if key in month_index:
+            month_index[key] = _merge_record(
+                month_index[key],
+                row,
+            )
+        else:
+            month_index[key] = row
+
+    # =====================================
+    # UPDATE MONTH FILES
+    # =====================================
 
     total_before = 0
     total_new = 0
     total_after = 0
+    total_added = 0
+    total_updated = 0
+    total_preserved = 0
+
+    cutoff = retention_cutoff()
 
     for month in _month_range(since, until):
 
@@ -505,79 +575,85 @@ def update_ads(
             raise RuntimeError(
                 f"Trường data không hợp lệ: {path}"
             )
-        
-        for row in existing_rows:
-            if not isinstance(row, dict):
-                raise RuntimeError(
-                    f"Bản ghi dữ liệu cũ không hợp lệ: {path}"
-                )
+
         total_before += len(existing_rows)
 
-        
+        # =====================================
+        # INDEX EXISTING RECORDS
+        # =====================================
+
         merged = {}
-        old_refreshed = {}
 
-        # Phân loại dữ liệu cũ:
-        # - Ngoài phạm vi: giữ nguyên.
-        # - Trong phạm vi: lưu lại để hợp nhất.
-        for row in existing_rows:
+        for old_row in existing_rows:
 
-            row_date = str(
-                row.get("date_start", "")
-            )
+            if not isinstance(old_row, dict):
+                raise RuntimeError(
+                    f"Bản ghi cũ không hợp lệ: {path}. "
+                    "Dừng để tránh mất dữ liệu."
+                )
 
-            is_refreshed = (
-                str(row.get("account_id", "")) == account_id
-                and row.get("level") == level
-                and since <= row_date <= until
-            )
-
-            key = make_record_key(row)
+            key = make_record_key(old_row)
 
             if not key:
-                continue
+                raise RuntimeError(
+                    f"Bản ghi cũ không có khóa hợp lệ: {path}. "
+                    "Dừng để tránh âm thầm bỏ dữ liệu."
+                )
 
-            if is_refreshed:
-                old_refreshed[key] = row
+            if key in merged:
+                raise RuntimeError(
+                    f"Phát hiện khóa trùng trong dữ liệu cũ: {key}. "
+                    "Dừng để tránh ghi đè sai."
+                )
+
+            merged[key] = old_row
+
+        # =====================================
+        # MERGE NEW RECORDS
+        # =====================================
+
+        month_new_rows = new_rows_by_month.get(
+            month,
+            {},
+        )
+
+        month_added = 0
+        month_updated = 0
+
+        for key, new_row in month_new_rows.items():
+
+            if key in merged:
+
+                old_row = merged[key]
+
+                merged_row = _merge_record(
+                    old_row,
+                    new_row,
+                )
+
+                if merged_row != old_row:
+                    month_updated += 1
+
+                merged[key] = merged_row
+
             else:
-                merged[key] = row
 
-        # Hợp nhất dữ liệu mới với bản ghi cũ
-        # để không mất các trường Meta trước đó.
-        month_new_rows = new_rows_by_month.get(
-            month,
-            [],
-        )
+                merged[key] = new_row
+                month_added += 1
 
+        # =====================================
+        # PRESERVE OLD RECORDS
+        # =====================================
 
+        # Không xóa các bản ghi cũ không xuất hiện
+        # trong kết quả truy vấn Meta.
+        #
+        # Vì merged ban đầu chứa toàn bộ bản ghi cũ,
+        # không cần thêm lại old_refreshed như phiên bản cũ.
 
-        # Bảo toàn bản ghi cũ trong phạm vi làm mới
-        # nếu API không trả về bản ghi đó.
-        # Tránh xóa dữ liệu khi Meta trả về thiếu dữ liệu.
-        for key, old_row in old_refreshed.items():
-
-            if key not in {
-                make_record_key(row)
-                for row in month_new_rows
-            }:
-                merged[key] = old_row
-
-
-        # Thêm dữ liệu mới.
-        month_new_rows = new_rows_by_month.get(
-            month,
-            [],
-        )
-
-        for row in month_new_rows:
-
-            key = make_record_key(row)
-
-            if key:
-                merged[key] = row
-
-        # Loại dữ liệu quá hạn.
-        cutoff = retention_cutoff()
+        # =====================================
+        # RETENTION
+        # =====================================
 
         retained_rows = [
             row
@@ -595,6 +671,10 @@ def update_ads(
             )
         )
 
+        # =====================================
+        # SAVE
+        # =====================================
+
         updated_payload = {
             "account_id": account_id,
             "month": month,
@@ -609,31 +689,63 @@ def update_ads(
             updated_payload,
         )
 
+        month_preserved = (
+            len(existing_rows)
+            - month_updated
+            - len(set(month_new_rows) - {
+                make_record_key(row)
+                for row in existing_rows
+            })
+        )
+
         total_new += len(month_new_rows)
+        total_added += month_added
+        total_updated += month_updated
         total_after += len(retained_rows)
+        total_preserved += max(0, month_preserved)
 
         logger.info(
             "Đã lưu phân mảnh: account=%s | month=%s | "
-            "level=%s | %s bản ghi",
+            "level=%s | cũ=%s | mới=%s | thêm=%s | "
+            "cập nhật=%s | sau lưu=%s",
             account_id,
             month,
             level,
+            len(existing_rows),
+            len(month_new_rows),
+            month_added,
+            month_updated,
             len(retained_rows),
         )
+
+    # =====================================
+    # SUMMARY
+    # =====================================
 
     updated_at = datetime.now(
         timezone.utc
     ).isoformat()
 
     logger.info(
-        "Cập nhật phân mảnh: account=%s | level=%s | "
-        "dữ liệu mới=%s",
+        "Hoàn tất cập nhật dữ liệu: "
+        "account=%s | level=%s | "
+        "since=%s | until=%s | "
+        "bản ghi cũ=%s | dữ liệu mới=%s | "
+        "thêm=%s | cập nhật=%s | "
+        "sau lưu=%s",
         account_id,
         level,
+        since,
+        until,
+        total_before,
         total_new,
+        total_added,
+        total_updated,
+        total_after,
     )
 
     return updated_at
+
 
 # =====================================
 # SAFE AUDIT UPSERT
