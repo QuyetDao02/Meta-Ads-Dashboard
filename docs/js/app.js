@@ -654,46 +654,40 @@ reachError: null,
   // RENDER DASHBOARD
   // =====================================
 
-  function renderDashboard() {
-    const rows = state.rows;
-    const isManager = state.viewMode === "manager";
+function renderDashboard() {
+  const rows = state.rows;
+  const isManager = state.viewMode === "manager";
 
-    $("dashboard").classList.remove("hidden");
+  $("dashboard").classList.remove("hidden");
 
-    $("periodLabel").textContent =
-      `${$("dateFrom").value} đến ${$("dateTo").value} · ` +
-      `${$("accountFilter").selectedOptions[0].textContent}`;
+  $("periodLabel").textContent =
+    `${$("dateFrom").value} đến ${$("dateTo").value} · ` +
+    `${$("accountFilter").selectedOptions[0].textContent}`;
 
-    syncManagerNav();
+  syncManagerNav();
 
-    // Luôn hiển thị 6 thẻ KPI ở cả hai chế độ.
-    renderKPIs(rows);
+  renderKPIs(rows);
 
-    // Dashboard: hiện biểu đồ, ẩn bảng.
-    // Trình quản lý quảng cáo: ẩn biểu đồ, hiện bảng.
-    $("chartGrid").classList.toggle("hidden", isManager);
+  // Dashboard: hiện biểu đồ, ẩn bảng.
+  // Trình quản lý quảng cáo: ẩn biểu đồ, hiện bảng.
+  $("chartGrid").classList.toggle("hidden", isManager);
 
-    const tablePanel = document.querySelector(".table-panel");
-    if (tablePanel) {
-      tablePanel.classList.toggle("hidden", !isManager);
-    }
-
-    $("managerModeHint").classList.toggle(
-      "hidden",
-      !isManager
-    );
-
-    if (isManager) {
-      $("tableTitle").textContent =
-        "Hiệu quả cộng dồn theo đối tượng";
-
-      // Chỉ dựng bảng trong Trình quản lý quảng cáo.
-      renderTable();
-    } else {
-      // Dashboard chỉ hiển thị biểu đồ.
-      drawCharts(rows);
-    }
+  const tablePanel = document.querySelector(".table-panel");
+  if (tablePanel) {
+    tablePanel.classList.toggle("hidden", !isManager);
   }
+
+  $("managerModeHint").classList.toggle("hidden", !isManager);
+
+  if (isManager) {
+    $("tableTitle").textContent =
+      "Hiệu quả cộng dồn theo đối tượng";
+
+    renderTable();
+  } else {
+    drawCharts(rows);
+  }
+}
 
 
   // =====================================
