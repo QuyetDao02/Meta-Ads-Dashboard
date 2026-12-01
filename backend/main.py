@@ -780,9 +780,15 @@ def run():
     checkpoint_migrated = False
     
     for old_key, new_key in legacy_key_map.items():
-        if old_key in state and new_key not in state:
-            state[new_key] = state[old_key]
-            checkpoint_migrated = True
+        if old_key in state:
+            if new_key not in state:
+                state[new_key] = state[old_key]
+                checkpoint_migrated = True
+
+        # Xóa khóa cũ sau khi đã chuyển hoặc khi khóa mới
+        # đã tồn tại, tránh khôi phục checkpoint cũ ở lần sau.
+        state.pop(old_key, None)
+        checkpoint_migrated = True
     
     # Migrate the old initial-sync completion flag.
     if (
