@@ -1,8 +1,11 @@
 
 import copy
+import logging
+import math
 from datetime import date
 from typing import Any, List, Optional
 
+logger = logging.getLogger(__name__)
 
 # =====================================
 # ACTION TYPES
@@ -31,13 +34,18 @@ VALID_LEVELS = ("campaign", "adset", "ad")
 # =====================================
 
 def to_number(value: Any) -> Optional[float]:
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
         return None
 
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
         return None
+
+    if not math.isfinite(number):
+        return None
+
+    return number
 
 
 def to_integer(value: Any) -> int:
@@ -50,6 +58,14 @@ def to_integer(value: Any) -> int:
 # =====================================
 
 def get_action_result(actions: Any, action_types: tuple):
+    """
+    Chọn action_type theo thứ tự ưu tiên.
+
+    Nếu Meta trả nhiều phần tử cùng action_type,
+    cộng các giá trị cùng loại.
+    Không cộng các action_type khác nhau với nhau.
+    """
+
     if not isinstance(actions, list):
         return None, None
 
@@ -62,8 +78,12 @@ def get_action_result(actions: Any, action_types: tuple):
         action_type = action.get("action_type")
         value = to_number(action.get("value"))
 
-        if action_type and value is not None:
-            action_map[action_type] = value
+        if not action_type or value is None:
+            continue
+
+        action_map[action_type] = (
+            action_map.get(action_type, 0.0) + value
+        )
 
     for action_type in action_types:
         if action_type in action_map:
@@ -73,7 +93,7 @@ def get_action_result(actions: Any, action_types: tuple):
 
 
 def get_message_results(actions: Any):
-    value, action_type = get_action_result(
+    value, _ = get_action_result(
         actions,
         MESSAGE_ACTION_TYPES,
     )
@@ -113,17 +133,39 @@ def sum_action_values(actions: Any) -> float:
 # =====================================
 
 def get_object_id(row: dict, level: str) -> str:
-    return str({
-        "campaign": row.get("campaign_id"),
-        "adset": row.get("adset_id"),
-        "ad": row.get("ad_id"),
-    }.get(level) or "")
+    if not isinstance(row, dict):
+        return ""
+
+    field = {
+        "campaign": "campaign_id",
+        "adset": "adset_id",
+        "ad": "ad_id",
+    }.get(level)
+
+    if not field:
+        return ""
+
+    return str(row.get(field) or "").strip()
+
+
+# =====================================
+# DATE VALIDATION
+# =====================================
+
+def _validate_date(value: Any, field_name: str) -> date:
+    value = str(value or "").strip()
+
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"{field_name} không hợp lệ: {value}"
+        ) from exc
 
 
 # =====================================
 # NORMALIZE ONE INSIGHT
 # =====================================
-
 
 def normalize_insight(
     row: dict,
@@ -137,39 +179,45 @@ def normalize_insight(
     if not isinstance(row, dict):
         raise ValueError("Insight row không hợp lệ")
 
+    if not isinstance(account, dict):
+        raise ValueError("Account không hợp lệ")
+
     account_id = str(
         row.get("account_id")
         or account.get("account_id")
         or ""
-    ).replace("act_", "")
+    ).strip().replace("act_", "")
 
     if not account_id.isdigit():
-        raise ValueError(f"Account ID không hợp lệ: {account_id}")
-
-    date_start = str(row.get("date_start") or "")
-
-    try:
-        date.fromisoformat(date_start)
-    except ValueError as exc:
         raise ValueError(
-            f"Ngày date_start không hợp lệ: {date_start}"
-        ) from exc
+            f"Account ID không hợp lệ: {account_id}"
+        )
 
-    date_stop = str(row.get("date_stop") or "")
+    start_date = _validate_date(
+        row.get("date_start"),
+        "date_start",
+    )
 
-    if date_stop:
-        try:
-            date.fromisoformat(date_stop)
-        except ValueError as exc:
+    date_start = start_date.isoformat()
+
+    raw_date_stop = row.get("date_stop")
+
+    if raw_date_stop:
+        end_date = _validate_date(
+            raw_date_stop,
+            "date_stop",
+        )
+
+        if end_date < start_date:
             raise ValueError(
-                f"Ngày date_stop không hợp lệ: {date_stop}"
-            ) from exc
+                "date_stop không được nhỏ hơn date_start"
+            )
 
-    object_id = str(row.get({
-        "campaign": "campaign_id",
-        "adset": "adset_id",
-        "ad": "ad_id",
-    }[level]) or "")
+        date_stop = end_date.isoformat()
+    else:
+        date_stop = ""
+
+    object_id = get_object_id(row, level)
 
     if not object_id:
         raise ValueError(
@@ -186,8 +234,8 @@ def normalize_insight(
         get_lead_results(actions)
     )
 
-    # Giữ toàn bộ field Meta trả về.
-    # Không tạo thêm bản sao raw_insights vì sẽ làm JSON phình to.
+    # Giữ toàn bộ trường Meta trả về.
+    # Không tạo bản sao raw_insights để tránh phình JSON.
     normalized = copy.deepcopy(row)
 
     normalized.update({
@@ -217,7 +265,7 @@ def normalize_insight(
         "date_start": date_start,
         "date_stop": date_stop,
 
-        # Các trường tương thích Dashboard hiện tại.
+        # Các trường tương thích Dashboard.
         "spend": to_number(row.get("spend")) or 0,
         "impressions": to_integer(row.get("impressions")),
         "reach": to_integer(row.get("reach")),
@@ -225,11 +273,12 @@ def normalize_insight(
         "ctr": to_number(row.get("ctr")),
         "cpc": to_number(row.get("cpc")),
 
-        # Các chỉ số số học bổ sung.
+        # Các chỉ số bổ sung.
         "frequency": to_number(row.get("frequency")),
         "social_spend": to_number(row.get("social_spend")),
         "cpm": to_number(row.get("cpm")),
         "cpp": to_number(row.get("cpp")),
+
         "cost_per_inline_link_click": to_number(
             row.get("cost_per_inline_link_click")
         ),
@@ -242,6 +291,7 @@ def normalize_insight(
         "cost_per_thruplay": to_number(
             row.get("cost_per_thruplay")
         ),
+
         "unique_clicks": to_integer(row.get("unique_clicks")),
         "inline_link_clicks": to_integer(
             row.get("inline_link_clicks")
@@ -249,6 +299,7 @@ def normalize_insight(
         "unique_inline_link_clicks": to_integer(
             row.get("unique_inline_link_clicks")
         ),
+
         "inline_link_click_ctr": to_number(
             row.get("inline_link_click_ctr")
         ),
@@ -257,7 +308,7 @@ def normalize_insight(
         ),
         "unique_ctr": to_number(row.get("unique_ctr")),
 
-        # Giữ tên trường cũ cho Dashboard.
+        # Tương thích Dashboard hiện tại.
         "results": message_results,
         "result_type": message_result_type,
 
@@ -267,7 +318,7 @@ def normalize_insight(
     })
 
     normalized["_collector"] = {
-        "processor_version": "2.0.0",
+        "processor_version": "2.1.0",
         "raw_field_count": len(row),
         "action_count": (
             len(actions)
@@ -278,7 +329,6 @@ def normalize_insight(
     }
 
     return normalized
-
 
 
 # =====================================
@@ -296,6 +346,9 @@ def normalize_insights(
             f"Level không hợp lệ: {level}"
         )
 
+    if not isinstance(rows, list):
+        raise ValueError("rows phải là danh sách")
+
     output = []
     skipped = 0
 
@@ -307,28 +360,23 @@ def normalize_insights(
                 level=level,
             )
 
-            # Không lưu bản ghi thiếu ID đối tượng.
             if not get_object_id(item, level):
                 skipped += 1
                 continue
 
             output.append(item)
 
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, KeyError) as exc:
             skipped += 1
 
-            # Không để một bản ghi lỗi làm dừng
-            # toàn bộ các bản ghi còn lại.
-            import logging
-            logging.getLogger(__name__).warning(
+            logger.warning(
                 "Bỏ qua insight không hợp lệ "
                 "| level=%s | error=%s",
                 level,
                 exc,
             )
 
-    import logging
-    logging.getLogger(__name__).info(
+    logger.info(
         "PROCESSOR | level=%s | input=%s | "
         "output=%s | skipped=%s",
         level,
@@ -345,18 +393,28 @@ def normalize_insights(
 # =====================================
 
 def make_record_key(row: dict) -> str:
+    if not isinstance(row, dict):
+        return ""
+
     level = row.get("level", "")
-    account_id = str(
-        row.get("account_id", "")
-    )
-    date_start = str(
-        row.get("date_start", "")
-    )
 
     if level not in VALID_LEVELS:
         return ""
 
-    if not account_id or not date_start:
+    account_id = str(
+        row.get("account_id", "")
+    ).strip().replace("act_", "")
+
+    if not account_id.isdigit():
+        return ""
+
+    date_start = str(
+        row.get("date_start", "")
+    ).strip()
+
+    try:
+        date.fromisoformat(date_start)
+    except (TypeError, ValueError):
         return ""
 
     object_id = get_object_id(row, level)
