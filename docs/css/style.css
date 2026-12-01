@@ -85,3 +85,351 @@ button,input,select{font:inherit}.app-shell{min-height:100vh}.sidebar{width:238p
     min-width:0;
   }
 }
+/* =====================================
+   META STYLE - ACCOUNT PICKER
+===================================== */
+
+.compat-hidden {
+  display: none !important;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.25fr) auto;
+  gap: 14px;
+  align-items: end;
+  position: relative;
+  z-index: 10;
+}
+
+.account-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.account-picker input {
+  width: 100%;
+  height: 40px;
+  border: 1px solid #d9dee8;
+  border-radius: 7px;
+  padding: 0 38px 0 12px;
+  outline: none;
+  background: #fff;
+  color: #263248;
+  font-size: 12px;
+}
+
+.account-picker input:focus,
+.date-range-button:focus {
+  border-color: #4267b2;
+  box-shadow: 0 0 0 2px #4267b21c;
+}
+
+.picker-toggle {
+  position: absolute;
+  right: 7px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-size: 18px;
+  color: #667085;
+}
+
+.account-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  background: #fff;
+  border: 1px solid #dfe3eb;
+  border-radius: 9px;
+  box-shadow: 0 10px 35px #17203320;
+  z-index: 100;
+  overflow: hidden;
+}
+
+.account-dropdown-list {
+  max-height: 330px;
+  overflow-y: auto;
+}
+
+.account-option {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 10px 13px;
+  border: 0;
+  border-bottom: 1px solid #f0f2f5;
+  background: #fff;
+  text-align: left;
+  cursor: pointer;
+}
+
+.account-option:hover {
+  background: #f3f6fc;
+}
+
+.account-option.active {
+  background: #eaf1ff;
+}
+
+.account-option strong {
+  font-size: 12px;
+  color: #263248;
+}
+
+.account-option small {
+  color: #7b8495;
+  font-size: 10px;
+}
+
+.picker-empty {
+  padding: 16px;
+  color: #8992a3;
+  font-size: 11px;
+}
+
+/* =====================================
+   DATE RANGE PICKER
+===================================== */
+
+.date-field {
+  position: relative;
+}
+
+.date-range-button {
+  width: 100%;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  background: #fff;
+  border: 1px solid #d9dee8;
+  border-radius: 7px;
+  color: #263248;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.date-range-dropdown {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 0;
+  display: grid;
+  grid-template-columns: 185px minmax(500px, 1fr);
+  width: min(820px, 90vw);
+  background: #fff;
+  border: 1px solid #dfe3eb;
+  border-radius: 10px;
+  box-shadow: 0 12px 40px #17203324;
+  z-index: 110;
+  overflow: hidden;
+}
+
+.date-presets {
+  padding: 12px 8px;
+  border-right: 1px solid #edf0f4;
+  max-height: 480px;
+  overflow-y: auto;
+}
+
+.preset-heading {
+  padding: 7px 9px 12px;
+  font-size: 10px;
+  color: #858fa0;
+  font-weight: 700;
+}
+
+.date-presets button {
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  text-align: left;
+  color: #354158;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.date-presets button:hover,
+.date-presets button.active {
+  background: #edf3ff;
+  color: #315db5;
+  font-weight: 700;
+}
+
+.calendar-area {
+  padding: 15px;
+  min-width: 0;
+}
+
+.calendar-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.calendar-toolbar strong {
+  font-size: 12px;
+}
+
+.calendar-toolbar button {
+  width: 30px;
+  height: 28px;
+  border: 1px solid #e2e6ed;
+  border-radius: 5px;
+  background: #fff;
+  cursor: pointer;
+  margin-left: 4px;
+}
+
+.calendar-months {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 22px;
+}
+
+.calendar-month h4 {
+  text-align: center;
+  margin: 4px 0 12px;
+  font-size: 12px;
+}
+
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+}
+
+.calendar-weekday {
+  text-align: center;
+  padding: 5px 0;
+  font-size: 10px;
+  color: #8a93a3;
+  font-weight: 700;
+}
+
+.calendar-day {
+  height: 31px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #354158;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.calendar-day:hover {
+  background: #edf3ff;
+}
+
+.calendar-day.selected {
+  background: #4267b2;
+  color: #fff;
+  font-weight: 700;
+}
+
+.calendar-day.in-range {
+  background: #eaf1ff;
+  border-radius: 0;
+}
+
+.calendar-day:disabled {
+  color: #c7ccd5;
+  cursor: not-allowed;
+}
+
+.calendar-selected {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 15px 0;
+  margin-top: 12px;
+  border-top: 1px solid #edf0f4;
+  border-bottom: 1px solid #edf0f4;
+}
+
+.calendar-selected div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.calendar-selected small {
+  color: #8b94a4;
+  font-size: 9px;
+}
+
+.calendar-selected strong {
+  font-size: 11px;
+}
+
+.calendar-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding-top: 12px;
+}
+
+.calendar-footer span {
+  color: #8992a3;
+  font-size: 9px;
+}
+
+@media(max-width: 900px) {
+  .filters {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .apply-btn {
+    width: 100%;
+  }
+
+  .date-range-dropdown {
+    grid-template-columns: 150px minmax(0, 1fr);
+    width: min(760px, 90vw);
+  }
+}
+
+@media(max-width: 600px) {
+  .filters {
+    grid-template-columns: 1fr;
+  }
+
+  .date-range-dropdown {
+    position: fixed;
+    top: 12vh;
+    left: 5vw;
+    width: 90vw;
+    max-height: 80vh;
+    overflow-y: auto;
+    grid-template-columns: 1fr;
+  }
+
+  .date-presets {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    max-height: 220px;
+    border-right: 0;
+    border-bottom: 1px solid #edf0f4;
+  }
+
+  .preset-heading {
+    grid-column: span 2;
+  }
+
+  .calendar-months {
+    gap: 8px;
+  }
+
+  .calendar-day {
+    height: 29px;
+  }
+}
