@@ -1,11 +1,11 @@
+
 import json
 import logging
 import random
-import re
 import time
 
-from typing import Iterator, List, Optional
-from urllib.parse import parse_qs, urlsplit
+from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import parse_qs, urlparse
 
 import requests
 
@@ -15,308 +15,545 @@ from config import (
     MAX_RETRIES,
     META_ACCESS_TOKEN,
     REQUEST_TIMEOUT,
+    INSIGHTS_TIME_INCREMENT,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class MetaAPIError(Exception):
-    """Lỗi trả về từ Meta Graph API."""
+# =====================================
+# CONSTANTS
+# =====================================
 
+VALID_LEVELS = {
+    "campaign",
+    "adset",
+    "ad",
+}
+
+RETRYABLE_GRAPH_CODES = {
+    1,
+    2,
+    4,
+    17,
+    32,
+    613,
+}
+
+PERMANENT_GRAPH_CODES = {
+    10,
+    100,
+    190,
+    200,
+}
+
+RETRYABLE_SUBCODES = {
+    1504044,
+}
+
+CORE_INSIGHT_FIELDS = (
+    "account_id",
+    "account_name",
+    "date_start",
+    "date_stop",
+    "spend",
+    "impressions",
+)
+
+LEVEL_FIELDS = {
+    "campaign": (
+        "campaign_id",
+        "campaign_name",
+    ),
+    "adset": (
+        "campaign_id",
+        "campaign_name",
+        "adset_id",
+        "adset_name",
+    ),
+    "ad": (
+        "campaign_id",
+        "campaign_name",
+        "adset_id",
+        "adset_name",
+        "ad_id",
+        "ad_name",
+    ),
+}
+
+OPTIONAL_INSIGHT_FIELDS = (
+    # Delivery
+    "reach",
+    "frequency",
+    "social_spend",
+
+    # Traffic
+    "clicks",
+    "unique_clicks",
+    "inline_link_clicks",
+    "unique_inline_link_clicks",
+    "outbound_clicks",
+    "unique_outbound_clicks",
+    "inline_link_click_ctr",
+    "outbound_clicks_ctr",
+    "website_ctr",
+    "unique_ctr",
+
+    # Cost
+    "cpm",
+    "cpp",
+    "cpc",
+    "ctr",
+    "cost_per_inline_link_click",
+    "cost_per_unique_click",
+    "cost_per_outbound_click",
+    "cost_per_thruplay",
+
+    # Actions
+    "actions",
+    "action_values",
+    "cost_per_action_type",
+    "cost_per_unique_action_type",
+
+    # Conversion
+    "conversions",
+    "conversion_values",
+    "cost_per_conversion",
+    "purchase_roas",
+    "website_purchase_roas",
+
+    # Video
+    "video_play_actions",
+    "video_30_sec_watched_actions",
+    "video_p25_watched_actions",
+    "video_p50_watched_actions",
+    "video_p75_watched_actions",
+    "video_p95_watched_actions",
+    "video_p100_watched_actions",
+    "video_avg_time_watched_actions",
+    "thruplay_watched_actions",
+
+    # Quality ranking
+    "quality_ranking",
+    "engagement_rate_ranking",
+    "conversion_rate_ranking",
+)
+
+
+# =====================================
+# EXCEPTIONS
+# =====================================
+
+class MetaAPIError(RuntimeError):
+
+    def __init__(
+        self,
+        message: str,
+        status_code: Optional[int] = None,
+        graph_code: Optional[int] = None,
+        graph_subcode: Optional[int] = None,
+        error_type: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+    ):
+
+        super().__init__(message)
+
+        self.status_code = status_code
+        self.graph_code = graph_code
+        self.graph_subcode = graph_subcode
+        self.error_type = error_type
+        self.details = details or {}
+
+
+# =====================================
+# CLIENT
+# =====================================
 
 class MetaAPIClient:
 
-    def __init__(self):
-        if not META_ACCESS_TOKEN:
+    def __init__(
+        self,
+        access_token: Optional[str] = None,
+    ):
+
+        self.access_token = (
+            access_token or META_ACCESS_TOKEN
+        ).strip()
+
+        if not self.access_token:
             raise MetaAPIError(
-                "META_ACCESS_TOKEN chưa được cấu hình."
+                "Missing Meta access token."
             )
 
         self.session = requests.Session()
 
         self.session.headers.update({
             "Accept": "application/json",
-            "User-Agent": "Meta-Ads-Dashboard/1.0",
+            "User-Agent": "MetaAdsDataCollector/2.0",
         })
 
-    # =====================================
-    # REQUEST WITH RETRY
-    # =====================================
+        self.last_field_report = {
+            "requested": [],
+            "supported": [],
+            "unsupported": [],
+            "failed": [],
+        }
+
+    # =================================
+    # URL HELPERS
+    # =================================
+
+    def _validate_next_url(
+        self,
+        url: str,
+    ) -> str:
+        """
+        Chỉ cho phép tiếp tục phân trang trên
+        đúng Graph API host và đúng API version.
+
+        Không gửi access token đến host ngoài Meta.
+        """
+
+        if not isinstance(url, str) or not url:
+            raise MetaAPIError(
+                "Invalid pagination URL."
+            )
+
+        parsed = urlparse(url)
+
+        if parsed.scheme != "https":
+            raise MetaAPIError(
+                "Pagination URL must use HTTPS."
+            )
+
+        if parsed.hostname != "graph.facebook.com":
+            raise MetaAPIError(
+                "Pagination URL uses an unexpected host."
+            )
+
+        if parsed.port not in (None, 443):
+            raise MetaAPIError(
+                "Pagination URL uses an unexpected port."
+            )
+
+        if parsed.username or parsed.password:
+            raise MetaAPIError(
+                "Pagination URL must not contain credentials."
+            )
+
+        if parsed.fragment:
+            raise MetaAPIError(
+                "Pagination URL must not contain a fragment."
+            )
+
+        expected_prefix = urlparse(
+            GRAPH_API_BASE
+        ).path.rstrip("/") + "/"
+
+        if not parsed.path.startswith(expected_prefix):
+            raise MetaAPIError(
+                "Pagination URL uses an unexpected API path."
+            )
+
+        query = parse_qs(parsed.query)
+
+        # Meta next URL thường chứa access_token.
+        # Không cho phép token bị chuyển đến host khác
+        # vì host đã được kiểm tra ở trên.
+        if "access_token" in query:
+            token_values = query["access_token"]
+
+            if (
+                not token_values
+                or token_values[0] != self.access_token
+            ):
+                raise MetaAPIError(
+                    "Pagination URL contains an unexpected token."
+                )
+
+        return url
+
+    # =================================
+    # ERROR PARSING
+    # =================================
+
+    @staticmethod
+    def _extract_graph_error(
+        payload: Any,
+    ) -> Dict[str, Any]:
+
+        if not isinstance(payload, dict):
+            return {}
+
+        error = payload.get("error")
+
+        if not isinstance(error, dict):
+            return {}
+
+        return error
+
+    @staticmethod
+    def _is_field_error(
+        error: MetaAPIError,
+    ) -> bool:
+        """
+        Nhận diện lỗi thường gặp khi Meta từ chối
+        một hoặc nhiều trường Insights.
+        """
+
+        if error.graph_code != 100:
+            return False
+
+        message = str(error).lower()
+
+        field_indicators = (
+            "unknown field",
+            "nonexisting field",
+            "non-existent field",
+            "invalid field",
+            "unsupported get request",
+            "does not exist",
+            "not a valid field",
+            "cannot be used",
+            "is not supported",
+        )
+
+        return any(
+            indicator in message
+            for indicator in field_indicators
+        )
+
+    # =================================
+    # REQUEST
+    # =================================
 
     def _request(
         self,
+        method: str,
         url: str,
-        params: Optional[dict] = None,
-    ) -> dict:
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Gửi request đến Meta Graph API.
+
+        Có retry với lỗi tạm thời và rate limit.
+        Không retry lỗi token hoặc quyền truy cập.
+        """
+
+        method = method.upper()
+
+        if method != "GET":
+            raise MetaAPIError(
+                "Only GET requests are allowed by this collector."
+            )
+
+        if not url.startswith("https://graph.facebook.com/"):
+            raise MetaAPIError(
+                "Request URL is outside Meta Graph API."
+            )
 
         request_params = dict(params or {})
 
-        try:
-            url_has_token = bool(
-                parse_qs(
-                    urlsplit(url).query
-                ).get("access_token")
-            )
-        except ValueError as exc:
-            raise MetaAPIError(
-                "URL Meta API không hợp lệ."
-            ) from exc
-        
-        if "access_token" not in request_params and not url_has_token:
-            request_params["access_token"] = META_ACCESS_TOKEN
+        request_params["access_token"] = self.access_token
 
-        permanent_codes = {
-            10, 100, 190, 200
-        }
+        last_error = None
 
-        retryable_codes = {
-            1, 2, 4, 17, 32, 613
-        }
-
-        retryable_subcodes = {
-            1504044,
-        }
-
-        total_attempts = max(1, MAX_RETRIES)
-
-        for attempt in range(total_attempts):
+        for attempt in range(MAX_RETRIES + 1):
 
             try:
+
                 response = self.session.get(
                     url,
                     params=request_params,
                     timeout=REQUEST_TIMEOUT,
                 )
 
-                try:
-                    payload = response.json()
-                except ValueError:
-                    payload = {}
-
-                if not isinstance(payload, dict):
-                    payload = {}
-
-                if response.ok and "error" not in payload:
-                    return payload
-
-                error = payload.get("error") or {}
-
-                if not isinstance(error, dict):
-                    error = {}
-
-                code = error.get("code")
-                subcode = error.get("error_subcode")
-
-                try:
-                    code = (
-                        int(code)
-                        if code is not None
-                        else None
-                    )
-                except (TypeError, ValueError):
-                    code = None
-
-                try:
-                    subcode = (
-                        int(subcode)
-                        if subcode is not None
-                        else None
-                    )
-                except (TypeError, ValueError):
-                    subcode = None
-
-                message = error.get(
-                    "message",
-                    response.text[:500],
-                )
-
-                status = response.status_code
-
-                retryable_http = (
-                    status >= 500
-                    or status in (408, 425, 429)
-                )
-
-                retryable_graph = (
-                    code in retryable_codes
-                    or subcode in retryable_subcodes
-                )
-
-                permanent_graph = (
-                    code in permanent_codes
-                )
-
-                should_retry = (
-                    retryable_http or retryable_graph
-                ) and not permanent_graph
-
-                if not should_retry:
-                    raise MetaAPIError(
-                        f"Meta API lỗi HTTP {status}, "
-                        f"code={code}, subcode={subcode}: "
-                        f"{message}"
-                    )
-
-                if attempt == total_attempts - 1:
-                    raise MetaAPIError(
-                        f"Meta API vẫn lỗi sau "
-                        f"{total_attempts} lần thử. "
-                        f"HTTP {status}, code={code}, "
-                        f"subcode={subcode}: {message}"
-                    )
-
-                retry_after = response.headers.get(
-                    "Retry-After"
-                )
-
-                try:
-                    if retry_after:
-                        wait_seconds = float(retry_after)
-                    else:
-                        wait_seconds = min(
-                            5 * (2 ** attempt),
-                            60,
-                        )
-                except (TypeError, ValueError):
-                    wait_seconds = min(
-                        5 * (2 ** attempt),
-                        60,
-                    )
-
-                wait_seconds = min(
-                    max(wait_seconds, 1),
-                    120,
-                )
-
-                wait_seconds += random.uniform(0, 3)
-
-                logger.warning(
-                    "Meta API tạm lỗi: HTTP %s, "
-                    "code=%s, subcode=%s. "
-                    "Lần thử %s/%s. "
-                    "Thử lại sau %.1f giây.",
-                    status,
-                    code,
-                    subcode,
-                    attempt + 1,
-                    total_attempts,
-                    wait_seconds,
-                )
-
-                time.sleep(wait_seconds)
-
             except requests.RequestException as exc:
 
-                if attempt == total_attempts - 1:
-                    raise MetaAPIError(
-                        f"Không thể kết nối Meta API sau "
-                        f"{total_attempts} lần thử: {exc}"
-                    ) from exc
+                last_error = MetaAPIError(
+                    f"Meta network request failed: {exc}"
+                )
 
-                wait_seconds = (
-                    min(5 * (2 ** attempt), 60)
-                    + random.uniform(0, 3)
+                if attempt >= MAX_RETRIES:
+                    raise last_error from exc
+
+                delay = min(
+                    60,
+                    (2 ** attempt) + random.uniform(0, 1),
                 )
 
                 logger.warning(
-                    "Lỗi kết nối Meta API: %s. "
-                    "Lần thử %s/%s. "
-                    "Thử lại sau %.1f giây.",
-                    exc,
+                    "Meta network retry %s/%s after %.1fs: %s",
                     attempt + 1,
-                    total_attempts,
-                    wait_seconds,
+                    MAX_RETRIES,
+                    delay,
+                    exc,
                 )
 
-                time.sleep(wait_seconds)
+                time.sleep(delay)
+                continue
+
+            try:
+                payload = response.json()
+
+            except ValueError:
+
+                payload = {}
+
+            graph_error = self._extract_graph_error(
+                payload
+            )
+
+            if response.ok and not graph_error:
+
+                if not isinstance(payload, dict):
+                    raise MetaAPIError(
+                        "Meta returned an invalid JSON response.",
+                        status_code=response.status_code,
+                    )
+
+                return payload
+
+            graph_code = graph_error.get("code")
+            graph_subcode = graph_error.get("error_subcode")
+            error_type = graph_error.get("type")
+
+            message = (
+                graph_error.get("message")
+                or response.text[:1000]
+                or f"HTTP {response.status_code}"
+            )
+
+            error = MetaAPIError(
+                message=message,
+                status_code=response.status_code,
+                graph_code=graph_code,
+                graph_subcode=graph_subcode,
+                error_type=error_type,
+                details=graph_error,
+            )
+
+            retryable = (
+                response.status_code in (
+                    408,
+                    425,
+                    429,
+                )
+                or response.status_code >= 500
+                or graph_code in RETRYABLE_GRAPH_CODES
+                or graph_subcode in RETRYABLE_SUBCODES
+            )
+
+            permanent = (
+                graph_code in PERMANENT_GRAPH_CODES
+                and graph_subcode not in RETRYABLE_SUBCODES
+            )
+
+            if permanent or not retryable:
+                raise error
+
+            if attempt >= MAX_RETRIES:
+                raise error
+
+            retry_after = response.headers.get(
+                "Retry-After"
+            )
+
+            try:
+                delay = float(retry_after)
+            except (TypeError, ValueError):
+                delay = min(
+                    60,
+                    (2 ** attempt) + random.uniform(0, 1),
+                )
+
+            delay = max(
+                1,
+                min(delay, 120),
+            )
+
+            logger.warning(
+                "Meta API retry %s/%s: HTTP=%s code=%s subcode=%s wait=%.1fs message=%s",
+                attempt + 1,
+                MAX_RETRIES,
+                response.status_code,
+                graph_code,
+                graph_subcode,
+                delay,
+                message[:300],
+            )
+
+            time.sleep(delay)
+
+        if last_error:
+            raise last_error
 
         raise MetaAPIError(
-            "Meta API thất bại sau nhiều lần thử."
+            "Meta API request failed after retries."
         )
 
-        # =====================================
-    # PAGINATION URL VALIDATION
-    # =====================================
-
-    @staticmethod
-    def _validate_next_url(next_url: str) -> None:
-
-        if not isinstance(next_url, str) or not next_url:
-            raise MetaAPIError(
-                "URL phân trang không hợp lệ."
-            )
-
-        try:
-            parsed = urlsplit(next_url)
-            expected = urlsplit(GRAPH_API_BASE)
-
-            port = parsed.port
-
-        except ValueError as exc:
-            raise MetaAPIError(
-                "Không phân tích được URL phân trang."
-            ) from exc
-
-        expected_path = expected.path.rstrip("/") + "/"
-
-        if (
-            parsed.scheme != "https"
-            or parsed.hostname != "graph.facebook.com"
-            or port not in (None, 443)
-            or parsed.username is not None
-            or parsed.password is not None
-            or not parsed.path.startswith(expected_path)
-            or parsed.fragment
-        ):
-            raise MetaAPIError(
-                "Từ chối URL phân trang không thuộc "
-                "Meta Graph API hợp lệ."
-            )
-
-    # =====================================
+    # =================================
     # PAGINATION
-    # =====================================
+    # =================================
 
     def _paginate(
         self,
         url: str,
-        params: Optional[dict] = None,
-    ) -> Iterator[dict]:
+        params: Optional[Dict[str, Any]] = None,
+    ):
+        """
+        Đọc toàn bộ trang dữ liệu.
 
-        next_url = url
-        next_params = params
+        Kiểm tra next URL và tránh lặp URL vô hạn.
+        """
 
-        visited_urls = set()
+        current_url = url
+        current_params = dict(params or {})
 
-        while next_url:
+        current_params.setdefault(
+            "limit",
+            API_PAGE_LIMIT,
+        )
 
-            self._validate_next_url(next_url)
+        visited = set()
 
-            if next_url in visited_urls:
+        while current_url:
+
+            if current_url in visited:
                 raise MetaAPIError(
-                    "Meta API trả về URL phân trang bị lặp."
+                    "Meta pagination loop detected."
                 )
 
-            visited_urls.add(next_url)
+            visited.add(current_url)
+
+            if len(visited) > 10000:
+                raise MetaAPIError(
+                    "Meta pagination exceeded safety limit."
+                )
+
+            if current_url != url:
+                current_url = self._validate_next_url(
+                    current_url
+                )
 
             payload = self._request(
-                next_url,
-                next_params,
+                "GET",
+                current_url,
+                current_params,
             )
 
             data = payload.get("data")
 
             if not isinstance(data, list):
                 raise MetaAPIError(
-                    "Meta API trả về data không phải danh sách. "
-                    "Không thể xác nhận dữ liệu đầy đủ."
+                    "Meta pagination response has no valid data list."
                 )
 
             for item in data:
 
                 if not isinstance(item, dict):
                     raise MetaAPIError(
-                        "Meta API trả về bản ghi không hợp lệ."
+                        "Meta pagination returned a non-object row."
                     )
 
                 yield item
@@ -325,367 +562,317 @@ class MetaAPIClient:
 
             if not isinstance(paging, dict):
                 raise MetaAPIError(
-                    "Cấu trúc paging không hợp lệ."
+                    "Invalid Meta pagination metadata."
                 )
 
             next_url = paging.get("next")
 
-            if next_url is not None:
-                self._validate_next_url(next_url)
+            if next_url:
 
-            next_params = None
+                current_url = self._validate_next_url(
+                    next_url
+                )
 
-    # =====================================
-    # VALIDATE TOKEN
-    # =====================================
+                # next URL đã chứa query parameters.
+                current_params = {}
 
-    def validate_token(self) -> dict:
+            else:
+
+                current_url = None
+
+    # =================================
+    # TOKEN VALIDATION
+    # =================================
+
+    def validate_token(self) -> Dict[str, Any]:
 
         payload = self._request(
+            "GET",
             f"{GRAPH_API_BASE}/me",
             {
-                "fields": "id,name"
+                "fields": "id,name",
             },
         )
 
         if not payload.get("id"):
             raise MetaAPIError(
-                "Không thể xác thực Meta Access Token."
+                "Meta token validation returned no user ID."
             )
 
         logger.info(
-            "Xác thực token thành công: %s | %s",
+            "Meta token valid. User ID=%s",
             payload.get("id"),
-            payload.get("name", ""),
         )
 
         return payload
 
-    # =====================================
-    # GET AD ACCOUNTS
-    # =====================================
+    # =================================
+    # AD ACCOUNTS
+    # =================================
 
-    
-    def get_ad_accounts(self) -> List[dict]:
-
-        fields = (
-            "id,account_id,name,currency,"
-            "account_status,timezone_name"
-        )
+    def get_ad_accounts(self) -> List[Dict[str, Any]]:
+        """
+        Lấy tất cả tài khoản quảng cáo mà token
+        hiện tại có quyền truy cập.
+        """
 
         url = f"{GRAPH_API_BASE}/me/adaccounts"
 
-        # Chỉ nhận kết quả sau khi phân trang hoàn tất.
-        accounts = list(
-            self._paginate(
-                url,
-                {
-                    "fields": fields,
-                    "limit": API_PAGE_LIMIT,
-                },
+        params = {
+            "fields": (
+                "id,"
+                "account_id,"
+                "name,"
+                "currency,"
+                "account_status,"
+                "timezone_name"
+            ),
+            "limit": API_PAGE_LIMIT,
+        }
+
+        accounts = []
+        seen = set()
+
+        for row in self._paginate(
+            url,
+            params,
+        ):
+
+            account_id = (
+                row.get("account_id")
+                or row.get("id")
             )
-        )
 
-        unique = {}
-
-        for account in accounts:
-
-            account_id = account.get("account_id")
-
-            if account_id is None or account_id == "":
-                raw_id = str(account.get("id") or "")
-
-                if raw_id.startswith("act_"):
-                    account_id = raw_id[4:]
-                else:
-                    account_id = raw_id
-
-            account_id = str(account_id)
-
-            # Kiểm tra Account ID phải là chuỗi số.
-            if not re.fullmatch(r"[0-9]+", account_id):
-                raise MetaAPIError(
-                    "Meta trả về tài khoản có ID không hợp lệ. "
-                    "Không cập nhật danh sách tài khoản để "
-                    "tránh đánh dấu nhầm tài khoản mất quyền."
+            if account_id is None:
+                logger.warning(
+                    "Skipping ad account without ID."
                 )
+                continue
+
+            account_id = str(account_id).strip()
+
+            if account_id.startswith("act_"):
+                account_id = account_id[4:]
+
+            if not account_id.isdigit():
+                logger.warning(
+                    "Skipping invalid account ID: %s",
+                    account_id,
+                )
+                continue
+
+            if account_id in seen:
+                continue
+
+            seen.add(account_id)
+
+            account = dict(row)
 
             account["account_id"] = account_id
-            account["id"] = f"act_{account_id}"
+            account["id"] = account_id
 
-            unique[account_id] = account
-
-        result = list(unique.values())
+            accounts.append(account)
 
         logger.info(
-            "Tìm thấy %s tài khoản quảng cáo hợp lệ.",
-            len(result),
+            "Meta ad accounts retrieved: %s",
+            len(accounts),
         )
 
-        return result
+        return accounts
 
+    # =================================
+    # INSIGHT FIELD HELPERS
+    # =================================
 
-        # =====================================
-    # INSIGHT FIELDS - EXTENDED COLLECTOR
-    # =====================================
+    def _required_insight_fields(
+        self,
+        level: str,
+    ) -> Tuple[str, ...]:
 
-    # Các trường tối thiểu phải có để Dashboard
-    # và processor hiện tại tiếp tục hoạt động.
-    @staticmethod
-    def _required_insight_fields(level: str) -> List[str]:
-        fields = [
-            "account_id",
-            "account_name",
-            "date_start",
-            "date_stop",
-            "spend",
-            "impressions",
-            "actions",
-        ]
+        if level not in VALID_LEVELS:
+            raise ValueError(
+                f"Invalid insight level: {level}"
+            )
 
-        if level == "campaign":
-            fields += [
-                "campaign_id",
-                "campaign_name",
-            ]
-        elif level == "adset":
-            fields += [
-                "campaign_id",
-                "campaign_name",
-                "adset_id",
-                "adset_name",
-            ]
-        elif level == "ad":
-            fields += [
-                "campaign_id",
-                "campaign_name",
-                "adset_id",
-                "adset_name",
-                "ad_id",
-                "ad_name",
-            ]
-        else:
-            raise ValueError(f"Level không hợp lệ: {level}")
+        return tuple(dict.fromkeys(
+            CORE_INSIGHT_FIELDS
+            + LEVEL_FIELDS[level]
+        ))
 
-        return fields
+    def _optional_insight_fields(self) -> Tuple[str, ...]:
+
+        return tuple(dict.fromkeys(
+            OPTIONAL_INSIGHT_FIELDS
+        ))
 
     @staticmethod
-    def _optional_insight_fields() -> List[str]:
+    def _insight_row_key(
+        row: Dict[str, Any],
+        level: str,
+    ) -> Tuple[str, str, str, str]:
         """
-        Các trường Insights mở rộng.
+        Khóa ghép để hợp nhất các nhóm field.
 
-        Meta có thể không hỗ trợ một số trường tùy loại
-        tài khoản, mục tiêu, quyền và phiên bản API.
-        Truy vấn sẽ tự chia nhỏ nếu Meta từ chối trường.
-        """
-
-        return [
-            # Phân phối
-            "reach",
-            "frequency",
-            "impressions",
-            "social_spend",
-
-            # Chi phí
-            "cpm",
-            "cpp",
-            "cpc",
-            "ctr",
-            "cost_per_inline_link_click",
-            "cost_per_unique_click",
-            "cost_per_outbound_click",
-            "cost_per_thruplay",
-
-            # Click và traffic
-            "clicks",
-            "unique_clicks",
-            "inline_link_clicks",
-            "unique_inline_link_clicks",
-            "outbound_clicks",
-            "unique_outbound_clicks",
-            "inline_link_click_ctr",
-            "outbound_clicks_ctr",
-            "website_ctr",
-            "unique_ctr",
-
-            # Hành động và chuyển đổi
-            "actions",
-            "action_values",
-            "cost_per_action_type",
-            "cost_per_unique_action_type",
-            "conversions",
-            "conversion_values",
-            "cost_per_conversion",
-            "purchase_roas",
-            "website_purchase_roas",
-
-            # Video
-            "video_play_actions",
-            "video_30_sec_watched_actions",
-            "video_p25_watched_actions",
-            "video_p50_watched_actions",
-            "video_p75_watched_actions",
-            "video_p95_watched_actions",
-            "video_p100_watched_actions",
-            "video_avg_time_watched_actions",
-            "thruplay_watched_actions",
-
-            # Xếp hạng quảng cáo
-            "quality_ranking",
-            "engagement_rate_ranking",
-            "conversion_rate_ranking",
-
-            # Tương tác
-            "estimated_ad_recallers",
-            "estimated_ad_recall_rate",
-        ]
-
-    @staticmethod
-    def _insight_row_key(row: dict, level: str) -> str:
-        """
-        Ghép các kết quả truy vấn mở rộng thành một bản ghi.
-        Không dùng tên chiến dịch làm khóa.
+        Giữ cả date_stop nhằm tránh gộp nhầm
+        những bản ghi có khoảng thời gian khác nhau.
         """
 
-        object_id = {
-            "campaign": row.get("campaign_id"),
-            "adset": row.get("adset_id"),
-            "ad": row.get("ad_id"),
-        }.get(level)
+        object_field = {
+            "campaign": "campaign_id",
+            "adset": "adset_id",
+            "ad": "ad_id",
+        }[level]
 
-        return "|".join([
-            str(row.get("account_id") or ""),
-            level,
-            str(object_id or ""),
-            str(row.get("date_start") or ""),
-            str(row.get("date_stop") or ""),
-        ])
+        return (
+            str(row.get("account_id", "")),
+            str(row.get(object_field, "")),
+            str(row.get("date_start", "")),
+            str(row.get("date_stop", "")),
+        )
 
-    
+    # =================================
+    # INSIGHT REQUEST
+    # =================================
+
     def _fetch_insight_field_set(
         self,
         url: str,
-        base_params: dict,
-        fields: List[str],
+        base_params: Dict[str, Any],
+        required_fields: Tuple[str, ...],
+        optional_fields: Tuple[str, ...],
         level: str,
-    ) -> List[dict]:
+        report: Dict[str, Any],
+    ) -> List[Dict[str, Any]]:
         """
-        Truy vấn bộ fields mở rộng.
+        Thử truy vấn nhóm trường.
 
-        Khi Meta từ chối field:
-        - Chia nhỏ nhóm field để xác định field lỗi.
-        - Bỏ qua field không hỗ trợ.
-        - Luôn truy vấn lại bộ field bắt buộc để không mất dữ liệu.
+        Nếu Meta báo lỗi trường:
+        - Chia đôi nhóm optional.
+        - Truy vấn lại từng nửa.
+        - Nếu một trường đơn lẻ bị từ chối,
+          ghi nhận và bỏ qua trường đó.
+        - Nếu nhóm core bị lỗi, dừng vì không
+          thể tạo bản ghi đáng tin cậy.
         """
 
-        required = self._required_insight_fields(level)
-        required = list(dict.fromkeys(required))
-
-        fields = list(dict.fromkeys(fields))
+        requested = tuple(dict.fromkeys(
+            required_fields + optional_fields
+        ))
 
         params = dict(base_params)
-        params["fields"] = ",".join(fields)
+
+        params["fields"] = ",".join(requested)
 
         try:
-            return list(self._paginate(url, params))
 
-        except MetaAPIError as exc:
-            error_text = str(exc).lower()
-
-            field_error = (
-                "code=100" in error_text
-                or "unknown field" in error_text
-                or "nonexisting field" in error_text
-                or "non-existing field" in error_text
-                or "unsupported get request" in error_text
+            rows = list(
+                self._paginate(
+                    url,
+                    params,
+                )
             )
 
-            optional = [
-                field for field in fields
-                if field not in required
-            ]
+            report["supported"].extend(
+                optional_fields
+            )
 
-            if not field_error or not optional:
+            return rows
+
+        except MetaAPIError as exc:
+
+            if not self._is_field_error(exc):
                 raise
 
-            # Chỉ còn một field lỗi:
-            # bỏ field đó và lấy lại dữ liệu bằng fields bắt buộc.
-            if len(optional) == 1:
+            if not optional_fields:
 
-                invalid_field = optional[0]
+                logger.error(
+                    "Meta rejected core insight fields at level=%s: %s",
+                    level,
+                    exc,
+                )
+
+                report["failed"].extend(
+                    required_fields
+                )
+
+                raise
+
+            if len(optional_fields) == 1:
+
+                field = optional_fields[0]
+
+                report["unsupported"].append(
+                    field
+                )
 
                 logger.warning(
-                    "Meta không hỗ trợ field '%s' "
-                    "| level=%s | Truy vấn lại fields bắt buộc.",
-                    invalid_field,
+                    "Meta does not support insight field '%s' at level=%s",
+                    field,
                     level,
                 )
 
-                required_params = dict(base_params)
-                required_params["fields"] = ",".join(required)
-
-                return list(
-                    self._paginate(url, required_params)
-                )
-
-            # Chia đôi danh sách fields mở rộng.
-            middle = len(optional) // 2
-
-            groups = [
-                optional[:middle],
-                optional[middle:],
-            ]
-
-            merged = {}
-
-            for group in groups:
-
-                sub_fields = list(dict.fromkeys(
-                    required + group
-                ))
-
-                rows = self._fetch_insight_field_set(
+                return self._fetch_insight_field_set(
                     url=url,
                     base_params=base_params,
-                    fields=sub_fields,
+                    required_fields=required_fields,
+                    optional_fields=(),
                     level=level,
+                    report=report,
                 )
 
-                for row in rows:
+            middle = len(optional_fields) // 2
 
-                    key = self._insight_row_key(
-                        row,
-                        level,
-                    )
+            left_fields = optional_fields[:middle]
+            right_fields = optional_fields[middle:]
 
-                    if key not in merged:
-                        merged[key] = dict(row)
-                    else:
-                        merged[key].update(row)
+            logger.warning(
+                "Meta rejected field group at level=%s. "
+                "Splitting %s optional fields into %s and %s.",
+                level,
+                len(optional_fields),
+                len(left_fields),
+                len(right_fields),
+            )
 
-            # Nếu không có nhóm nào trả dữ liệu,
-            # thử lại bằng bộ fields bắt buộc.
-            if not merged:
+            left_rows = self._fetch_insight_field_set(
+                url=url,
+                base_params=base_params,
+                required_fields=required_fields,
+                optional_fields=left_fields,
+                level=level,
+                report=report,
+            )
 
-                logger.warning(
-                    "Không lấy được dữ liệu từ các nhóm fields mở rộng. "
-                    "Đang truy vấn lại fields bắt buộc | level=%s",
+            right_rows = self._fetch_insight_field_set(
+                url=url,
+                base_params=base_params,
+                required_fields=required_fields,
+                optional_fields=right_fields,
+                level=level,
+                report=report,
+            )
+
+            # Hợp nhất theo khóa đối tượng + ngày.
+            merged = {}
+
+            for row in left_rows + right_rows:
+
+                key = self._insight_row_key(
+                    row,
                     level,
                 )
 
-                required_params = dict(base_params)
-                required_params["fields"] = ",".join(required)
+                if key not in merged:
+                    merged[key] = dict(row)
 
-                return list(
-                    self._paginate(url, required_params)
-                )
+                else:
+                    merged[key].update(row)
 
             return list(merged.values())
 
-
-    # =====================================
+    # =================================
     # GET INSIGHTS
-    # =====================================
+    # =================================
 
     def get_insights(
         self,
@@ -693,30 +880,78 @@ class MetaAPIClient:
         level: str,
         since: str,
         until: str,
-    ) -> List[dict]:
+    ) -> List[Dict[str, Any]]:
+        """
+        Lấy Insights theo ngày cho một tài khoản
+        ở cấp campaign, adset hoặc ad.
 
-        normalized_id = str(account_id).replace(
-            "act_", ""
-        )
+        Dữ liệu chỉ là thống kê quảng cáo tổng hợp.
+        Không gọi Lead Ads forms hoặc lead records.
+        """
 
-        if not normalized_id.isdigit():
-            raise MetaAPIError(
-                f"Account ID không hợp lệ: {account_id}"
+        if level not in VALID_LEVELS:
+            raise ValueError(
+                f"Invalid insight level: {level}"
             )
 
-        if level not in ("campaign", "adset", "ad"):
+        account_id = str(
+            account_id
+        ).strip()
+
+        if account_id.startswith("act_"):
+            account_id = account_id[4:]
+
+        if not account_id.isdigit():
             raise ValueError(
-                f"Level không hợp lệ: {level}"
+                f"Invalid account ID: {account_id}"
+            )
+
+        try:
+            start_date = time.strptime(
+                since,
+                "%Y-%m-%d",
+            )
+            end_date = time.strptime(
+                until,
+                "%Y-%m-%d",
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "since and until must use YYYY-MM-DD format."
+            ) from exc
+
+        if start_date > end_date:
+            raise ValueError(
+                "since must not be after until."
+            )
+
+        if INSIGHTS_TIME_INCREMENT < 1:
+            raise ValueError(
+                "INSIGHTS_TIME_INCREMENT must be >= 1."
             )
 
         url = (
-            f"{GRAPH_API_BASE}/act_"
-            f"{normalized_id}/insights"
+            f"{GRAPH_API_BASE}/act_{account_id}/insights"
         )
+
+        required_fields = self._required_insight_fields(
+            level
+        )
+
+        optional_fields = self._optional_insight_fields()
+
+        report = {
+            "requested": list(
+                required_fields + optional_fields
+            ),
+            "supported": [],
+            "unsupported": [],
+            "failed": [],
+        }
 
         base_params = {
             "level": level,
-            "time_increment": 1,
+            "time_increment": INSIGHTS_TIME_INCREMENT,
             "time_range": json.dumps({
                 "since": since,
                 "until": until,
@@ -724,41 +959,73 @@ class MetaAPIClient:
             "limit": API_PAGE_LIMIT,
         }
 
-        required = self._required_insight_fields(level)
-        optional = self._optional_insight_fields()
-
-        fields = list(dict.fromkeys(required + optional))
+        logger.info(
+            "Requesting Meta Insights: account=%s level=%s since=%s until=%s "
+            "time_increment=%s fields=%s",
+            account_id,
+            level,
+            since,
+            until,
+            INSIGHTS_TIME_INCREMENT,
+            len(report["requested"]),
+        )
 
         rows = self._fetch_insight_field_set(
             url=url,
             base_params=base_params,
-            fields=fields,
+            required_fields=required_fields,
+            optional_fields=optional_fields,
             level=level,
+            report=report,
         )
 
-        logger.info(
-            "META INSIGHTS | account=%s | level=%s | "
-            "%s đến %s | rows=%s | fields_requested=%s",
-            normalized_id,
-            level,
-            since,
-            until,
-            len(rows),
-            len(fields),
-        )
+        # Loại bỏ bản ghi trùng khi các nhóm field
+        # được truy vấn riêng và hợp nhất.
+        deduplicated = {}
 
-        if rows:
-            sample_fields = sorted({
-                key
-                for row in rows[:20]
-                for key in row.keys()
-            })
+        for row in rows:
 
-            logger.info(
-                "META FIELDS RECEIVED | account=%s | level=%s | %s",
-                normalized_id,
+            key = self._insight_row_key(
+                row,
                 level,
-                ",".join(sample_fields),
             )
 
-        return rows
+            if key not in deduplicated:
+                deduplicated[key] = dict(row)
+
+            else:
+                deduplicated[key].update(row)
+
+        result = list(
+            deduplicated.values()
+        )
+
+        report["supported"] = sorted(
+            set(report["supported"])
+        )
+
+        report["unsupported"] = sorted(
+            set(report["unsupported"])
+        )
+
+        self.last_field_report = report
+
+        logger.info(
+            "Meta Insights completed: account=%s level=%s rows=%s "
+            "supported_optional=%s unsupported_optional=%s",
+            account_id,
+            level,
+            len(result),
+            len(report["supported"]),
+            len(report["unsupported"]),
+        )
+
+        if report["unsupported"]:
+            logger.warning(
+                "Unsupported Meta fields for account=%s level=%s: %s",
+                account_id,
+                level,
+                ", ".join(report["unsupported"]),
+            )
+
+        return result
