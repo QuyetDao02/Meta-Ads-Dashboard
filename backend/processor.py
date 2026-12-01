@@ -3,164 +3,298 @@ import copy
 import logging
 import math
 from datetime import date
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
+
+from config import PROCESSOR_VERSION
 
 logger = logging.getLogger(__name__)
 
+
 # =====================================
-# ACTION TYPES
+# CONSTANTS
 # =====================================
+
+VALID_LEVELS = {
+    "campaign",
+    "adset",
+    "ad",
+}
 
 MESSAGE_ACTION_TYPES = (
     "onsite_conversion.messaging_conversation_started_7d",
     "messaging_conversation_started_7d",
-    "onsite_conversion.messaging_conversation_started",
+    "onsite_conversion.messaging_first_reply",
     "messaging_conversation_started",
 )
 
 LEAD_ACTION_TYPES = (
-    "onsite_conversion.lead_grouped",
     "lead",
+    "onsite_conversion.lead_grouped",
     "offsite_conversion.fb_pixel_lead",
     "onsite_conversion.lead",
-    "leadgen.other",
 )
 
-VALID_LEVELS = ("campaign", "adset", "ad")
+# Các trường số liệu chuẩn hóa.
+# Chỉ chuẩn hóa khi Meta thực sự trả về trường đó.
+NUMERIC_FIELDS = (
+    "spend",
+    "social_spend",
+    "impressions",
+    "reach",
+    "frequency",
+    "clicks",
+    "unique_clicks",
+    "inline_link_clicks",
+    "unique_inline_link_clicks",
+    "outbound_clicks",
+    "unique_outbound_clicks",
+    "ctr",
+    "unique_ctr",
+    "inline_link_click_ctr",
+    "outbound_clicks_ctr",
+    "cpm",
+    "cpp",
+    "cpc",
+    "cost_per_inline_link_click",
+    "cost_per_unique_click",
+    "cost_per_outbound_click",
+    "cost_per_thruplay",
+)
+
+INTEGER_FIELDS = {
+    "impressions",
+    "reach",
+    "clicks",
+    "unique_clicks",
+    "inline_link_clicks",
+    "unique_inline_link_clicks",
+    "outbound_clicks",
+    "unique_outbound_clicks",
+}
 
 
 # =====================================
-# NUMBER HELPERS
+# NUMBER CONVERSION
 # =====================================
 
 def to_number(value: Any) -> Optional[float]:
-    if value is None or value == "" or isinstance(value, bool):
+    """
+    Chuyển giá trị sang float.
+
+    Trả về None nếu:
+    - Giá trị không tồn tại.
+    - Giá trị rỗng.
+    - Giá trị không hợp lệ.
+    - Giá trị NaN hoặc vô cực.
+
+    Giá trị 0 hợp lệ vẫn được giữ là 0.
+    """
+
+    if value is None or value == "":
         return None
 
     try:
-        number = float(value)
+        result = float(value)
+
+        if not math.isfinite(result):
+            return None
+
+        return result
+
     except (TypeError, ValueError, OverflowError):
         return None
 
-    if not math.isfinite(number):
+
+def to_integer(value: Any) -> Optional[int]:
+    """
+    Chuyển giá trị sang integer.
+    Không tự đổi dữ liệu thiếu thành 0.
+    """
+
+    number = to_number(value)
+
+    if number is None:
         return None
 
-    return number
+    try:
+        return int(number)
 
-
-def to_integer(value: Any) -> int:
-    number = to_number(value)
-    return int(number) if number is not None else 0
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 # =====================================
 # ACTION HELPERS
 # =====================================
 
-def get_action_result(actions: Any, action_types: tuple):
-    """
-    Chọn action_type theo thứ tự ưu tiên.
+def _get_action_type(item: Any) -> Optional[str]:
 
-    Nếu Meta trả nhiều phần tử cùng action_type,
-    cộng các giá trị cùng loại.
-    Không cộng các action_type khác nhau với nhau.
+    if not isinstance(item, dict):
+        return None
+
+    action_type = item.get("action_type")
+
+    if not isinstance(action_type, str):
+        return None
+
+    action_type = action_type.strip()
+
+    return action_type or None
+
+
+def get_action_result(
+    actions: Any,
+    action_types: tuple,
+) -> Optional[float]:
+    """
+    Lấy và cộng giá trị của các action type được chỉ định.
+
+    Không trả về 0 nếu Meta không có action phù hợp.
     """
 
     if not isinstance(actions, list):
-        return None, None
+        return None
 
-    action_map = {}
-
-    for action in actions:
-        if not isinstance(action, dict):
-            continue
-
-        action_type = action.get("action_type")
-        value = to_number(action.get("value"))
-
-        if not action_type or value is None:
-            continue
-
-        action_map[action_type] = (
-            action_map.get(action_type, 0.0) + value
-        )
-
-    for action_type in action_types:
-        if action_type in action_map:
-            return action_map[action_type], action_type
-
-    return None, None
-
-
-def get_message_results(actions: Any):
-    value, _ = get_action_result(
-        actions,
-        MESSAGE_ACTION_TYPES,
-    )
-
-    return value, "messaging_conversations_started"
-
-
-def get_lead_results(actions: Any):
-    value, action_type = get_action_result(
-        actions,
-        LEAD_ACTION_TYPES,
-    )
-
-    return value, action_type or "lead"
-
-
-def sum_action_values(actions: Any) -> float:
-    if not isinstance(actions, list):
-        return 0.0
+    accepted = set(action_types)
 
     total = 0.0
+    found = False
 
-    for action in actions:
-        if not isinstance(action, dict):
+    for item in actions:
+
+        if not isinstance(item, dict):
             continue
 
-        value = to_number(action.get("value"))
+        action_type = _get_action_type(item)
 
-        if value is not None:
-            total += value
+        if action_type not in accepted:
+            continue
+
+        value = to_number(item.get("value"))
+
+        if value is None:
+            continue
+
+        total += value
+        found = True
+
+    if not found:
+        return None
 
     return total
 
 
+def get_message_results(actions: Any) -> Optional[float]:
+    """
+    Lấy kết quả cuộc trò chuyện bắt đầu.
+
+    Ưu tiên các action type phổ biến của Meta.
+    """
+
+    return get_action_result(
+        actions,
+        MESSAGE_ACTION_TYPES,
+    )
+
+
+def get_lead_results(actions: Any) -> Optional[float]:
+    """
+    Lấy số lượng Lead dạng chỉ số tổng hợp.
+
+    Không lấy tên, số điện thoại, email hoặc
+    thông tin cá nhân của người gửi biểu mẫu.
+    """
+
+    return get_action_result(
+        actions,
+        LEAD_ACTION_TYPES,
+    )
+
+
+def sum_action_values(actions: Any) -> Dict[str, float]:
+    """
+    Tổng hợp actions theo action_type.
+
+    Chỉ giữ dữ liệu số tổng hợp.
+    """
+
+    result = {}
+
+    if not isinstance(actions, list):
+        return result
+
+    for item in actions:
+
+        if not isinstance(item, dict):
+            continue
+
+        action_type = _get_action_type(item)
+
+        if not action_type:
+            continue
+
+        value = to_number(item.get("value"))
+
+        if value is None:
+            continue
+
+        result[action_type] = (
+            result.get(action_type, 0.0) + value
+        )
+
+    return result
+
+
 # =====================================
-# RECORD ID
+# OBJECT IDENTIFICATION
 # =====================================
 
-def get_object_id(row: dict, level: str) -> str:
+def get_object_id(
+    row: Dict[str, Any],
+    level: str,
+) -> Optional[str]:
+
     if not isinstance(row, dict):
-        return ""
+        return None
 
-    field = {
+    field_map = {
         "campaign": "campaign_id",
         "adset": "adset_id",
         "ad": "ad_id",
-    }.get(level)
+    }
+
+    field = field_map.get(level)
 
     if not field:
-        return ""
+        return None
 
-    return str(row.get(field) or "").strip()
+    value = row.get(field)
+
+    if value is None:
+        return None
+
+    value = str(value).strip()
+
+    return value or None
 
 
-# =====================================
-# DATE VALIDATION
-# =====================================
+def _validate_date(value: Any) -> Optional[str]:
 
-def _validate_date(value: Any, field_name: str) -> date:
-    value = str(value or "").strip()
+    if value is None:
+        return None
+
+    value = str(value).strip()
+
+    if not value:
+        return None
 
     try:
-        return date.fromisoformat(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(
-            f"{field_name} không hợp lệ: {value}"
-        ) from exc
+        parsed = date.fromisoformat(value)
+
+        return parsed.isoformat()
+
+    except (TypeError, ValueError):
+        return None
 
 
 # =====================================
@@ -168,263 +302,346 @@ def _validate_date(value: Any, field_name: str) -> date:
 # =====================================
 
 def normalize_insight(
-    row: dict,
-    account: dict,
+    row: Dict[str, Any],
     level: str,
-) -> dict:
+    account: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Chuẩn hóa một bản ghi Meta Insights.
 
-    if level not in VALID_LEVELS:
-        raise ValueError(f"Level không hợp lệ: {level}")
+    Nguyên tắc:
+    1. Giữ lại toàn bộ trường gốc Meta trả về.
+    2. Bổ sung các trường chuẩn hóa cho Dashboard.
+    3. Không tự đổi trường thiếu thành 0.
+    4. Không lấy thông tin cá nhân Lead.
+    5. Giữ nguyên cấu trúc ID để storage chống trùng.
+    """
 
     if not isinstance(row, dict):
-        raise ValueError("Insight row không hợp lệ")
+        return None
 
-    if not isinstance(account, dict):
-        raise ValueError("Account không hợp lệ")
+    if level not in VALID_LEVELS:
+        logger.warning(
+            "Invalid insight level: %s",
+            level,
+        )
+        return None
 
-    account_id = str(
+    account = account or {}
+
+    # ---------------------------------
+    # Validate identifiers
+    # ---------------------------------
+
+    account_id = (
         row.get("account_id")
         or account.get("account_id")
-        or ""
-    ).strip().replace("act_", "")
-
-    if not account_id.isdigit():
-        raise ValueError(
-            f"Account ID không hợp lệ: {account_id}"
-        )
-
-    start_date = _validate_date(
-        row.get("date_start"),
-        "date_start",
+        or account.get("id")
     )
 
-    date_start = start_date.isoformat()
+    if account_id is None:
+        return None
 
-    raw_date_stop = row.get("date_stop")
+    account_id = str(account_id).strip()
 
-    if raw_date_stop:
-        end_date = _validate_date(
-            raw_date_stop,
-            "date_stop",
+    if account_id.startswith("act_"):
+        account_id = account_id[4:]
+
+    if not account_id.isdigit():
+        logger.warning(
+            "Invalid account_id in insight: %s",
+            account_id,
         )
-
-        if end_date < start_date:
-            raise ValueError(
-                "date_stop không được nhỏ hơn date_start"
-            )
-
-        date_stop = end_date.isoformat()
-    else:
-        date_stop = ""
+        return None
 
     object_id = get_object_id(row, level)
 
     if not object_id:
-        raise ValueError(
-            f"Thiếu ID đối tượng ở cấp {level}"
+        logger.warning(
+            "Missing object ID: account=%s level=%s",
+            account_id,
+            level,
         )
+        return None
+
+    date_start = _validate_date(
+        row.get("date_start")
+    )
+
+    date_stop = _validate_date(
+        row.get("date_stop")
+    )
+
+    if not date_start or not date_stop:
+        logger.warning(
+            "Invalid insight date: account=%s level=%s",
+            account_id,
+            level,
+        )
+        return None
+
+    # ---------------------------------
+    # Preserve original Meta response
+    # ---------------------------------
+
+    original_row = copy.deepcopy(row)
+
+    result = copy.deepcopy(row)
+
+    # ---------------------------------
+    # Account information
+    # ---------------------------------
+
+    account_name = (
+        row.get("account_name")
+        or account.get("name")
+        or account.get("account_name")
+    )
+
+    account_currency = (
+        row.get("account_currency")
+        or account.get("currency")
+        or account.get("account_currency")
+    )
+
+    result.update({
+        "level": level,
+        "account_id": account_id,
+        "account_name": account_name,
+        "account_currency": account_currency,
+        "object_id": object_id,
+        "date_start": date_start,
+        "date_stop": date_stop,
+    })
+
+    # ---------------------------------
+    # Hierarchy IDs and names
+    # ---------------------------------
+
+    hierarchy_fields = (
+        "campaign_id",
+        "campaign_name",
+        "adset_id",
+        "adset_name",
+        "ad_id",
+        "ad_name",
+    )
+
+    for field in hierarchy_fields:
+
+        if field in row:
+            result[field] = row[field]
+
+    # Đảm bảo ID của cấp hiện tại được giữ.
+    if level == "campaign":
+        result["campaign_id"] = object_id
+
+    elif level == "adset":
+        result["adset_id"] = object_id
+
+    elif level == "ad":
+        result["ad_id"] = object_id
+
+    # ---------------------------------
+    # Numeric fields
+    # ---------------------------------
+
+    for field in NUMERIC_FIELDS:
+
+        # Quan trọng:
+        # Không tạo giá trị nếu Meta không trả trường.
+        if field not in row:
+            continue
+
+        if field in INTEGER_FIELDS:
+            result[field] = to_integer(row.get(field))
+
+        else:
+            result[field] = to_number(row.get(field))
+
+    # ---------------------------------
+    # Actions
+    # ---------------------------------
 
     actions = row.get("actions")
 
-    message_results, message_result_type = (
-        get_message_results(actions)
-    )
+    if isinstance(actions, list):
 
-    lead_results, lead_result_type = (
-        get_lead_results(actions)
-    )
+        message_results = get_message_results(
+            actions
+        )
 
-    # Giữ toàn bộ trường Meta trả về.
-    # Không tạo bản sao raw_insights để tránh phình JSON.
-    normalized = copy.deepcopy(row)
+        lead_results = get_lead_results(
+            actions
+        )
 
-    normalized.update({
+        result["message_results"] = message_results
+        result["lead_results"] = lead_results
+
+        # Tương thích Dashboard cũ.
+        result["results"] = message_results
+
+        result["result_type"] = (
+            "messaging_conversations_started"
+        )
+
+        result["action_count"] = len(actions)
+
+        # Bản tổng hợp action theo loại.
+        result["action_totals"] = sum_action_values(
+            actions
+        )
+
+    else:
+
+        # Không tự tạo actions rỗng nếu Meta không trả.
+        result["message_results"] = None
+        result["lead_results"] = None
+        result["results"] = None
+        result["result_type"] = (
+            "messaging_conversations_started"
+        )
+
+        result["action_count"] = None
+
+    # ---------------------------------
+    # Raw data
+    # ---------------------------------
+
+    # Giữ nguyên bản ghi gốc để có thể kiểm tra
+    # các trường Meta trả về mà chưa chuẩn hóa.
+    result["raw_insights"] = original_row
+
+    # ---------------------------------
+    # Collector metadata
+    # ---------------------------------
+
+    result["_collector"] = {
+        "collector": "META_ADS_DATA_COLLECTOR",
+        "processor_version": PROCESSOR_VERSION,
         "level": level,
-
-        "account_id": account_id,
-        "account_name": (
-            row.get("account_name")
-            or account.get("name")
-            or ""
+        "received_fields": sorted(
+            str(field) for field in row.keys()
         ),
-        "account_currency": (
-            account.get("currency")
-            or row.get("account_currency")
-            or ""
-        ),
-
-        "campaign_id": str(row.get("campaign_id") or ""),
-        "campaign_name": row.get("campaign_name") or "",
-
-        "adset_id": str(row.get("adset_id") or ""),
-        "adset_name": row.get("adset_name") or "",
-
-        "ad_id": str(row.get("ad_id") or ""),
-        "ad_name": row.get("ad_name") or "",
-
-        "date_start": date_start,
-        "date_stop": date_stop,
-
-        # Các trường tương thích Dashboard.
-        "spend": to_number(row.get("spend")) or 0,
-        "impressions": to_integer(row.get("impressions")),
-        "reach": to_integer(row.get("reach")),
-        "clicks": to_integer(row.get("clicks")),
-        "ctr": to_number(row.get("ctr")),
-        "cpc": to_number(row.get("cpc")),
-
-        # Các chỉ số bổ sung.
-        "frequency": to_number(row.get("frequency")),
-        "social_spend": to_number(row.get("social_spend")),
-        "cpm": to_number(row.get("cpm")),
-        "cpp": to_number(row.get("cpp")),
-
-        "cost_per_inline_link_click": to_number(
-            row.get("cost_per_inline_link_click")
-        ),
-        "cost_per_unique_click": to_number(
-            row.get("cost_per_unique_click")
-        ),
-        "cost_per_outbound_click": to_number(
-            row.get("cost_per_outbound_click")
-        ),
-        "cost_per_thruplay": to_number(
-            row.get("cost_per_thruplay")
-        ),
-
-        "unique_clicks": to_integer(row.get("unique_clicks")),
-        "inline_link_clicks": to_integer(
-            row.get("inline_link_clicks")
-        ),
-        "unique_inline_link_clicks": to_integer(
-            row.get("unique_inline_link_clicks")
-        ),
-
-        "inline_link_click_ctr": to_number(
-            row.get("inline_link_click_ctr")
-        ),
-        "outbound_clicks_ctr": to_number(
-            row.get("outbound_clicks_ctr")
-        ),
-        "unique_ctr": to_number(row.get("unique_ctr")),
-
-        # Tương thích Dashboard hiện tại.
-        "results": message_results,
-        "result_type": message_result_type,
-
-        # Lead tổng hợp, không chứa thông tin cá nhân.
-        "lead_results": lead_results,
-        "lead_result_type": lead_result_type,
-    })
-
-    normalized["_collector"] = {
-        "processor_version": "2.1.0",
         "raw_field_count": len(row),
+        "has_actions": isinstance(actions, list),
         "action_count": (
             len(actions)
             if isinstance(actions, list)
             else 0
         ),
-        "has_actions": isinstance(actions, list),
     }
+
+    return result
+
+
+# =====================================
+# NORMALIZE MULTIPLE INSIGHTS
+# =====================================
+
+def normalize_insights(
+    rows: Any,
+    level: str,
+    account: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Chuẩn hóa danh sách Meta Insights.
+    """
+
+    if not isinstance(rows, list):
+        logger.warning(
+            "Insights data is not a list: level=%s",
+            level,
+        )
+        return []
+
+    normalized = []
+
+    invalid_count = 0
+
+    for row in rows:
+
+        item = normalize_insight(
+            row=row,
+            level=level,
+            account=account,
+        )
+
+        if item is None:
+            invalid_count += 1
+            continue
+
+        normalized.append(item)
+
+    if invalid_count:
+        logger.warning(
+            "Skipped %s invalid rows at level=%s",
+            invalid_count,
+            level,
+        )
+
+    logger.info(
+        "Normalized insights: level=%s received=%s valid=%s invalid=%s",
+        level,
+        len(rows),
+        len(normalized),
+        invalid_count,
+    )
 
     return normalized
 
 
 # =====================================
-# NORMALIZE MANY INSIGHTS
+# STORAGE RECORD KEY
 # =====================================
 
-def normalize_insights(
-    rows: List[dict],
-    account: dict,
-    level: str,
-) -> List[dict]:
+def make_record_key(
+    row: Dict[str, Any],
+) -> str:
+    """
+    Tạo khóa duy nhất cho một bản ghi.
 
-    if level not in VALID_LEVELS:
-        raise ValueError(
-            f"Level không hợp lệ: {level}"
-        )
+    Cấu trúc:
+    account_id|level|object_id|date_start
 
-    if not isinstance(rows, list):
-        raise ValueError("rows phải là danh sách")
+    Không sử dụng tên chiến dịch, nhóm quảng cáo
+    hoặc quảng cáo làm khóa vì tên có thể trùng.
+    """
 
-    output = []
-    skipped = 0
-
-    for row in rows:
-        try:
-            item = normalize_insight(
-                row=row,
-                account=account,
-                level=level,
-            )
-
-            if not get_object_id(item, level):
-                skipped += 1
-                continue
-
-            output.append(item)
-
-        except (ValueError, TypeError, KeyError) as exc:
-            skipped += 1
-
-            logger.warning(
-                "Bỏ qua insight không hợp lệ "
-                "| level=%s | error=%s",
-                level,
-                exc,
-            )
-
-    logger.info(
-        "PROCESSOR | level=%s | input=%s | "
-        "output=%s | skipped=%s",
-        level,
-        len(rows),
-        len(output),
-        skipped,
-    )
-
-    return output
-
-
-# =====================================
-# RECORD KEY
-# =====================================
-
-def make_record_key(row: dict) -> str:
     if not isinstance(row, dict):
         return ""
 
-    level = row.get("level", "")
+    account_id = row.get("account_id")
+    level = row.get("level")
+    object_id = row.get("object_id")
+    date_start = row.get("date_start")
 
-    if level not in VALID_LEVELS:
-        return ""
-
-    account_id = str(
-        row.get("account_id", "")
-    ).strip().replace("act_", "")
-
-    if not account_id.isdigit():
-        return ""
-
-    date_start = str(
-        row.get("date_start", "")
-    ).strip()
-
-    try:
-        date.fromisoformat(date_start)
-    except (TypeError, ValueError):
-        return ""
-
-    object_id = get_object_id(row, level)
-
-    if not object_id:
-        return ""
-
-    return "|".join([
+    if not all((
         account_id,
         level,
         object_id,
         date_start,
-    ])
+    )):
+        return ""
+
+    account_id = str(account_id).strip()
+    level = str(level).strip()
+    object_id = str(object_id).strip()
+
+    date_start = _validate_date(date_start)
+
+    if not account_id.isdigit():
+        return ""
+
+    if level not in VALID_LEVELS:
+        return ""
+
+    if not object_id or not date_start:
+        return ""
+
+    return "|".join((
+        account_id,
+        level,
+        object_id,
+        date_start,
+    ))
