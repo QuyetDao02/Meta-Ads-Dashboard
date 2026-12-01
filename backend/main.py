@@ -370,12 +370,17 @@ def run_tasks(
         account = accounts_map.get(account_id)
 
         if account is None:
-            LOGGER.warning(
-                "Account %s is no longer accessible. "
-                "Skipping this task: %s",
-                account_id,
-                task,
+            raise RuntimeError(
+                f"Account {account_id} is not accessible. "
+                "Stopping sync without advancing checkpoint."
             )
+        
+        process_task(
+            client,
+            account,
+            task,
+            audit=(phase_name == "audit"),
+        )
         else:
             process_task(
                 client,
