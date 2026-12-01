@@ -1,10 +1,13 @@
 
+import copy
 import json
 import logging
 import os
 import re
 import tempfile
-from datetime import date, datetime, timedelta, timezone
+
+from datetime import date, datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 from config import (
     ADS_DATA_DIR,
@@ -13,83 +16,172 @@ from config import (
     SYNC_STATE_FILE,
     retention_cutoff,
 )
+
 from processor import make_record_key
+
 
 logger = logging.getLogger(__name__)
 
+
 # =====================================
-# MERGE OLD AND NEW META RECORDS
+# CONSTANTS
 # =====================================
 
-def _merge_record(old_row, new_row):
+ACCOUNT_ID_PATTERN = re.compile(r"^\d+$")
+MONTH_PATTERN = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+VALID_LEVELS = {
+    "campaign",
+    "adset",
+    "ad",
+}
+
+
+# =====================================
+# DATE HELPERS
+# =====================================
+
+def _parse_date(value: Any) -> date:
+
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid date: {value!r}")
+
+    try:
+        return date.fromisoformat(value)
+
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid ISO date: {value!r}"
+        ) from exc
+
+
+def _month_string(value: date) -> str:
+    return value.strftime("%Y-%m")
+
+
+def _month_range(
+    since: str,
+    until: str,
+) -> List[str]:
     """
-    Hợp nhất bản ghi cũ và mới.
-
-    - Dữ liệu mới được ưu tiên.
-    - Trường mới bị thiếu hoặc None không làm mất
-      giá trị cũ đã có.
-    - Giá trị 0 vẫn được giữ nguyên.
-    - raw_insights được hợp nhất riêng.
+    Trả về danh sách tháng nằm trong khoảng ngày.
     """
 
-    if not isinstance(old_row, dict):
-        old_row = {}
+    start = _parse_date(since)
+    end = _parse_date(until)
 
-    if not isinstance(new_row, dict):
-        new_row = {}
+    if start > end:
+        raise ValueError("since must not be after until")
 
-    merged = dict(old_row)
+    months = []
 
-    for key, value in new_row.items():
+    current_year = start.year
+    current_month = start.month
 
-        if key == "raw_insights":
-            old_raw = old_row.get("raw_insights")
-            new_raw = value
+    while True:
 
-            if isinstance(old_raw, dict) and isinstance(new_raw, dict):
-                raw_merged = dict(old_raw)
+        months.append(
+            f"{current_year:04d}-{current_month:02d}"
+        )
 
-                for raw_key, raw_value in new_raw.items():
-                    if raw_value is not None:
-                        raw_merged[raw_key] = raw_value
+        if (
+            current_year == end.year
+            and current_month == end.month
+        ):
+            break
 
-                merged["raw_insights"] = raw_merged
+        current_month += 1
 
-            elif isinstance(new_raw, dict):
-                merged["raw_insights"] = dict(new_raw)
+        if current_month > 12:
+            current_month = 1
+            current_year += 1
 
-            elif new_raw is not None:
-                merged["raw_insights"] = new_raw
+    return months
 
-            continue
 
-        # Không ghi đè giá trị cũ bằng None.
-        if value is not None:
-            merged[key] = value
+def _date_in_range(
+    value: Any,
+    since: date,
+    until: date,
+) -> bool:
 
-    return merged
+    try:
+        parsed = _parse_date(value)
+
+    except ValueError:
+        return False
+
+    return since <= parsed <= until
 
 
 # =====================================
 # JSON HELPERS
 # =====================================
 
-def _read_json(path, default):
+def _read_json(
+    path: str,
+    default: Any = None,
+) -> Any:
+    """
+    Đọc JSON.
+
+    File không tồn tại: trả default.
+    File tồn tại nhưng lỗi: báo lỗi, không âm thầm
+    coi dữ liệu cũ là rỗng.
+    """
+
     if not os.path.exists(path):
-        return default
+        return copy.deepcopy(default)
 
     try:
-        with open(path, "r", encoding="utf-8") as file:
+        with open(
+            path,
+            "r",
+            encoding="utf-8",
+        ) as file:
             return json.load(file)
-    except (json.JSONDecodeError, OSError) as exc:
+
+    except json.JSONDecodeError as exc:
         raise RuntimeError(
-            f"Không đọc được JSON {path}: {exc}"
+            f"Corrupted JSON file: {path}"
+        ) from exc
+
+    except OSError as exc:
+        raise RuntimeError(
+            f"Cannot read JSON file: {path}"
         ) from exc
 
 
-def _atomic_write_json(path, payload):
+def _json_bytes(data: Any) -> bytes:
+
+    content = json.dumps(
+        data,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+    return content.encode("utf-8")
+
+
+def _write_temp_file(
+    path: str,
+    content: bytes,
+) -> str:
+    """
+    Tạo file tạm cùng thư mục để os.replace
+    có thể thực hiện atomic trên cùng filesystem.
+    """
+
     directory = os.path.dirname(path)
-    os.makedirs(directory, exist_ok=True)
+
+    os.makedirs(
+        directory,
+        exist_ok=True,
+    )
 
     fd, temp_path = tempfile.mkstemp(
         prefix=".tmp_",
@@ -98,216 +190,520 @@ def _atomic_write_json(path, payload):
     )
 
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as file:
-            json.dump(
-                payload,
-                file,
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-            file.write("\n")
 
-        os.replace(temp_path, path)
+        with os.fdopen(fd, "wb") as file:
+
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+
+        return temp_path
 
     except Exception:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
+
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+
         raise
 
 
-# =====================================
-# FILE PATH
-# =====================================
+def _atomic_write_json(
+    path: str,
+    data: Any,
+) -> None:
+    """
+    Ghi JSON bằng file tạm và thay thế nguyên tử.
+    """
 
-def _account_month_file(account_id, month):
-    account_id = str(account_id)
+    content = _json_bytes(data)
 
-    if not re.fullmatch(r"[0-9]+", account_id):
-        raise ValueError(
-            f"Account ID không hợp lệ: {account_id}"
-        )
-
-    if not re.fullmatch(r"\d{4}-\d{2}", month):
-        raise ValueError(
-            f"Tháng không hợp lệ: {month}"
-        )
-
-    account_dir = os.path.join(
-        ADS_DATA_DIR,
-        account_id,
+    temp_path = _write_temp_file(
+        path,
+        content,
     )
 
+    try:
+
+        os.replace(
+            temp_path,
+            path,
+        )
+
+    except Exception:
+
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+
+        raise
+
+
+def _atomic_write_many(
+    items: List[Tuple[str, Any]],
+) -> None:
+    """
+    Chuẩn bị toàn bộ file trước khi thay thế.
+
+    Nếu một thao tác thay thế thất bại, cố gắng
+    khôi phục các file đã thay thế trước đó.
+    """
+
+    staged = []
+    originals = {}
+    replaced = []
+
+    try:
+
+        # Giai đoạn 1: chuẩn bị tất cả file tạm.
+        for path, data in items:
+
+            content = _json_bytes(data)
+
+            existed = os.path.exists(path)
+
+            original = None
+
+            if existed:
+
+                with open(path, "rb") as file:
+                    original = file.read()
+
+            temp_path = _write_temp_file(
+                path,
+                content,
+            )
+
+            staged.append({
+                "path": path,
+                "temp": temp_path,
+                "existed": existed,
+                "original": original,
+            })
+
+        # Giai đoạn 2: thay thế file.
+        for item in staged:
+
+            os.replace(
+                item["temp"],
+                item["path"],
+            )
+
+            replaced.append(item)
+
+    except Exception:
+
+        logger.exception(
+            "Multi-file write failed. Attempting rollback."
+        )
+
+        # Khôi phục các file đã thay thế.
+        for item in reversed(replaced):
+
+            path = item["path"]
+
+            try:
+
+                if item["existed"]:
+
+                    backup_path = _write_temp_file(
+                        path,
+                        item["original"],
+                    )
+
+                    os.replace(
+                        backup_path,
+                        path,
+                    )
+
+                elif os.path.exists(path):
+
+                    os.unlink(path)
+
+            except Exception:
+
+                logger.exception(
+                    "Rollback failed for %s",
+                    path,
+                )
+
+        raise
+
+    finally:
+
+        # Xóa các file tạm còn sót.
+        for item in staged:
+
+            temp_path = item["temp"]
+
+            if os.path.exists(temp_path):
+
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    logger.warning(
+                        "Cannot remove temporary file: %s",
+                        temp_path,
+                    )
+
+
+# =====================================
+# PATH VALIDATION
+# =====================================
+
+def _normalize_account_id(
+    account_id: Any,
+) -> str:
+
+    if account_id is None:
+        raise ValueError("Missing account_id")
+
+    value = str(account_id).strip()
+
+    if value.startswith("act_"):
+        value = value[4:]
+
+    if not ACCOUNT_ID_PATTERN.fullmatch(value):
+        raise ValueError(
+            f"Invalid account_id: {value!r}"
+        )
+
+    return value
+
+
+def _account_month_file(
+    account_id: str,
+    month: str,
+) -> str:
+    """
+    Tạo đường dẫn dữ liệu theo tài khoản và tháng.
+    """
+
+    account_id = _normalize_account_id(account_id)
+
+    if not isinstance(month, str) or not MONTH_PATTERN.fullmatch(month):
+        raise ValueError(
+            f"Invalid month: {month!r}"
+        )
+
     return os.path.join(
-        account_dir,
+        ADS_DATA_DIR,
+        account_id,
         f"{month}.json",
     )
 
 
-def _month_range(since, until):
-    start = date.fromisoformat(since)
-    end = date.fromisoformat(until)
+# =====================================
+# RECORD MERGE
+# =====================================
 
-    if start > end:
-        raise ValueError("since không được lớn hơn until.")
+def _merge_dict(
+    old: Dict[str, Any],
+    new: Dict[str, Any],
+) -> Dict[str, Any]:
 
-    current = date(start.year, start.month, 1)
-    last = date(end.year, end.month, 1)
+    result = copy.deepcopy(old)
 
-    while current <= last:
-        yield current.strftime("%Y-%m")
+    for key, value in new.items():
 
-        if current.month == 12:
-            current = date(current.year + 1, 1, 1)
-        else:
-            current = date(
-                current.year,
-                current.month + 1,
-                1,
+        if value is None:
+            continue
+
+        if (
+            isinstance(value, dict)
+            and isinstance(result.get(key), dict)
+        ):
+
+            result[key] = _merge_dict(
+                result[key],
+                value,
             )
+
+        else:
+
+            result[key] = copy.deepcopy(value)
+
+    return result
+
+
+def _merge_record(
+    old_row: Dict[str, Any],
+    new_row: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Gộp bản ghi mới vào bản ghi cũ.
+
+    - Giá trị None không ghi đè dữ liệu cũ.
+    - Giá trị 0 vẫn được cập nhật.
+    - raw_insights được gộp theo từng trường.
+    - Các trường metadata mới được cập nhật.
+    """
+
+    result = copy.deepcopy(old_row)
+
+    for key, value in new_row.items():
+
+        if value is None:
+            continue
+
+        if key == "raw_insights":
+
+            old_raw = result.get("raw_insights")
+
+            if isinstance(old_raw, dict) and isinstance(value, dict):
+
+                result["raw_insights"] = _merge_dict(
+                    old_raw,
+                    value,
+                )
+
+            else:
+
+                result["raw_insights"] = copy.deepcopy(value)
+
+            continue
+
+        if key == "_collector":
+
+            result["_collector"] = copy.deepcopy(value)
+            continue
+
+        if (
+            isinstance(value, dict)
+            and isinstance(result.get(key), dict)
+        ):
+
+            result[key] = _merge_dict(
+                result[key],
+                value,
+            )
+
+        else:
+
+            result[key] = copy.deepcopy(value)
+
+    return result
+
+
+# =====================================
+# MONTH PAYLOAD VALIDATION
+# =====================================
+
+def _validate_month_payload(
+    payload: Any,
+    account_id: str,
+    month: str,
+) -> List[Dict[str, Any]]:
+
+    if not isinstance(payload, dict):
+        raise RuntimeError(
+            f"Invalid monthly JSON structure: {account_id}/{month}"
+        )
+
+    payload_account = payload.get("account_id")
+
+    if payload_account is not None:
+
+        try:
+            payload_account = _normalize_account_id(
+                payload_account
+            )
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Invalid account ID inside {account_id}/{month}"
+            ) from exc
+
+        if payload_account != account_id:
+            raise RuntimeError(
+                f"Account mismatch in {account_id}/{month}"
+            )
+
+    payload_month = payload.get("month")
+
+    if payload_month is not None and payload_month != month:
+        raise RuntimeError(
+            f"Month mismatch in {account_id}/{month}"
+        )
+
+    rows = payload.get("data")
+
+    if not isinstance(rows, list):
+        raise RuntimeError(
+            f"Missing or invalid data array in {account_id}/{month}"
+        )
+
+    for index, row in enumerate(rows):
+
+        if not isinstance(row, dict):
+            raise RuntimeError(
+                f"Invalid row at {account_id}/{month}, index={index}"
+            )
+
+    return rows
+
+
+def _load_month_payload(
+    account_id: str,
+    month: str,
+) -> Dict[str, Any]:
+
+    path = _account_month_file(
+        account_id,
+        month,
+    )
+
+    if not os.path.exists(path):
+
+        return {
+            "account_id": account_id,
+            "month": month,
+            "updated_at": None,
+            "data": [],
+        }
+
+    payload = _read_json(path)
+
+    rows = _validate_month_payload(
+        payload,
+        account_id,
+        month,
+    )
+
+    result = copy.deepcopy(payload)
+    result["data"] = rows
+
+    return result
 
 
 # =====================================
 # ACCOUNT STORAGE
 # =====================================
 
-
-def save_accounts(accounts):
+def save_accounts(
+    accounts: List[Dict[str, Any]],
+) -> Dict[str, Any]:
     """
-    Lưu danh sách tài khoản hiện tại và bảo toàn lịch sử.
+    Cập nhật danh sách tài khoản.
 
-    Chỉ gọi sau khi Meta API hoàn thành toàn bộ phân trang.
+    Không xóa tài khoản cũ khỏi file.
+    Tài khoản không còn truy cập được sẽ được
+    đánh dấu removed để giữ lịch sử.
     """
 
     if not isinstance(accounts, list):
-        raise RuntimeError(
-            "Danh sách tài khoản Meta không hợp lệ."
-        )
-
-    now = datetime.now(timezone.utc).isoformat()
+        raise ValueError("accounts must be a list")
 
     old_payload = _read_json(
         ACCOUNTS_DATA_FILE,
-        {"accounts": []},
+        default={
+            "updated_at": None,
+            "accounts": [],
+        },
     )
 
     if not isinstance(old_payload, dict):
-        raise RuntimeError("accounts.json không hợp lệ.")
+        raise RuntimeError(
+            "Invalid accounts.json structure"
+        )
 
     old_accounts = old_payload.get("accounts", [])
 
     if not isinstance(old_accounts, list):
         raise RuntimeError(
-            "accounts.json: accounts phải là danh sách."
+            "Invalid accounts list in accounts.json"
         )
 
-    previous_map = {}
+    old_map = {}
 
     for item in old_accounts:
 
         if not isinstance(item, dict):
             raise RuntimeError(
-                "accounts.json chứa bản ghi tài khoản không hợp lệ."
+                "Invalid account record in accounts.json"
             )
 
-        account_id = str(item.get("account_id", ""))
+        account_id = _normalize_account_id(
+            item.get("account_id") or item.get("id")
+        )
 
-        if not re.fullmatch(r"[0-9]+", account_id):
+        if account_id in old_map:
             raise RuntimeError(
-                f"Account ID cũ không hợp lệ: {account_id}"
+                f"Duplicate account in accounts.json: {account_id}"
             )
 
-        if account_id in previous_map:
-            raise RuntimeError(
-                f"Account ID bị trùng trong accounts.json: {account_id}"
-            )
-
-        previous_map[account_id] = item
+        old_map[account_id] = copy.deepcopy(item)
 
     current_map = {}
 
-    for account in accounts:
+    for item in accounts:
 
-        if not isinstance(account, dict):
-            raise RuntimeError(
-                "Dữ liệu tài khoản Meta không hợp lệ."
+        if not isinstance(item, dict):
+            raise ValueError(
+                "Invalid account returned by Meta"
             )
 
-        account_id = str(
-            account.get("account_id", "")
+        account_id = _normalize_account_id(
+            item.get("account_id") or item.get("id")
         )
 
-        if not re.fullmatch(r"[0-9]+", account_id):
-            raise RuntimeError(
-                f"Account ID không hợp lệ: {account_id}"
+        if account_id in current_map:
+            raise ValueError(
+                f"Duplicate account returned by Meta: {account_id}"
             )
 
-        if account_id in current_map:
-            if current_map[account_id] != account:
-                raise RuntimeError(
-                    f"Meta trả về dữ liệu khác nhau cho "
-                    f"cùng tài khoản: {account_id}"
-                )
-            continue
-
-        old = previous_map.get(account_id, {})
-
-        current = dict(old)
-        current.update(account)
+        current = copy.deepcopy(item)
 
         current["account_id"] = account_id
-        current["access_status"] = "ACTIVE"
+        current["id"] = account_id
+        current["status"] = "active"
 
-        current["first_seen_at"] = (
-            old.get("first_seen_at") or now
+        previous = old_map.get(account_id, {})
+
+        merged = _merge_dict(
+            previous,
+            current,
         )
 
-        current["last_seen_at"] = now
-        current["removed_at"] = None
+        merged["account_id"] = account_id
+        merged["id"] = account_id
+        merged["status"] = "active"
 
-        current_map[account_id] = current
+        current_map[account_id] = merged
 
-    # Không cho phép danh sách rỗng ghi đè lịch sử.
-    if previous_map and not current_map:
+    # Không cho phép một lỗi API trả danh sách rỗng
+    # làm thay đổi trạng thái toàn bộ tài khoản.
+    if not current_map and old_map:
+
         raise RuntimeError(
-            "Meta API trả về 0 tài khoản trong khi "
-            "trước đó vẫn có tài khoản. "
-            "Không cập nhật accounts.json."
+            "Meta returned zero accounts while stored accounts exist. "
+            "Refusing to overwrite accounts.json."
         )
 
-    merged_map = dict(current_map)
+    final_map = copy.deepcopy(old_map)
 
-    for account_id, old in previous_map.items():
+    for account_id, account in current_map.items():
+        final_map[account_id] = account
 
-        if account_id in current_map:
-            continue
+    for account_id, account in final_map.items():
 
-        removed = dict(old)
+        if account_id not in current_map:
 
-        removed["account_id"] = account_id
-        removed["access_status"] = "REMOVED_FROM_TOKEN"
-        removed["removed_at"] = (
-            old.get("removed_at") or now
-        )
+            account["status"] = "removed"
 
-        merged_map[account_id] = removed
-
-    all_accounts = sorted(
-        merged_map.values(),
-        key=lambda item: str(
-            item.get("name", "")
-        ).lower(),
+    final_accounts = sorted(
+        final_map.values(),
+        key=lambda item: str(item.get("name", "")).lower(),
     )
 
-    active_count = len(current_map)
-    removed_count = len(all_accounts) - active_count
-
     payload = {
-        "updated_at": now,
-        "total_accounts": active_count,
-        "active_accounts": active_count,
-        "removed_accounts": removed_count,
-        "total_known_accounts": len(all_accounts),
-        "accounts": all_accounts,
+        "updated_at": datetime.now(
+            timezone.utc
+        ).isoformat(),
+        "accounts": final_accounts,
+        "active_count": len(current_map),
+        "total_count": len(final_accounts),
     }
 
     _atomic_write_json(
@@ -316,62 +712,75 @@ def save_accounts(accounts):
     )
 
     logger.info(
-        "Đã cập nhật danh sách tài khoản: "
-        "ACTIVE=%s | REMOVED_FROM_TOKEN=%s | TOTAL=%s",
-        active_count,
-        removed_count,
-        len(all_accounts),
+        "Accounts saved: active=%s total=%s",
+        len(current_map),
+        len(final_accounts),
     )
 
+    return payload
 
 
-def load_accounts():
+def load_accounts() -> List[Dict[str, Any]]:
+
     payload = _read_json(
         ACCOUNTS_DATA_FILE,
-        {
-            "updated_at": None,
-            "total_accounts": 0,
+        default={
             "accounts": [],
         },
     )
 
     if not isinstance(payload, dict):
         raise RuntimeError(
-            "accounts.json không hợp lệ."
+            "Invalid accounts.json structure"
         )
 
     accounts = payload.get("accounts", [])
 
     if not isinstance(accounts, list):
         raise RuntimeError(
-            "accounts.json: accounts phải là danh sách."
+            "Invalid accounts list"
         )
 
-    return payload
+    return accounts
 
 
 # =====================================
 # SYNC STATE
 # =====================================
 
-def load_sync_state():
+def load_sync_state() -> Dict[str, Any]:
+    """
+    Đọc checkpoint.
+
+    Không tự tạo lại hoặc xóa các trường checkpoint
+    cũ nếu file đang tồn tại.
+    """
+
     state = _read_json(
         SYNC_STATE_FILE,
-        {
-            "initial_sync_completed": False,
-            "last_successful_sync": None,
-        },
+        default={},
     )
 
     if not isinstance(state, dict):
         raise RuntimeError(
-            "Cấu trúc sync_state.json không hợp lệ."
+            "Invalid sync_state.json structure"
         )
 
     return state
 
 
-def save_sync_state(state):
+def save_sync_state(
+    state: Dict[str, Any],
+) -> None:
+    """
+    Ghi checkpoint nguyên trạng các trường được truyền vào.
+    """
+
+    if not isinstance(state, dict):
+        raise ValueError(
+            "sync state must be a dictionary"
+        )
+
     _atomic_write_json(
         SYNC_STATE_FILE,
         state,
@@ -379,624 +788,366 @@ def save_sync_state(state):
 
 
 # =====================================
-# READ ONE ACCOUNT / MONTH
+# LOAD MONTH DATA
 # =====================================
 
-def load_month_data(account_id, month):
-    path = _account_month_file(
+def load_month_data(
+    account_id: str,
+    month: str,
+) -> List[Dict[str, Any]]:
+
+    payload = _load_month_payload(
         account_id,
         month,
     )
 
-    payload = _read_json(
-        path,
-        {
-            "account_id": str(account_id),
-            "month": month,
-            "updated_at": None,
-            "data": [],
-        },
-    )
-
-    if not isinstance(payload, dict):
-        raise RuntimeError(
-            f"File dữ liệu không hợp lệ: {path}"
-        )
-
-    rows = payload.get("data", [])
-
-    if not isinstance(rows, list):
-        raise RuntimeError(
-            f"Trường data không hợp lệ: {path}"
-        )
-
-    return payload
+    return payload["data"]
 
 
 # =====================================
-# UPDATE ONE ACCOUNT / DATE RANGE
+# PREPARE NEW ROWS
 # =====================================
 
-
-def update_ads(
-    account,
-    new_rows,
-    since,
-    until,
-    level,
-):
+def _prepare_rows(
+    account_id: str,
+    new_rows: List[Dict[str, Any]],
+    level: str,
+    since: str,
+    until: str,
+) -> Dict[str, List[Dict[str, Any]]]:
     """
-    Cập nhật dữ liệu quảng cáo theo tài khoản, cấp và khoảng ngày.
-
-    Nguyên tắc:
-    - Dữ liệu mới được merge với dữ liệu cũ.
-    - Không ghi đè trường cũ bằng None hoặc trường bị thiếu.
-    - Giá trị 0 từ Meta vẫn được cập nhật.
-    - Không xóa bản ghi cũ chỉ vì API không trả về.
-    - Không xóa dữ liệu thuộc tài khoản, cấp hoặc ngày khác.
-    - Không ghi file nếu dữ liệu đầu vào không hợp lệ.
+    Kiểm tra và phân nhóm bản ghi mới theo tháng.
     """
 
-    # =====================================
-    # VALIDATE INPUT
-    # =====================================
-
-    if not isinstance(account, dict):
-        raise ValueError("account phải là JSON object.")
-
-    account_id = str(
-        account.get("account_id", "")
-    ).strip()
-
-    if not re.fullmatch(r"[0-9]+", account_id):
+    if level not in VALID_LEVELS:
         raise ValueError(
-            f"Account ID không hợp lệ: {account_id}"
+            f"Invalid level: {level}"
         )
 
-    if level not in ("campaign", "adset", "ad"):
+    start = _parse_date(since)
+    end = _parse_date(until)
+
+    if start > end:
         raise ValueError(
-            f"Level không hợp lệ: {level}"
+            "since must not be after until"
         )
 
     if not isinstance(new_rows, list):
         raise ValueError(
-            "new_rows phải là danh sách."
+            "new_rows must be a list"
         )
 
-    try:
-        start = date.fromisoformat(since)
-        end = date.fromisoformat(until)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(
-            "Ngày since hoặc until không hợp lệ."
-        ) from exc
-
-    if start > end:
-        raise ValueError(
-            "since không được lớn hơn until."
-        )
-
-    # =====================================
-    # VALIDATE AND INDEX NEW ROWS
-    # =====================================
-
-    new_rows_by_month = {}
+    grouped = {}
 
     for row in new_rows:
 
         if not isinstance(row, dict):
             raise ValueError(
-                "Bản ghi mới không phải JSON object."
+                "Invalid insight row"
             )
 
-        row_account_id = str(
-            row.get("account_id", "")
-        ).strip()
+        row_account = _normalize_account_id(
+            row.get("account_id")
+        )
 
-        if row_account_id != account_id:
+        if row_account != account_id:
             raise ValueError(
-                f"Sai account_id: mong đợi {account_id}, "
-                f"nhận được {row_account_id}"
+                f"Row account mismatch: expected={account_id}, "
+                f"received={row_account}"
             )
 
         if row.get("level") != level:
             raise ValueError(
-                f"Sai level: mong đợi {level}, "
-                f"nhận được {row.get('level')}"
+                f"Row level mismatch: expected={level}, "
+                f"received={row.get('level')}"
             )
 
-        row_date = str(
-            row.get("date_start", "")
-        ).strip()
+        row_date = _parse_date(
+            row.get("date_start")
+        )
 
-        try:
-            parsed_date = date.fromisoformat(row_date)
-        except (TypeError, ValueError) as exc:
+        if not start <= row_date <= end:
             raise ValueError(
-                f"date_start không hợp lệ: {row_date}"
-            ) from exc
-
-        if not start <= parsed_date <= end:
-            raise ValueError(
-                f"Bản ghi nằm ngoài khoảng đồng bộ: {row_date}"
+                f"Row date outside requested range: {row_date}"
             )
 
         key = make_record_key(row)
 
         if not key:
             raise ValueError(
-                "Không tạo được khóa bản ghi mới."
+                "Cannot create record key for insight row"
             )
 
-        month = parsed_date.strftime("%Y-%m")
+        month = _month_string(row_date)
 
-        month_index = new_rows_by_month.setdefault(
+        grouped.setdefault(
             month,
             {},
         )
 
-        # Phòng trường hợp API trả cùng một bản ghi nhiều lần.
-        if key in month_index:
-            month_index[key] = _merge_record(
-                month_index[key],
-                row,
-            )
-        else:
-            month_index[key] = row
+        grouped[month][key] = row
 
-    # =====================================
-    # UPDATE MONTH FILES
-    # =====================================
+    return grouped
 
-    total_before = 0
-    total_new = 0
-    total_after = 0
-    total_added = 0
-    total_updated = 0
-    total_preserved = 0
 
-    cutoff = retention_cutoff()
+# =====================================
+# UPDATE ADS
+# =====================================
 
-    for month in _month_range(since, until):
+def update_ads(
+    account: Dict[str, Any],
+    new_rows: List[Dict[str, Any]],
+    since: str,
+    until: str,
+    level: str,
+) -> Dict[str, Any]:
+    """
+    Cập nhật dữ liệu quảng cáo theo tài khoản,
+    cấp đối tượng và khoảng ngày.
 
-        path = _account_month_file(
+    Không xóa các bản ghi cũ chỉ vì API không
+    trả chúng trong lần truy vấn hiện tại.
+
+    Chỉ gộp các bản ghi có cùng record key.
+    """
+
+    if not isinstance(account, dict):
+        raise ValueError(
+            "account must be a dictionary"
+        )
+
+    account_id = _normalize_account_id(
+        account.get("account_id") or account.get("id")
+    )
+
+    start = _parse_date(since)
+    end = _parse_date(until)
+
+    grouped = _prepare_rows(
+        account_id=account_id,
+        new_rows=new_rows,
+        level=level,
+        since=since,
+        until=until,
+    )
+
+    months = _month_range(
+        since,
+        until,
+    )
+
+    prepared_writes = []
+
+    inserted = 0
+    updated = 0
+    unchanged = 0
+    preserved = 0
+
+    now = datetime.now(
+        timezone.utc
+    ).isoformat()
+
+    # ---------------------------------
+    # Preflight: đọc và kiểm tra tất cả
+    # tháng trước khi ghi bất kỳ tháng nào.
+    # ---------------------------------
+
+    for month in months:
+
+        payload = _load_month_payload(
             account_id,
             month,
         )
 
-        payload = load_month_data(
-            account_id,
-            month,
-        )
-
-        existing_rows = payload.get("data", [])
-
-        if not isinstance(existing_rows, list):
-            raise RuntimeError(
-                f"Trường data không hợp lệ: {path}"
-            )
-
-        total_before += len(existing_rows)
-
-        # =====================================
-        # INDEX EXISTING RECORDS
-        # =====================================
+        old_rows = payload["data"]
 
         merged = {}
 
-        for old_row in existing_rows:
-
-            if not isinstance(old_row, dict):
-                raise RuntimeError(
-                    f"Bản ghi cũ không hợp lệ: {path}. "
-                    "Dừng để tránh mất dữ liệu."
-                )
+        for old_row in old_rows:
 
             key = make_record_key(old_row)
 
             if not key:
                 raise RuntimeError(
-                    f"Bản ghi cũ không có khóa hợp lệ: {path}. "
-                    "Dừng để tránh âm thầm bỏ dữ liệu."
+                    f"Invalid old record key: {account_id}/{month}"
                 )
 
             if key in merged:
                 raise RuntimeError(
-                    f"Phát hiện khóa trùng trong dữ liệu cũ: {key}. "
-                    "Dừng để tránh ghi đè sai."
+                    f"Duplicate old record key: {key}"
                 )
 
             merged[key] = old_row
 
-        # =====================================
-        # MERGE NEW RECORDS
-        # =====================================
-
-        month_new_rows = new_rows_by_month.get(
+        incoming = grouped.get(
             month,
             {},
         )
 
-        month_added = 0
-        month_updated = 0
+        for key, new_row in incoming.items():
 
-        for key, new_row in month_new_rows.items():
+            old_row = merged.get(key)
 
-            if key in merged:
+            if old_row is None:
 
-                old_row = merged[key]
+                merged[key] = copy.deepcopy(new_row)
+                inserted += 1
 
-                merged_row = _merge_record(
+            else:
+
+                combined = _merge_record(
                     old_row,
                     new_row,
                 )
 
-                if merged_row != old_row:
-                    month_updated += 1
+                if combined == old_row:
+                    unchanged += 1
 
-                merged[key] = merged_row
+                else:
+                    updated += 1
 
-            else:
+                merged[key] = combined
 
-                merged[key] = new_row
-                month_added += 1
+        # Giữ tất cả bản ghi cũ trong tháng,
+        # kể cả những ngày ngoài phạm vi cập nhật.
+        for key in merged:
 
-        # =====================================
-        # PRESERVE OLD RECORDS
-        # =====================================
+            if key not in incoming:
+                preserved += 1
 
-        # Không xóa các bản ghi cũ không xuất hiện
-        # trong kết quả truy vấn Meta.
-        #
-        # Vì merged ban đầu chứa toàn bộ bản ghi cũ,
-        # không cần thêm lại old_refreshed như phiên bản cũ.
-
-        # =====================================
-        # RETENTION
-        # =====================================
-
-        retained_rows = [
-            row
-            for row in merged.values()
-            if str(row.get("date_start", "")) >= cutoff
-        ]
-
-        retained_rows.sort(
+        final_rows = sorted(
+            merged.values(),
             key=lambda row: (
                 row.get("date_start", ""),
                 row.get("level", ""),
-                row.get("campaign_id", ""),
-                row.get("adset_id", ""),
-                row.get("ad_id", ""),
-            )
+                row.get("object_id", ""),
+            ),
         )
 
-        # =====================================
-        # SAVE
-        # =====================================
-
-        updated_payload = {
+        final_payload = {
             "account_id": account_id,
             "month": month,
-            "updated_at": datetime.now(
-                timezone.utc
-            ).isoformat(),
-            "data": retained_rows,
+            "updated_at": now,
+            "data": final_rows,
         }
-
-        _atomic_write_json(
-            path,
-            updated_payload,
-        )
-
-        month_preserved = (
-            len(existing_rows)
-            - month_updated
-            - len(set(month_new_rows) - {
-                make_record_key(row)
-                for row in existing_rows
-            })
-        )
-
-        total_new += len(month_new_rows)
-        total_added += month_added
-        total_updated += month_updated
-        total_after += len(retained_rows)
-        total_preserved += max(0, month_preserved)
-
-        logger.info(
-            "Đã lưu phân mảnh: account=%s | month=%s | "
-            "level=%s | cũ=%s | mới=%s | thêm=%s | "
-            "cập nhật=%s | sau lưu=%s",
-            account_id,
-            month,
-            level,
-            len(existing_rows),
-            len(month_new_rows),
-            month_added,
-            month_updated,
-            len(retained_rows),
-        )
-
-    # =====================================
-    # SUMMARY
-    # =====================================
-
-    updated_at = datetime.now(
-        timezone.utc
-    ).isoformat()
-
-    logger.info(
-        "Hoàn tất cập nhật dữ liệu: "
-        "account=%s | level=%s | "
-        "since=%s | until=%s | "
-        "bản ghi cũ=%s | dữ liệu mới=%s | "
-        "thêm=%s | cập nhật=%s | "
-        "sau lưu=%s",
-        account_id,
-        level,
-        since,
-        until,
-        total_before,
-        total_new,
-        total_added,
-        total_updated,
-        total_after,
-    )
-
-    return updated_at
-
-
-# =====================================
-# SAFE AUDIT UPSERT
-# =====================================
-
-def upsert_audit_ads(
-    account,
-    new_rows,
-    since,
-    until,
-    level,
-):
-    """
-    Đối chiếu dữ liệu Meta với dữ liệu đang lưu.
-
-    - Bản ghi giống nhau: giữ nguyên.
-    - Bản ghi khác nhau: cập nhật.
-    - Bản ghi mới: bổ sung.
-    - Không xóa bản ghi cũ nếu API không trả về.
-    - Không chạy retention cleanup.
-    - Chỉ ghi file khi thực sự có thay đổi.
-    """
-
-    account_id = str(
-        account.get("account_id", "")
-    )
-
-    if not re.fullmatch(r"[0-9]+", account_id):
-        raise ValueError(
-            f"Account ID không hợp lệ: {account_id}"
-        )
-
-    if level not in ("campaign", "adset", "ad"):
-        raise ValueError(
-            f"Level không hợp lệ: {level}"
-        )
-
-    start = date.fromisoformat(since)
-    end = date.fromisoformat(until)
-
-    if start > end:
-        raise ValueError("Khoảng ngày không hợp lệ.")
-
-    rows_by_month = {}
-
-    # Kiểm tra toàn bộ dữ liệu mới trước khi ghi.
-    for row in new_rows:
-
-        if not isinstance(row, dict):
-            raise ValueError(
-                "Bản ghi mới không phải JSON object."
-            )
-
-        if str(row.get("account_id", "")) != account_id:
-            raise ValueError(
-                f"Sai account_id trong dữ liệu mới: {row}"
-            )
-
-        if row.get("level") != level:
-            raise ValueError(
-                f"Sai level trong dữ liệu mới: {row}"
-            )
-
-        row_date = str(row.get("date_start", ""))
-
-        try:
-            parsed_date = date.fromisoformat(row_date)
-        except ValueError as exc:
-            raise ValueError(
-                f"date_start không hợp lệ: {row_date}"
-            ) from exc
-
-        if not start <= parsed_date <= end:
-            raise ValueError(
-                f"Bản ghi nằm ngoài khoảng rà soát: {row_date}"
-            )
-
-        key = make_record_key(row)
-
-        if not key:
-            raise ValueError(
-                "Không tạo được khóa bản ghi mới."
-            )
-
-        month = row_date[:7]
-
-        month_rows = rows_by_month.setdefault(
-            month,
-            {},
-        )
-
-        if key in month_rows and month_rows[key] != row:
-            raise RuntimeError(
-                f"API trả về hai bản ghi khác nhau cùng khóa: {key}"
-            )
-
-        month_rows[key] = row
-
-    stats = {
-        "checked": 0,
-        "unchanged": 0,
-        "updated": 0,
-        "added": 0,
-        "files_changed": 0,
-    }
-
-    for month in _month_range(since, until):
 
         path = _account_month_file(
             account_id,
             month,
         )
 
-        payload = load_month_data(
-            account_id,
-            month,
+        prepared_writes.append((
+            path,
+            final_payload,
+        ))
+
+    # ---------------------------------
+    # Commit: chỉ ghi sau khi preflight
+    # tất cả các tháng thành công.
+    # ---------------------------------
+
+    if prepared_writes:
+        _atomic_write_many(
+            prepared_writes
         )
 
-        existing_rows = payload.get("data", [])
+    result = {
+        "account_id": account_id,
+        "level": level,
+        "since": start.isoformat(),
+        "until": end.isoformat(),
+        "months_written": len(prepared_writes),
+        "received": len(new_rows),
+        "inserted": inserted,
+        "updated": updated,
+        "unchanged": unchanged,
+        "preserved": preserved,
+    }
 
-        if not isinstance(existing_rows, list):
-            raise RuntimeError(
-                f"Dữ liệu tháng không hợp lệ: {path}"
-            )
+    logger.info(
+        "Ads storage updated: %s",
+        result,
+    )
 
-        # Lập chỉ mục dữ liệu cũ.
-        existing_index = {}
+    return result
 
-        for index, row in enumerate(existing_rows):
 
-            if not isinstance(row, dict):
-                raise RuntimeError(
-                    f"Bản ghi cũ không hợp lệ: {path}"
-                )
+# =====================================
+# RECENT AUDIT UPSERT
+# =====================================
 
-            key = make_record_key(row)
+def upsert_audit_ads(
+    account: Dict[str, Any],
+    new_rows: List[Dict[str, Any]],
+    since: str,
+    until: str,
+    level: str,
+) -> Dict[str, Any]:
+    """
+    Cập nhật dữ liệu kiểm tra gần đây.
 
-            if not key:
-                raise RuntimeError(
-                    f"Bản ghi cũ không có khóa hợp lệ: {path}"
-                )
+    Sử dụng chung cơ chế merge an toàn với update_ads.
+    Không xóa dữ liệu lịch sử.
+    """
 
-            if key in existing_index:
-                raise RuntimeError(
-                    f"Phát hiện khóa trùng trong dữ liệu cũ: {key}. "
-                    "Dừng để tránh ghi đè sai."
-                )
+    return update_ads(
+        account=account,
+        new_rows=new_rows,
+        since=since,
+        until=until,
+        level=level,
+    )
 
-            existing_index[key] = index
 
-        merged_rows = list(existing_rows)
+# =====================================
+# RETENTION
+# =====================================
 
-        month_new_rows = rows_by_month.get(
-            month,
-            {},
+def prune_expired_data() -> Dict[str, Any]:
+    """
+    Xóa dữ liệu cũ hơn thời hạn lưu trữ.
+
+    Trước khi thực hiện bất kỳ thao tác xóa nào:
+    - Kiểm tra toàn bộ file tháng.
+    - Kiểm tra cấu trúc JSON.
+    - Kiểm tra từng bản ghi.
+    - Chuẩn bị danh sách file cần sửa/xóa.
+
+    Nếu phát hiện file lỗi, dừng và không xóa.
+    """
+
+    cutoff = _parse_date(
+        retention_cutoff()
+    )
+
+    if RETENTION_DAYS < 1:
+        raise ValueError(
+            "RETENTION_DAYS must be >= 1"
         )
-
-        changed = False
-
-        for key, new_row in month_new_rows.items():
-
-            stats["checked"] += 1
-
-            if key in existing_index:
-
-                index = existing_index[key]
-                old_row = merged_rows[index]
-
-               
-                merged_row = _merge_record(
-                    old_row,
-                    new_row,
-                )
-
-                if old_row == merged_row:
-                    stats["unchanged"] += 1
-                    continue
-
-                merged_rows[index] = merged_row
-                stats["updated"] += 1
-                changed = True
-
-
-            else:
-
-                existing_index[key] = len(merged_rows)
-                merged_rows.append(new_row)
-
-                stats["added"] += 1
-                changed = True
-
-        # Chỉ ghi file khi có dữ liệu mới hoặc dữ liệu thay đổi.
-        if changed:
-
-            merged_rows.sort(
-                key=lambda row: (
-                    row.get("date_start", ""),
-                    row.get("level", ""),
-                    row.get("campaign_id", ""),
-                    row.get("adset_id", ""),
-                    row.get("ad_id", ""),
-                )
-            )
-
-            updated_payload = {
-                "account_id": account_id,
-                "month": month,
-                "updated_at": datetime.now(
-                    timezone.utc
-                ).isoformat(),
-                "data": merged_rows,
-            }
-
-            _atomic_write_json(
-                path,
-                updated_payload,
-            )
-
-            stats["files_changed"] += 1
-
-            logger.info(
-                "Audit cập nhật: account=%s | month=%s | "
-                "level=%s | số bản ghi=%s",
-                account_id,
-                month,
-                level,
-                len(merged_rows),
-            )
-
-    return stats
-
-# =====================================
-# RETENTION CLEANUP
-# =====================================
-
-def prune_expired_data():
-    """
-    Xóa file tháng đã cũ hơn thời hạn lưu trữ.
-    Với tháng chứa ngày cutoff, lọc từng bản ghi.
-    """
 
     if not os.path.isdir(ADS_DATA_DIR):
-        return
 
-    cutoff = retention_cutoff()
-    cutoff_month = cutoff[:7]
+        return {
+            "cutoff": cutoff.isoformat(),
+            "files_checked": 0,
+            "files_updated": 0,
+            "files_deleted": 0,
+            "records_deleted": 0,
+        }
 
-    deleted_files = 0
-    deleted_rows = 0
+    staged_updates = []
+    delete_paths = []
 
-    for account_id in os.listdir(ADS_DATA_DIR):
+    files_checked = 0
+    records_deleted = 0
+
+    # ---------------------------------
+    # Giai đoạn 1: kiểm tra tất cả file.
+    # ---------------------------------
+
+    for account_id in sorted(
+        os.listdir(ADS_DATA_DIR)
+    ):
 
         account_dir = os.path.join(
             ADS_DATA_DIR,
@@ -1006,82 +1157,114 @@ def prune_expired_data():
         if not os.path.isdir(account_dir):
             continue
 
-        for filename in os.listdir(account_dir):
+        try:
+            normalized_id = _normalize_account_id(
+                account_id
+            )
+        except ValueError:
+            raise RuntimeError(
+                f"Invalid account directory: {account_dir}"
+            )
+
+        for filename in sorted(
+            os.listdir(account_dir)
+        ):
 
             if not filename.endswith(".json"):
                 continue
 
             month = filename[:-5]
 
-            if not re.fullmatch(r"\d{4}-\d{2}", month):
-                continue
+            if not MONTH_PATTERN.fullmatch(month):
+                raise RuntimeError(
+                    f"Invalid monthly filename: {filename}"
+                )
 
-            path = os.path.join(
-                account_dir,
-                filename,
+            path = _account_month_file(
+                normalized_id,
+                month,
             )
 
-            if month < cutoff_month:
-                os.remove(path)
-                deleted_files += 1
+            payload = _read_json(path)
+
+            rows = _validate_month_payload(
+                payload,
+                normalized_id,
+                month,
+            )
+
+            files_checked += 1
+
+            kept_rows = []
+            removed_count = 0
+
+            for row in rows:
+
+                row_date_value = row.get("date_start")
+
+                if row_date_value is None:
+                    raise RuntimeError(
+                        f"Missing date_start in {path}"
+                    )
+
+                row_date = _parse_date(
+                    row_date_value
+                )
+
+                if row_date < cutoff:
+                    removed_count += 1
+                else:
+                    kept_rows.append(row)
+
+            records_deleted += removed_count
+
+            if removed_count == 0:
                 continue
 
-            if month == cutoff_month:
+            if not kept_rows:
 
-                payload = _read_json(
+                delete_paths.append(path)
+
+            else:
+
+                new_payload = copy.deepcopy(payload)
+
+                new_payload["data"] = kept_rows
+
+                new_payload["updated_at"] = datetime.now(
+                    timezone.utc
+                ).isoformat()
+
+                staged_updates.append((
                     path,
-                    {"data": []},
-                )
+                    new_payload,
+                ))
 
-                old_rows = payload.get("data", [])
+    # ---------------------------------
+    # Giai đoạn 2: ghi các file đã lọc.
+    # ---------------------------------
 
-                retained = [
-                    row
-                    for row in old_rows
-                    if str(row.get("date_start", "")) >= cutoff
-                ]
+    if staged_updates:
 
-                deleted_rows += (
-                    len(old_rows) - len(retained)
-                )
+        _atomic_write_many(
+            staged_updates
+        )
 
-                if retained:
-                    payload["data"] = retained
-                    payload["updated_at"] = datetime.now(
-                        timezone.utc
-                    ).isoformat()
+    # ---------------------------------
+    # Giai đoạn 3: xóa file hoàn toàn hết hạn.
+    # Chỉ xóa sau khi toàn bộ file đã được kiểm tra.
+    # ---------------------------------
 
-                    _atomic_write_json(
-                        path,
-                        payload,
-                    )
-                else:
-                    os.remove(path)
-                    deleted_files += 1
+    files_deleted = 0
 
-    logger.info(
-        "Dọn dữ liệu quá hạn: %s file, %s bản ghi.",
-        deleted_files,
-        deleted_rows,
-    )
+    for path in delete_paths:
 
+        if os.path.exists(path):
 
-# =====================================
-# STORAGE STATISTICS
-# =====================================
+            os.unlink(path)
+            files_deleted += 1
 
-def get_storage_stats():
-    total_rows = 0
-    total_files = 0
-    total_bytes = 0
-
-    if not os.path.isdir(ADS_DATA_DIR):
-        return {
-            "rows": 0,
-            "files": 0,
-            "bytes": 0,
-        }
-
+    # Xóa thư mục tài khoản rỗng.
     for account_id in os.listdir(ADS_DATA_DIR):
 
         account_dir = os.path.join(
@@ -1092,34 +1275,122 @@ def get_storage_stats():
         if not os.path.isdir(account_dir):
             continue
 
-        for filename in os.listdir(account_dir):
+        if not os.listdir(account_dir):
+
+            try:
+                os.rmdir(account_dir)
+            except OSError:
+                pass
+
+    result = {
+        "cutoff": cutoff.isoformat(),
+        "files_checked": files_checked,
+        "files_updated": len(staged_updates),
+        "files_deleted": files_deleted,
+        "records_deleted": records_deleted,
+    }
+
+    logger.info(
+        "Retention completed: %s",
+        result,
+    )
+
+    return result
+
+
+# =====================================
+# STORAGE STATISTICS
+# =====================================
+
+def get_storage_stats() -> Dict[str, Any]:
+    """
+    Thống kê dữ liệu trong kho.
+
+    Không sửa hoặc xóa bất kỳ dữ liệu nào.
+    """
+
+    stats = {
+        "accounts": 0,
+        "months": 0,
+        "files": 0,
+        "records": 0,
+        "levels": {
+            "campaign": 0,
+            "adset": 0,
+            "ad": 0,
+        },
+        "size_bytes": 0,
+        "retention_days": RETENTION_DAYS,
+    }
+
+    accounts = load_accounts()
+
+    stats["accounts"] = sum(
+        1
+        for account in accounts
+        if isinstance(account, dict)
+        and account.get("status", "active") == "active"
+    )
+
+    if not os.path.isdir(ADS_DATA_DIR):
+        return stats
+
+    for account_id in sorted(
+        os.listdir(ADS_DATA_DIR)
+    ):
+
+        account_dir = os.path.join(
+            ADS_DATA_DIR,
+            account_id,
+        )
+
+        if not os.path.isdir(account_dir):
+            continue
+
+        normalized_id = _normalize_account_id(
+            account_id
+        )
+
+        for filename in sorted(
+            os.listdir(account_dir)
+        ):
 
             if not filename.endswith(".json"):
                 continue
 
-            path = os.path.join(
-                account_dir,
-                filename,
-            )
+            month = filename[:-5]
 
-            payload = _read_json(
-                path,
-                {"data": []},
-            )
-
-            rows = payload.get("data", [])
-
-            if not isinstance(rows, list):
+            if not MONTH_PATTERN.fullmatch(month):
                 raise RuntimeError(
-                    f"Dữ liệu không hợp lệ: {path}"
+                    f"Invalid monthly filename: {filename}"
                 )
 
-            total_rows += len(rows)
-            total_files += 1
-            total_bytes += os.path.getsize(path)
+            path = _account_month_file(
+                normalized_id,
+                month,
+            )
 
-    return {
-        "rows": total_rows,
-        "files": total_files,
-        "bytes": total_bytes,
-    }
+            payload = _read_json(path)
+
+            rows = _validate_month_payload(
+                payload,
+                normalized_id,
+                month,
+            )
+
+            stats["files"] += 1
+            stats["months"] += 1
+            stats["records"] += len(rows)
+
+            stats["size_bytes"] += os.path.getsize(
+                path
+            )
+
+            for row in rows:
+
+                level = row.get("level")
+
+                if level in stats["levels"]:
+                    stats["levels"][level] += 1
+
+    return stats
