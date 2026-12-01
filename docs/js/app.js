@@ -1,4 +1,3 @@
-
 (() => {
   "use strict";
 
@@ -35,61 +34,88 @@
     selectedAdsetName: null
   };
 
-// =====================================
-// DATE HELPERS - HO CHI MINH TIME
-// =====================================
+  // =====================================
+  // DATE HELPERS - HO CHI MINH TIME
+  // =====================================
 
-function hcmToday() {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Ho_Chi_Minh",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  }).formatToParts(new Date());
+  function hcmToday() {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).formatToParts(new Date());
 
-  const values = {};
-  parts.forEach(p => values[p.type] = p.value);
+    const values = {};
+    parts.forEach(part => {
+      values[part.type] = part.value;
+    });
 
-  return `${values.year}-${values.month}-${values.day}`;
-}
+    return `${values.year}-${values.month}-${values.day}`;
+  }
 
-function parseISO(value) {
-  const [y, m, d] = value.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d));
-}
+  function parseISO(value) {
+    const [year, month, day] = value.split("-").map(Number);
+    return new Date(Date.UTC(year, month - 1, day));
+  }
 
-function toISO(date) {
-  return [
-    date.getUTCFullYear(),
-    String(date.getUTCMonth() + 1).padStart(2, "0"),
-    String(date.getUTCDate()).padStart(2, "0")
-  ].join("-");
-}
+  function toISO(date) {
+    return [
+      date.getUTCFullYear(),
+      String(date.getUTCMonth() + 1).padStart(2, "0"),
+      String(date.getUTCDate()).padStart(2, "0")
+    ].join("-");
+  }
 
-function addDays(value, amount) {
-  const date = parseISO(value);
-  date.setUTCDate(date.getUTCDate() + amount);
-  return toISO(date);
-}
+  function addDays(value, amount) {
+    const date = parseISO(value);
+    date.setUTCDate(date.getUTCDate() + amount);
+    return toISO(date);
+  }
 
-function formatVietnamDate(value) {
-  if (!value) return "—";
+  function formatVietnamDate(value) {
+    if (!value) return "—";
 
-  const date = parseISO(value);
+    return new Intl.DateTimeFormat("vi-VN", {
+      timeZone: "UTC",
+      day: "numeric",
+      month: "long",
+      year: "numeric"
+    }).format(parseISO(value));
+  }
 
-  return new Intl.DateTimeFormat("vi-VN", {
-    timeZone: "UTC",
-    day: "numeric",
-    month: "long",
-    year: "numeric"
-  }).format(date);
-}
+  function monthKeys(start, end) {
+    const result = [];
+    let date = parseISO(start);
+    const last = parseISO(end);
 
-const today = hcmToday();
-const defaultFrom = addDays(today, -6);
+    date = new Date(Date.UTC(
+      date.getUTCFullYear(),
+      date.getUTCMonth(),
+      1
+    ));
 
-$("dateFrom").value = defaultFrom;
-$("dateTo").value = today;
+    while (date <= last) {
+      result.push(
+        `${date.getUTCFullYear()}-${String(
+          date.getUTCMonth() + 1
+        ).padStart(2, "0")}`
+      );
+
+      date = new Date(Date.UTC(
+        date.getUTCFullYear(),
+        date.getUTCMonth() + 1,
+        1
+      ));
+    }
+
+    return result;
+  }
+
+  const today = hcmToday();
+
+  $("dateFrom").value = addDays(today, -6);
+  $("dateTo").value = today;
 
   // =====================================
   // NOTICE
@@ -97,13 +123,15 @@ $("dateTo").value = today;
 
   function showNotice(message, type = "warning") {
     const el = $("notice");
+    if (!el) return;
+
     el.textContent = message;
     el.className = `notice ${type === "error" ? "error" : ""}`;
     el.classList.remove("hidden");
   }
 
   function hideNotice() {
-    $("notice").classList.add("hidden");
+    $("notice")?.classList.add("hidden");
   }
 
   // =====================================
@@ -111,13 +139,13 @@ $("dateTo").value = today;
   // =====================================
 
   function safeText(value) {
-    return String(value ?? "").replace(/[&<>"']/g, ch => ({
+    return String(value ?? "").replace(/[&<>"']/g, char => ({
       "&": "&amp;",
       "<": "&lt;",
       ">": "&gt;",
       '"': "&quot;",
       "'": "&#39;"
-    }[ch]));
+    }[char]));
   }
 
   function fmtNumber(value) {
@@ -135,7 +163,7 @@ $("dateTo").value = today;
       return "—";
     }
 
-    const n = Number(value);
+    const number = Number(value);
 
     try {
       return new Intl.NumberFormat("vi-VN", {
@@ -143,27 +171,10 @@ $("dateTo").value = today;
         currency: currency || "USD",
         maximumFractionDigits:
           ["VND", "JPY", "KRW"].includes(currency) ? 0 : 2
-      }).format(n);
+      }).format(number);
     } catch (_) {
-      return `${n.toLocaleString("vi-VN")} ${currency || ""}`;
+      return `${number.toLocaleString("vi-VN")} ${currency || ""}`;
     }
-  }
-
-  function monthKeys(start, end) {
-    const result = [];
-    const d = new Date(`${start}T00:00:00`);
-    const last = new Date(`${end}T00:00:00`);
-
-    d.setDate(1);
-
-    while (d <= last) {
-      result.push(
-        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`
-      );
-      d.setMonth(d.getMonth() + 1);
-    }
-
-    return result;
   }
 
   function sum(rows, field) {
@@ -174,25 +185,52 @@ $("dateTo").value = today;
   }
 
   // =====================================
+  // ACCOUNT HELPERS
+  // =====================================
+
+  function normalizeAccountId(value) {
+    return String(value || "").trim().replace(/^act_/, "");
+  }
+
+  function getSelectedAccountId() {
+    return normalizeAccountId($("accountFilter")?.value);
+  }
+
+  function getSelectedAccount() {
+    const selectedId = getSelectedAccountId();
+
+    return state.accounts.find(account =>
+      normalizeAccountId(account.account_id) === selectedId
+    ) || null;
+  }
+
+  function filterRowsBySelectedAccount(rows) {
+    const selectedId = getSelectedAccountId();
+
+    if (!selectedId) return [];
+
+    return rows.filter(row =>
+      normalizeAccountId(row.account_id) === selectedId
+    );
+  }
+
+  // =====================================
   // MANAGER NAVIGATION
   // =====================================
 
   function syncManagerNav() {
     document.querySelectorAll(".level-tab").forEach(tab => {
       const active = tab.dataset.level === state.level;
+
       tab.classList.toggle("active", active);
       tab.setAttribute("aria-selected", String(active));
     });
 
-    const selectedAccount = state.accounts.find(
-      item => String(item.account_id) === $("accountFilter").value
-    );
-    
-    const account = selectedAccount
-      ? `${selectedAccount.name} · ${selectedAccount.account_id}`
-      : "Chưa chọn tài khoản";
+    const account = getSelectedAccount();
 
-    $("accountContext").textContent = account;
+    $("accountContext").textContent = account
+      ? `${account.name || "Tài khoản"} · ${account.account_id}`
+      : "Chưa chọn tài khoản";
 
     const crumbs = [];
 
@@ -204,23 +242,25 @@ $("dateTo").value = today;
 
     if (state.selectedCampaignId) {
       crumbs.push('<span class="crumb-sep">›</span>');
+
       crumbs.push(
         '<button class="crumb ' +
         (state.level === "adset" ? "active" : "") +
         '" data-level="adset">' +
         safeText(state.selectedCampaignName || "Chiến dịch đã chọn") +
-        '</button>'
+        "</button>"
       );
     }
 
     if (state.selectedAdsetId) {
       crumbs.push('<span class="crumb-sep">›</span>');
+
       crumbs.push(
         '<button class="crumb ' +
         (state.level === "ad" ? "active" : "") +
         '" data-level="ad">' +
         safeText(state.selectedAdsetName || "Nhóm quảng cáo đã chọn") +
-        '</button>'
+        "</button>"
       );
     }
 
@@ -249,7 +289,9 @@ $("dateTo").value = today;
 
     if (level === "campaign") {
       resetHierarchy();
-    } else if (level === "adset") {
+    }
+
+    if (level === "adset") {
       state.selectedAdsetId = null;
       state.selectedAdsetName = null;
 
@@ -257,9 +299,14 @@ $("dateTo").value = today;
         showNotice("Hãy chọn một chiến dịch trước.", "warning");
         return;
       }
-    } else if (level === "ad") {
+    }
+
+    if (level === "ad") {
       if (!state.selectedCampaignId || !state.selectedAdsetId) {
-        showNotice("Hãy chọn chiến dịch và nhóm quảng cáo trước.", "warning");
+        showNotice(
+          "Hãy chọn chiến dịch và nhóm quảng cáo trước.",
+          "warning"
+        );
         return;
       }
     }
@@ -295,7 +342,9 @@ $("dateTo").value = today;
     );
 
     if (!payload || !Array.isArray(payload.accounts)) {
-      throw new Error("accounts.json không có cấu trúc accounts hợp lệ.");
+      throw new Error(
+        "accounts.json không có cấu trúc accounts hợp lệ."
+      );
     }
 
     state.accounts = payload.accounts.filter(account =>
@@ -304,15 +353,19 @@ $("dateTo").value = today;
       account.access_status !== "REMOVED_FROM_TOKEN"
     );
 
+    if (!state.accounts.length) {
+      throw new Error("Không tìm thấy tài khoản quảng cáo đang hoạt động.");
+    }
+
     const select = $("accountFilter");
 
-    select.innerHTML =
-      '<option value="all">Tất cả tài khoản đang hoạt động</option>';
+    // Không còn lựa chọn Tất cả tài khoản.
+    select.innerHTML = "";
 
     state.accounts.forEach(account => {
       const option = document.createElement("option");
 
-      option.value = String(account.account_id);
+      option.value = normalizeAccountId(account.account_id);
 
       option.textContent =
         `${account.name || "Tài khoản"} · ` +
@@ -322,8 +375,458 @@ $("dateTo").value = today;
       select.appendChild(option);
     });
 
+    // Chọn tài khoản đầu tiên mặc định.
+    select.value = normalizeAccountId(
+      state.accounts[0].account_id
+    );
+
     $("lastUpdated").textContent =
       `Danh sách TK: ${state.accounts.length}`;
+
+    const selected = getSelectedAccount();
+
+    if (selected) {
+      $("accountSearch").value =
+        `${selected.name || "Tài khoản"} · ${selected.account_id}`;
+    }
+  }
+
+  // =====================================
+  // SEARCHABLE SINGLE ACCOUNT PICKER
+  // =====================================
+
+  function renderAccountPicker(keyword = "") {
+    const list = $("accountDropdownList");
+
+    if (!list) return;
+
+    const query = keyword.trim().toLocaleLowerCase("vi");
+
+    const accounts = state.accounts.filter(account => {
+      const name = String(account.name || "")
+        .toLocaleLowerCase("vi");
+
+      const id = String(account.account_id || "")
+        .toLowerCase();
+
+      return name.includes(query) || id.includes(query);
+    });
+
+    if (!accounts.length) {
+      list.innerHTML =
+        '<div class="picker-empty">Không tìm thấy tài khoản.</div>';
+      return;
+    }
+
+    const selectedId = getSelectedAccountId();
+
+    list.innerHTML = accounts.map(account => {
+      const id = normalizeAccountId(account.account_id);
+
+      return `
+        <button
+          type="button"
+          class="account-option ${id === selectedId ? "active" : ""}"
+          data-account-id="${safeText(id)}"
+        >
+          <strong>
+            ${safeText(account.name || "Tài khoản quảng cáo")}
+          </strong>
+          <small>
+            ID: ${safeText(account.account_id)}
+            · ${safeText(account.currency || "—")}
+          </small>
+        </button>
+      `;
+    }).join("");
+  }
+
+  function initAccountPicker() {
+    const input = $("accountSearch");
+    const dropdown = $("accountDropdown");
+    const toggle = $("accountPickerToggle");
+    const select = $("accountFilter");
+
+    function openDropdown() {
+      renderAccountPicker(input.value);
+      dropdown.classList.remove("hidden");
+    }
+
+    function closeDropdown() {
+      dropdown.classList.add("hidden");
+    }
+
+    input.addEventListener("focus", openDropdown);
+    input.addEventListener("input", openDropdown);
+
+    toggle.addEventListener("click", () => {
+      if (dropdown.classList.contains("hidden")) {
+        openDropdown();
+      } else {
+        closeDropdown();
+      }
+    });
+
+    $("accountDropdownList").addEventListener("click", event => {
+      const option = event.target.closest("[data-account-id]");
+      if (!option) return;
+
+      const id = option.dataset.accountId;
+
+      const account = state.accounts.find(item =>
+        normalizeAccountId(item.account_id) === id
+      );
+
+      if (!account) return;
+
+      select.value = id;
+
+      input.value =
+        `${account.name || "Tài khoản"} · ${account.account_id}`;
+
+      closeDropdown();
+
+      resetHierarchy();
+      syncManagerNav();
+      loadRows();
+    });
+
+    document.addEventListener("click", event => {
+      if (!event.target.closest("#accountPicker")) {
+        closeDropdown();
+      }
+    });
+
+    renderAccountPicker();
+  }
+
+  // =====================================
+  // DATE RANGE PICKER
+  // =====================================
+
+  const datePickerState = {
+    month: parseISO(hcmToday()),
+    start: $("dateFrom").value,
+    end: $("dateTo").value,
+    choosingEnd: false,
+    preset: "last7"
+  };
+
+  const WEEKDAYS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
+
+  function monthStart(date) {
+    return new Date(Date.UTC(
+      date.getUTCFullYear(),
+      date.getUTCMonth(),
+      1
+    ));
+  }
+
+  function shiftMonth(date, amount) {
+    return new Date(Date.UTC(
+      date.getUTCFullYear(),
+      date.getUTCMonth() + amount,
+      1
+    ));
+  }
+
+  function monthLabel(date) {
+    return new Intl.DateTimeFormat("vi-VN", {
+      month: "long",
+      year: "numeric",
+      timeZone: "UTC"
+    }).format(date);
+  }
+
+  function renderCalendar() {
+    const host = $("calendarMonths");
+
+    const firstMonth = monthStart(datePickerState.month);
+    const secondMonth = shiftMonth(firstMonth, 1);
+
+    host.innerHTML = [firstMonth, secondMonth].map(month => {
+      const year = month.getUTCFullYear();
+      const monthIndex = month.getUTCMonth();
+
+      const firstDay = new Date(Date.UTC(year, monthIndex, 1));
+      const offset = firstDay.getUTCDay();
+
+      const days = new Date(Date.UTC(
+        year,
+        monthIndex + 1,
+        0
+      )).getUTCDate();
+
+      let cells = WEEKDAYS.map(day =>
+        `<div class="calendar-weekday">${day}</div>`
+      ).join("");
+
+      for (let i = 0; i < offset; i++) {
+        cells += "<div></div>";
+      }
+
+      for (let day = 1; day <= days; day++) {
+        const value = toISO(
+          new Date(Date.UTC(year, monthIndex, day))
+        );
+
+        const selected =
+          value === datePickerState.start ||
+          value === datePickerState.end;
+
+        const inRange =
+          datePickerState.start &&
+          datePickerState.end &&
+          value > datePickerState.start &&
+          value < datePickerState.end;
+
+        const disabled = value > hcmToday();
+
+        cells += `
+          <button
+            type="button"
+            class="calendar-day
+              ${selected ? "selected" : ""}
+              ${inRange ? "in-range" : ""}"
+            data-date="${value}"
+            ${disabled ? "disabled" : ""}
+          >${day}</button>
+        `;
+      }
+
+      return `
+        <div class="calendar-month">
+          <h4>${monthLabel(month)}</h4>
+          <div class="calendar-grid">${cells}</div>
+        </div>
+      `;
+    }).join("");
+
+    $("selectedStart").textContent =
+      formatVietnamDate(datePickerState.start);
+
+    $("selectedEnd").textContent =
+      formatVietnamDate(datePickerState.end);
+  }
+
+  function updateDateRangeLabel() {
+    const labels = {
+      today: "Hôm nay",
+      yesterday: "Hôm qua",
+      today_yesterday: "Hôm nay và hôm qua",
+      last7: "7 ngày qua",
+      last14: "14 ngày qua",
+      last28: "28 ngày qua",
+      last30: "30 ngày qua",
+      this_week: "Tuần này",
+      last_week: "Tuần trước",
+      this_month: "Tháng này",
+      last_month: "Tháng trước",
+      maximum: "Tối đa",
+      custom: "Tùy chỉnh"
+    };
+
+    const label = labels[datePickerState.preset] || "Tùy chỉnh";
+
+    $("dateRangeText").textContent =
+      `${label} · ${formatVietnamDate(datePickerState.start)} – ` +
+      `${formatVietnamDate(datePickerState.end)}`;
+  }
+
+  function applyDatePreset(preset) {
+    const now = hcmToday();
+    const todayDate = parseISO(now);
+
+    let start = now;
+    let end = now;
+
+    switch (preset) {
+      case "today":
+        break;
+
+      case "yesterday":
+        start = end = addDays(now, -1);
+        break;
+
+      case "today_yesterday":
+        start = addDays(now, -1);
+        break;
+
+      case "last7":
+        start = addDays(now, -6);
+        break;
+
+      case "last14":
+        start = addDays(now, -13);
+        break;
+
+      case "last28":
+        start = addDays(now, -27);
+        break;
+
+      case "last30":
+        start = addDays(now, -29);
+        break;
+
+      case "this_week":
+        start = addDays(now, -todayDate.getUTCDay());
+        break;
+
+      case "last_week": {
+        const day = todayDate.getUTCDay();
+        end = addDays(now, -day - 1);
+        start = addDays(end, -6);
+        break;
+      }
+
+      case "this_month":
+        start = toISO(new Date(Date.UTC(
+          todayDate.getUTCFullYear(),
+          todayDate.getUTCMonth(),
+          1
+        )));
+        break;
+
+      case "last_month": {
+        const firstThisMonth = new Date(Date.UTC(
+          todayDate.getUTCFullYear(),
+          todayDate.getUTCMonth(),
+          1
+        ));
+
+        end = addDays(toISO(firstThisMonth), -1);
+
+        const lastMonth = parseISO(end);
+
+        start = toISO(new Date(Date.UTC(
+          lastMonth.getUTCFullYear(),
+          lastMonth.getUTCMonth(),
+          1
+        )));
+        break;
+      }
+
+      case "maximum":
+        start = addDays(now, -364);
+        break;
+
+      case "custom":
+        datePickerState.preset = "custom";
+        datePickerState.choosingEnd = false;
+        renderCalendar();
+        updateDateRangeLabel();
+        return;
+    }
+
+    datePickerState.start = start;
+    datePickerState.end = end;
+    datePickerState.preset = preset;
+    datePickerState.choosingEnd = false;
+    datePickerState.month = monthStart(parseISO(start));
+
+    renderCalendar();
+    updateDateRangeLabel();
+  }
+
+  function initDatePicker() {
+    const dropdown = $("dateRangeDropdown");
+
+    $("dateRangeButton").addEventListener("click", () => {
+      dropdown.classList.toggle("hidden");
+      renderCalendar();
+    });
+
+    $("calendarPrev").addEventListener("click", () => {
+      datePickerState.month = shiftMonth(
+        datePickerState.month,
+        -1
+      );
+      renderCalendar();
+    });
+
+    $("calendarNext").addEventListener("click", () => {
+      datePickerState.month = shiftMonth(
+        datePickerState.month,
+        1
+      );
+      renderCalendar();
+    });
+
+    document.querySelector(".date-presets")
+      .addEventListener("click", event => {
+        const button = event.target.closest("[data-preset]");
+        if (!button) return;
+
+        document.querySelectorAll("[data-preset]")
+          .forEach(item => item.classList.remove("active"));
+
+        button.classList.add("active");
+
+        applyDatePreset(button.dataset.preset);
+      });
+
+    $("calendarMonths").addEventListener("click", event => {
+      const button = event.target.closest("[data-date]");
+      if (!button) return;
+
+      const value = button.dataset.date;
+
+      if (
+        !datePickerState.choosingEnd ||
+        !datePickerState.start ||
+        datePickerState.end
+      ) {
+        datePickerState.start = value;
+        datePickerState.end = "";
+        datePickerState.choosingEnd = true;
+      } else {
+        if (value < datePickerState.start) {
+          datePickerState.end = datePickerState.start;
+          datePickerState.start = value;
+        } else {
+          datePickerState.end = value;
+        }
+
+        datePickerState.choosingEnd = false;
+      }
+
+      datePickerState.preset = "custom";
+
+      document.querySelectorAll("[data-preset]")
+        .forEach(item => item.classList.remove("active"));
+
+      document.querySelector('[data-preset="custom"]')
+        ?.classList.add("active");
+
+      renderCalendar();
+      updateDateRangeLabel();
+    });
+
+    $("dateRangeApply").addEventListener("click", () => {
+      if (!datePickerState.start || !datePickerState.end) {
+        showNotice(
+          "Hãy chọn đủ ngày bắt đầu và ngày kết thúc.",
+          "warning"
+        );
+        return;
+      }
+
+      $("dateFrom").value = datePickerState.start;
+      $("dateTo").value = datePickerState.end;
+
+      dropdown.classList.add("hidden");
+      updateDateRangeLabel();
+      loadRows();
+    });
+
+    document.addEventListener("click", event => {
+      if (!event.target.closest(".date-field")) {
+        dropdown.classList.add("hidden");
+      }
+    });
+
+    applyDatePreset("last7");
+    renderCalendar();
   }
 
   // =====================================
@@ -346,416 +849,6 @@ $("dateTo").value = today;
     await Promise.all(workers);
   }
 
-  // =====================================
-// SEARCHABLE SINGLE ACCOUNT PICKER
-// =====================================
-
-function renderAccountPicker(keyword = "") {
-  const list = $("accountDropdownList");
-  const query = keyword.trim().toLocaleLowerCase("vi");
-
-  const accounts = state.accounts.filter(account => {
-    const name = String(account.name || "").toLocaleLowerCase("vi");
-    const id = String(account.account_id || "").toLowerCase();
-
-    return name.includes(query) || id.includes(query);
-  });
-
-  if (!accounts.length) {
-    list.innerHTML =
-      '<div class="picker-empty">Không tìm thấy tài khoản.</div>';
-    return;
-  }
-
-  const selectedId = $("accountFilter").value;
-
-  list.innerHTML = accounts.map(account => {
-    const id = String(account.account_id);
-
-    return `
-      <button
-        type="button"
-        class="account-option ${id === selectedId ? "active" : ""}"
-        data-account-id="${safeText(id)}"
-      >
-        <strong>${safeText(account.name || "Tài khoản quảng cáo")}</strong>
-        <small>
-          ID: ${safeText(id)}
-          · ${safeText(account.currency || "—")}
-        </small>
-      </button>
-    `;
-  }).join("");
-}
-
-function initAccountPicker() {
-  const input = $("accountSearch");
-  const dropdown = $("accountDropdown");
-  const toggle = $("accountPickerToggle");
-  const select = $("accountFilter");
-
-  function openDropdown() {
-    renderAccountPicker(input.value);
-    dropdown.classList.remove("hidden");
-  }
-
-  function closeDropdown() {
-    dropdown.classList.add("hidden");
-  }
-
-  input.addEventListener("focus", openDropdown);
-  input.addEventListener("input", openDropdown);
-  toggle.addEventListener("click", () => {
-    dropdown.classList.toggle("hidden");
-
-    if (!dropdown.classList.contains("hidden")) {
-      openDropdown();
-    }
-  });
-
-  $("accountDropdownList").addEventListener("click", event => {
-    const option = event.target.closest("[data-account-id]");
-    if (!option) return;
-
-    const id = option.dataset.accountId;
-    const account = state.accounts.find(
-      item => String(item.account_id) === id
-    );
-
-    if (!account) return;
-
-    select.value = id;
-
-    input.value =
-      `${account.name || "Tài khoản"} · ${id}`;
-
-    closeDropdown();
-
-    resetHierarchy();
-    syncManagerNav();
-    loadRows();
-  });
-
-  document.addEventListener("click", event => {
-    if (!event.target.closest("#accountPicker")) {
-      closeDropdown();
-    }
-  });
-
-  const first = state.accounts[0];
-
-  if (first) {
-    select.value = String(first.account_id);
-    input.value =
-      `${first.name || "Tài khoản"} · ${first.account_id}`;
-  }
-
-  renderAccountPicker();
-}
-// =====================================
-// META STYLE DATE RANGE PICKER
-// =====================================
-
-const datePickerState = {
-  month: parseISO(hcmToday()),
-  start: $("dateFrom").value,
-  end: $("dateTo").value,
-  choosingEnd: false,
-  preset: "last7"
-};
-
-const WEEKDAYS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
-
-function monthStart(date) {
-  return new Date(Date.UTC(
-    date.getUTCFullYear(),
-    date.getUTCMonth(),
-    1
-  ));
-}
-
-function shiftMonth(date, amount) {
-  return new Date(Date.UTC(
-    date.getUTCFullYear(),
-    date.getUTCMonth() + amount,
-    1
-  ));
-}
-
-function monthLabel(date) {
-  return new Intl.DateTimeFormat("vi-VN", {
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC"
-  }).format(date);
-}
-
-function renderCalendar() {
-  const host = $("calendarMonths");
-  const firstMonth = monthStart(datePickerState.month);
-  const secondMonth = shiftMonth(firstMonth, 1);
-
-  host.innerHTML = [firstMonth, secondMonth].map(month => {
-    const year = month.getUTCFullYear();
-    const monthIndex = month.getUTCMonth();
-    const firstDay = new Date(Date.UTC(year, monthIndex, 1));
-    const offset = firstDay.getUTCDay();
-    const days = new Date(Date.UTC(year, monthIndex + 1, 0))
-      .getUTCDate();
-
-    let cells = WEEKDAYS.map(day =>
-      `<div class="calendar-weekday">${day}</div>`
-    ).join("");
-
-    for (let i = 0; i < offset; i++) {
-      cells += "<div></div>";
-    }
-
-    for (let day = 1; day <= days; day++) {
-      const value = toISO(
-        new Date(Date.UTC(year, monthIndex, day))
-      );
-
-      const selected =
-        value === datePickerState.start ||
-        value === datePickerState.end;
-
-      const inRange =
-        datePickerState.start &&
-        datePickerState.end &&
-        value > datePickerState.start &&
-        value < datePickerState.end;
-
-      const disabled = value > hcmToday();
-
-      cells += `
-        <button
-          type="button"
-          class="calendar-day
-            ${selected ? "selected" : ""}
-            ${inRange ? "in-range" : ""}"
-          data-date="${value}"
-          ${disabled ? "disabled" : ""}
-        >${day}</button>
-      `;
-    }
-
-    return `
-      <div class="calendar-month">
-        <h4>${monthLabel(month)}</h4>
-        <div class="calendar-grid">${cells}</div>
-      </div>
-    `;
-  }).join("");
-
-  $("selectedStart").textContent =
-    formatVietnamDate(datePickerState.start);
-
-  $("selectedEnd").textContent =
-    formatVietnamDate(datePickerState.end);
-}
-
-function applyDatePreset(preset) {
-  const now = hcmToday();
-  const todayDate = parseISO(now);
-
-  let start = now;
-  let end = now;
-
-  switch (preset) {
-    case "today":
-      break;
-
-    case "yesterday":
-      start = end = addDays(now, -1);
-      break;
-
-    case "today_yesterday":
-      start = addDays(now, -1);
-      break;
-
-    case "last7":
-      start = addDays(now, -6);
-      break;
-
-    case "last14":
-      start = addDays(now, -13);
-      break;
-
-    case "last28":
-      start = addDays(now, -27);
-      break;
-
-    case "last30":
-      start = addDays(now, -29);
-      break;
-
-    case "this_week": {
-      const day = todayDate.getUTCDay();
-      start = addDays(now, -day);
-      break;
-    }
-
-    case "last_week": {
-      const day = todayDate.getUTCDay();
-      end = addDays(now, -day - 1);
-      start = addDays(end, -6);
-      break;
-    }
-
-    case "this_month":
-      start = toISO(new Date(Date.UTC(
-        todayDate.getUTCFullYear(),
-        todayDate.getUTCMonth(),
-        1
-      )));
-      break;
-
-    case "last_month": {
-      const firstThisMonth = new Date(Date.UTC(
-        todayDate.getUTCFullYear(),
-        todayDate.getUTCMonth(),
-        1
-      ));
-
-      end = addDays(toISO(firstThisMonth), -1);
-
-      const lastMonth = parseISO(end);
-
-      start = toISO(new Date(Date.UTC(
-        lastMonth.getUTCFullYear(),
-        lastMonth.getUTCMonth(),
-        1
-      )));
-      break;
-    }
-
-    case "maximum":
-      start = addDays(now, -364);
-      break;
-
-    case "custom":
-      datePickerState.preset = "custom";
-      renderCalendar();
-      return;
-  }
-
-  datePickerState.start = start;
-  datePickerState.end = end;
-  datePickerState.preset = preset;
-  datePickerState.month = monthStart(parseISO(start));
-
-  renderCalendar();
-  updateDateRangeLabel();
-}
-
-function updateDateRangeLabel() {
-  const labels = {
-    today: "Hôm nay",
-    yesterday: "Hôm qua",
-    today_yesterday: "Hôm nay và hôm qua",
-    last7: "7 ngày qua",
-    last14: "14 ngày qua",
-    last28: "28 ngày qua",
-    last30: "30 ngày qua",
-    this_week: "Tuần này",
-    last_week: "Tuần trước",
-    this_month: "Tháng này",
-    last_month: "Tháng trước",
-    maximum: "Tối đa",
-    custom: "Tùy chỉnh"
-  };
-
-  const label = labels[datePickerState.preset] || "Tùy chỉnh";
-
-  $("dateRangeText").textContent =
-    `${label} · ${formatVietnamDate(datePickerState.start)} – ` +
-    `${formatVietnamDate(datePickerState.end)}`;
-}
-
-function initDatePicker() {
-  const dropdown = $("dateRangeDropdown");
-
-  $("dateRangeButton").addEventListener("click", () => {
-    dropdown.classList.toggle("hidden");
-    renderCalendar();
-  });
-
-  $("calendarPrev").addEventListener("click", () => {
-    datePickerState.month = shiftMonth(datePickerState.month, -1);
-    renderCalendar();
-  });
-
-  $("calendarNext").addEventListener("click", () => {
-    datePickerState.month = shiftMonth(datePickerState.month, 1);
-    renderCalendar();
-  });
-
-  document.querySelector(".date-presets")
-    .addEventListener("click", event => {
-      const button = event.target.closest("[data-preset]");
-      if (!button) return;
-
-      document.querySelectorAll("[data-preset]")
-        .forEach(item => item.classList.remove("active"));
-
-      button.classList.add("active");
-      applyDatePreset(button.dataset.preset);
-    });
-
-  $("calendarMonths").addEventListener("click", event => {
-    const button = event.target.closest("[data-date]");
-    if (!button) return;
-
-    const value = button.dataset.date;
-
-    if (
-      !datePickerState.choosingEnd ||
-      !datePickerState.start ||
-      datePickerState.end
-    ) {
-      datePickerState.start = value;
-      datePickerState.end = "";
-      datePickerState.choosingEnd = true;
-    } else {
-      if (value < datePickerState.start) {
-        datePickerState.end = datePickerState.start;
-        datePickerState.start = value;
-      } else {
-        datePickerState.end = value;
-      }
-
-      datePickerState.choosingEnd = false;
-    }
-
-    datePickerState.preset = "custom";
-    renderCalendar();
-    updateDateRangeLabel();
-  });
-
-  $("dateRangeApply").addEventListener("click", () => {
-    if (!datePickerState.start || !datePickerState.end) {
-      showNotice("Hãy chọn đủ ngày bắt đầu và ngày kết thúc.", "warning");
-      return;
-    }
-
-    $("dateFrom").value = datePickerState.start;
-    $("dateTo").value = datePickerState.end;
-
-    dropdown.classList.add("hidden");
-    updateDateRangeLabel();
-    loadRows();
-  });
-
-  document.addEventListener("click", event => {
-    if (!event.target.closest(".date-field")) {
-      dropdown.classList.add("hidden");
-    }
-  });
-
-  applyDatePreset("last7");
-  renderCalendar();
-}
   // =====================================
   // LOAD EXACT REACH FROM META
   // =====================================
@@ -790,15 +883,18 @@ function initDatePicker() {
     const result = await response.json();
 
     if (!response.ok || !result.success) {
-      throw new Error(
-        result.error || `HTTP ${response.status}`
-      );
+      throw new Error(result.error || `HTTP ${response.status}`);
     }
 
     return Number(result.reach) || 0;
   }
 
-  async function loadReachForSelection(accounts, since, until) {
+  async function loadReachForSelection(
+    account,
+    since,
+    until,
+    version
+  ) {
     state.reach = null;
     state.reachError = null;
 
@@ -826,60 +922,24 @@ function initDatePicker() {
       filterId = state.selectedAdsetId;
     }
 
-    if (filterId) {
-      const visibleAccountIds = new Set(
-        state.rows.map(row => String(row.account_id))
+    try {
+      const value = await fetchReach(
+        account.account_id,
+        since,
+        until,
+        level,
+        filterField,
+        filterId
       );
 
-      accounts = accounts.filter(account =>
-        visibleAccountIds.has(String(account.account_id))
-      );
-    }
+      if (version !== state.loadVersion) return;
 
-    if (!accounts.length) {
-      state.reachError = "Không xác định được tài khoản lấy Reach.";
-      return;
-    }
+      state.reach = value;
+    } catch (error) {
+      if (version !== state.loadVersion) return;
 
-    let total = 0;
-    let success = 0;
-    const errors = [];
-
-    await Limit(accounts, 5, async account => {
-      try {
-        const value = await fetchReach(
-          account.account_id,
-          since,
-          until,
-          level,
-          filterField,
-          filterId
-        );
-
-        total += value;
-        success++;
-      } catch (error) {
-        errors.push(
-          `${account.name || account.account_id}: ${error.message}`
-        );
-      }
-    });
-
-    if (success > 0) {
-      state.reach = total;
-    }
-
-    if (errors.length) {
-      state.reachError =
-        `${errors.length} tài khoản không lấy được Reach: ` +
-        errors.slice(0, 2).join(" | ");
-    }
-
-    if (!success) {
       state.reach = null;
-      state.reachError =
-        errors.slice(0, 3).join(" | ") ||
-        "Không lấy được Reach từ Meta.";
+      state.reachError = error.message;
     }
   }
 
@@ -940,7 +1000,7 @@ function initDatePicker() {
   }
 
   function recordKey(row) {
-    const accountId = String(row.account_id || "").trim();
+    const accountId = normalizeAccountId(row.account_id);
     const objectId = getObjectId(row);
     const dateStart = String(row.date_start || "").trim();
 
@@ -995,7 +1055,7 @@ function initDatePicker() {
   }
 
   // =====================================
-  // LOAD ALL DATA
+  // LOAD ALL DATA - STRICT SINGLE ACCOUNT
   // =====================================
 
   async function loadRows() {
@@ -1017,24 +1077,28 @@ function initDatePicker() {
         throw new Error("Khoảng ngày không hợp lệ.");
       }
 
-      const chosen = $("accountFilter").value;
-      
-      const accounts = state.accounts.filter(
-        account => String(account.account_id) === chosen
-      );
+      // CHỈ CHỌN MỘT TÀI KHOẢN
+      const chosen = getSelectedAccountId();
 
-      if (!accounts.length) {
-        throw new Error("Không tìm thấy tài khoản phù hợp.");
+      if (!chosen) {
+        throw new Error("Vui lòng chọn một tài khoản quảng cáo.");
       }
 
+      const account = state.accounts.find(item =>
+        normalizeAccountId(item.account_id) === chosen
+      );
+
+      if (!account) {
+        throw new Error("Không tìm thấy tài khoản quảng cáo đã chọn.");
+      }
+
+      // Chỉ tạo công việc cho tài khoản đang chọn.
       const months = monthKeys(start, end);
 
-      const jobs = accounts.flatMap(account =>
-        months.map(month => ({
-          account,
-          month
-        }))
-      );
+      const jobs = months.map(month => ({
+        account,
+        month
+      }));
 
       const loaded = [];
       const errors = [];
@@ -1069,11 +1133,15 @@ function initDatePicker() {
 
       if (version !== state.loadVersion) return;
 
-      // FILTER + DEDUPLICATE
+      // LỌC TÀI KHOẢN TRƯỚC KHI ĐƯA VÀO STATE
+      const accountRows = loaded.filter(row =>
+        normalizeAccountId(row.account_id) === chosen
+      );
 
+      // FILTER + DEDUPLICATE
       const dedupe = new Map();
 
-      loaded.forEach(row => {
+      accountRows.forEach(row => {
         if (!row || typeof row !== "object") return;
         if (!row.date_start) return;
 
@@ -1099,29 +1167,23 @@ function initDatePicker() {
       );
 
       state.page = 1;
+      state.reach = null;
+      state.reachError = null;
 
-      // RENDER
-
+      // Render dữ liệu đúng tài khoản.
       renderDashboard();
 
-      // LOAD REACH IN BACKGROUND
+      // Tải Reach cho đúng một tài khoản.
+      loadReachForSelection(
+        account,
+        start,
+        end,
+        version
+      ).then(() => {
+        if (version !== state.loadVersion) return;
 
-      state.reach = null;
-      renderKPIs(state.rows);
-
-      loadReachForSelection(accounts, start, end)
-        .then(() => {
-          if (version === state.loadVersion) {
-            renderKPIs(state.rows);
-          }
-        })
-        .catch(error => {
-          if (version === state.loadVersion) {
-            state.reach = null;
-            state.reachError = error.message;
-            renderKPIs(state.rows);
-          }
-        });
+        renderKPIs(filterRowsBySelectedAccount(state.rows));
+      });
 
       if (errors.length) {
         showNotice(
@@ -1133,6 +1195,11 @@ function initDatePicker() {
 
     } catch (error) {
       if (version === state.loadVersion) {
+        state.rows = [];
+        state.reach = null;
+        state.reachError = error.message;
+
+        renderDashboard();
         showNotice(error.message, "error");
       }
     } finally {
@@ -1163,7 +1230,10 @@ function initDatePicker() {
   }
 
   function renderKPIs(rows) {
-    const spend = groupByCurrency(rows);
+    // Kiểm tra tài khoản lần cuối trước khi tính KPI.
+    const selectedRows = filterRowsBySelectedAccount(rows);
+
+    const spend = groupByCurrency(selectedRows);
     const spendEl = $("spendKpis");
 
     const currencies = Object.keys(spend).sort();
@@ -1171,14 +1241,16 @@ function initDatePicker() {
     spendEl.innerHTML = currencies.length
       ? currencies.map(currency => `
           <div class="currency-line">
-            <strong>${safeText(fmtMoney(spend[currency], currency))}</strong>
+            <strong>
+              ${safeText(fmtMoney(spend[currency], currency))}
+            </strong>
             <span>${safeText(currency)}</span>
           </div>
         `).join("")
       : '<div class="muted">Không có chi tiêu trong kỳ</div>';
 
     $("impressionsKpi").textContent =
-      fmtNumber(sum(rows, "impressions"));
+      fmtNumber(sum(selectedRows, "impressions"));
 
     $("reachKpi").textContent =
       state.reach === null
@@ -1190,16 +1262,16 @@ function initDatePicker() {
       "Reach lấy trực tiếp từ Meta theo khoảng ngày.";
 
     $("clicksKpi").textContent =
-      fmtNumber(sum(rows, "clicks"));
+      fmtNumber(sum(selectedRows, "clicks"));
 
     $("resultsKpi").textContent =
-      fmtNumber(sum(rows, "results"));
+      fmtNumber(sum(selectedRows, "results"));
 
     const leadEl = $("leadKpi");
 
     if (leadEl) {
       leadEl.textContent =
-        fmtNumber(sum(rows, "lead_results"));
+        fmtNumber(sum(selectedRows, "lead_results"));
     }
   }
 
@@ -1238,20 +1310,22 @@ function initDatePicker() {
   }
 
   function drawCharts(rows) {
+    // Kiểm tra tài khoản trước khi vẽ biểu đồ.
+    const selectedRows = filterRowsBySelectedAccount(rows);
+
+    destroyCharts();
+
     const dates = [
-      ...new Set(rows.map(row => row.date_start))
+      ...new Set(selectedRows.map(row => row.date_start))
     ].sort();
 
     const currencies = [
       ...new Set(
-        rows.map(row => row.account_currency || "UNKNOWN")
+        selectedRows.map(row => row.account_currency || "UNKNOWN")
       )
     ].sort();
 
     const spendHost = $("spendCharts");
-
-    state.spendCharts.forEach(chart => chart.destroy());
-    state.spendCharts = [];
 
     spendHost.innerHTML = "";
 
@@ -1277,7 +1351,7 @@ function initDatePicker() {
         spendHost.appendChild(card);
 
         const values = dates.map(date =>
-          rows
+          selectedRows
             .filter(row =>
               row.date_start === date &&
               (row.account_currency || "UNKNOWN") === currency
@@ -1310,7 +1384,10 @@ function initDatePicker() {
               tooltip: {
                 callbacks: {
                   label: context =>
-                    `${currency}: ${fmtMoney(context.parsed.y, currency)}`
+                    `${currency}: ${fmtMoney(
+                      context.parsed.y,
+                      currency
+                    )}`
                 }
               }
             },
@@ -1342,11 +1419,7 @@ function initDatePicker() {
       });
     }
 
-    const resultsMap = aggregateDaily(rows, "results");
-
-    if (state.resultsChart) {
-      state.resultsChart.destroy();
-    }
+    const resultsMap = aggregateDaily(selectedRows, "results");
 
     state.resultsChart = new Chart(
       $("resultsChart"),
@@ -1391,12 +1464,13 @@ function initDatePicker() {
   // =====================================
 
   function aggregateByObject(rows) {
+    const selectedRows = filterRowsBySelectedAccount(rows);
     const groups = new Map();
 
-    rows.forEach(row => {
+    selectedRows.forEach(row => {
       if (!row || row.level !== state.level) return;
 
-      const accountId = String(row.account_id || "").trim();
+      const accountId = normalizeAccountId(row.account_id);
       const objectId = getObjectId(row);
 
       if (!accountId || !objectId) return;
@@ -1488,10 +1562,10 @@ function initDatePicker() {
       .trim()
       .toLocaleLowerCase("vi");
 
-    const sourceRows =
-      state.viewMode === "manager"
-        ? aggregateByObject(state.rows)
-        : state.rows;
+    // Chỉ sử dụng các dòng thuộc tài khoản được chọn.
+    const selectedRows = filterRowsBySelectedAccount(state.rows);
+
+    const sourceRows = aggregateByObject(selectedRows);
 
     const rows = sourceRows.filter(row => {
       if (!query) return true;
@@ -1532,14 +1606,23 @@ function initDatePicker() {
     const start = (state.page - 1) * PAGE_SIZE;
     const visible = rows.slice(start, start + PAGE_SIZE);
 
-    const isManager = state.viewMode === "manager";
-
-    const headers = isManager
-      ? state.level === "campaign"
+    const headers = state.level === "campaign"
+      ? [
+          "Khoảng ngày",
+          "Tài khoản",
+          "Chiến dịch",
+          "Tiền tệ",
+          "Chi tiêu",
+          "Hiển thị",
+          "Nhấp",
+          "CTR",
+          "CPC",
+          "Kết quả",
+          "Lead"
+        ]
+      : state.level === "adset"
         ? [
-            "Khoảng ngày",
-            "Tài khoản",
-            "Chiến dịch",
+            "Nhóm quảng cáo",
             "Tiền tệ",
             "Chi tiêu",
             "Hiển thị",
@@ -1549,44 +1632,17 @@ function initDatePicker() {
             "Kết quả",
             "Lead"
           ]
-        : state.level === "adset"
-          ? [
-              "Nhóm quảng cáo",
-              "Tiền tệ",
-              "Chi tiêu",
-              "Hiển thị",
-              "Nhấp",
-              "CTR",
-              "CPC",
-              "Kết quả",
-              "Lead"
-            ]
-          : [
-              "Quảng cáo",
-              "Tiền tệ",
-              "Chi tiêu",
-              "Hiển thị",
-              "Nhấp",
-              "CTR",
-              "CPC",
-              "Kết quả",
-              "Lead"
-            ]
-      : [
-          "Ngày",
-          "Tài khoản",
-          "Chiến dịch",
-          "Nhóm quảng cáo",
-          "Quảng cáo",
-          "Tiền tệ",
-          "Chi tiêu",
-          "Hiển thị",
-          "Nhấp",
-          "CTR",
-          "CPC",
-          "Kết quả",
-          "Lead"
-        ];
+        : [
+            "Quảng cáo",
+            "Tiền tệ",
+            "Chi tiêu",
+            "Hiển thị",
+            "Nhấp",
+            "CTR",
+            "CPC",
+            "Kết quả",
+            "Lead"
+          ];
 
     const headerRow = $("dataTable")
       .closest("table")
@@ -1598,29 +1654,31 @@ function initDatePicker() {
         .join("");
     }
 
-    $("dataTable").innerHTML = visible.map(row => {
-      const commonMetrics = `
-        <td><span class="currency-tag">
+    const commonMetrics = row => `
+      <td>
+        <span class="currency-tag">
           ${safeText(row.account_currency || "—")}
-        </span></td>
-        <td class="numeric">
-          ${safeText(fmtMoney(row.spend, row.account_currency))}
-        </td>
-        <td class="numeric">${fmtNumber(row.impressions)}</td>
-        <td class="numeric">${fmtNumber(row.clicks)}</td>
-        <td class="numeric">
-          ${Number(row.ctr || 0).toLocaleString("vi-VN", {
-            maximumFractionDigits: 2
-          })}%
-        </td>
-        <td class="numeric">
-          ${safeText(fmtMoney(row.cpc, row.account_currency))}
-        </td>
-        <td class="numeric">${fmtNumber(row.results)}</td>
-        <td class="numeric">${fmtNumber(row.lead_results)}</td>
-      `;
+        </span>
+      </td>
+      <td class="numeric">
+        ${safeText(fmtMoney(row.spend, row.account_currency))}
+      </td>
+      <td class="numeric">${fmtNumber(row.impressions)}</td>
+      <td class="numeric">${fmtNumber(row.clicks)}</td>
+      <td class="numeric">
+        ${Number(row.ctr || 0).toLocaleString("vi-VN", {
+          maximumFractionDigits: 2
+        })}%
+      </td>
+      <td class="numeric">
+        ${safeText(fmtMoney(row.cpc, row.account_currency))}
+      </td>
+      <td class="numeric">${fmtNumber(row.results)}</td>
+      <td class="numeric">${fmtNumber(row.lead_results)}</td>
+    `;
 
-      if (isManager && state.level === "campaign") {
+    $("dataTable").innerHTML = visible.map(row => {
+      if (state.level === "campaign") {
         return `
           <tr>
             <td>
@@ -1639,12 +1697,12 @@ function initDatePicker() {
                 ${safeText(row.campaign_name || "—")} ↗
               </button>
             </td>
-            ${commonMetrics}
+            ${commonMetrics(row)}
           </tr>
         `;
       }
 
-      if (isManager && state.level === "adset") {
+      if (state.level === "adset") {
         return `
           <tr>
             <td>
@@ -1657,28 +1715,15 @@ function initDatePicker() {
                 ${safeText(row.adset_name || "—")} ↗
               </button>
             </td>
-            ${commonMetrics}
-          </tr>
-        `;
-      }
-
-      if (isManager && state.level === "ad") {
-        return `
-          <tr>
-            <td>${safeText(row.ad_name || "—")}</td>
-            ${commonMetrics}
+            ${commonMetrics(row)}
           </tr>
         `;
       }
 
       return `
         <tr>
-          <td>${safeText(row.date_start || "—")}</td>
-          <td>${safeText(row.account_name || "—")}</td>
-          <td>${safeText(row.campaign_name || "—")}</td>
-          <td>${safeText(row.adset_name || "—")}</td>
           <td>${safeText(row.ad_name || "—")}</td>
-          ${commonMetrics}
+          ${commonMetrics(row)}
         </tr>
       `;
     }).join("") || `
@@ -1691,9 +1736,8 @@ function initDatePicker() {
     `;
 
     $("rowCount").textContent =
-      isManager
-        ? `${fmtNumber(rows.length)} đối tượng quảng cáo (đã cộng dồn theo ID)`
-        : `${fmtNumber(rows.length)} bản ghi theo ngày`;
+      `${fmtNumber(rows.length)} đối tượng quảng cáo ` +
+      "(đã cộng dồn theo ID)";
 
     $("pageInfo").textContent =
       `Trang ${state.page}/${pages} · Hiển thị ${visible.length}/${rows.length}`;
@@ -1707,20 +1751,25 @@ function initDatePicker() {
   // =====================================
 
   function renderDashboard() {
-    const rows = state.rows;
+    // Lọc lần cuối trước khi render toàn bộ Dashboard.
+    const rows = filterRowsBySelectedAccount(state.rows);
+
     const isManager = state.viewMode === "manager";
+    const account = getSelectedAccount();
 
     $("dashboard").classList.remove("hidden");
 
     $("periodLabel").textContent =
       `${$("dateFrom").value} đến ${$("dateTo").value} · ` +
-      `${$("accountFilter").selectedOptions[0].textContent}`;
+      `${account
+        ? `${account.name || "Tài khoản"} · ${account.account_id}`
+        : "Chưa chọn tài khoản"}`;
 
     syncManagerNav();
+
+    // KPI luôn lấy đúng tài khoản đang chọn.
     renderKPIs(rows);
 
-    // Dashboard: hiện biểu đồ, ẩn bảng.
-    // Trình quản lý: ẩn biểu đồ, hiện bảng.
     $("chartGrid").classList.toggle("hidden", isManager);
 
     const tablePanel = document.querySelector(".table-panel");
@@ -1819,18 +1868,14 @@ function initDatePicker() {
   document.querySelector(".manager-nav")
     .classList.add("hidden");
 
-  $("applyBtn").addEventListener(
-    "click",
-    loadRows
-  );
+  $("applyBtn").addEventListener("click", () => {
+    loadRows();
+  });
 
-  $("refreshBtn").addEventListener(
-    "click",
-    async () => {
-      state.cache.clear();
-      await loadRows();
-    }
-  );
+  $("refreshBtn").addEventListener("click", async () => {
+    state.cache.clear();
+    await loadRows();
+  });
 
   document.querySelectorAll(".level-tab")
     .forEach(tab => {
@@ -1850,59 +1895,53 @@ function initDatePicker() {
     }
   );
 
-  $("dataTable").addEventListener(
-    "click",
-    event => {
-      const button = event.target.closest("[data-action]");
+  $("dataTable").addEventListener("click", event => {
+    const button = event.target.closest("[data-action]");
+    if (!button) return;
 
-      if (!button) return;
-
-      if (button.dataset.action === "open-campaign") {
-        openCampaign(button);
-      } else if (button.dataset.action === "open-adset") {
-        openAdset(button);
-      }
+    if (button.dataset.action === "open-campaign") {
+      openCampaign(button);
+    } else if (button.dataset.action === "open-adset") {
+      openAdset(button);
     }
-  );
+  });
 
   $("accountFilter").addEventListener("change", () => {
+    const account = getSelectedAccount();
+
+    if (account) {
+      $("accountSearch").value =
+        `${account.name || "Tài khoản"} · ${account.account_id}`;
+    }
+
     resetHierarchy();
     syncManagerNav();
     loadRows();
   });
 
-  $("tableSearch").addEventListener(
-    "input",
-    () => {
-      state.page = 1;
+  $("tableSearch").addEventListener("input", () => {
+    state.page = 1;
+    renderTable();
+  });
+
+  $("prevPage").addEventListener("click", () => {
+    if (state.page > 1) {
+      state.page--;
       renderTable();
     }
-  );
+  });
 
-  $("prevPage").addEventListener(
-    "click",
-    () => {
-      if (state.page > 1) {
-        state.page--;
-        renderTable();
-      }
+  $("nextPage").addEventListener("click", () => {
+    const pages = Math.max(
+      1,
+      Math.ceil(state.filteredRows.length / PAGE_SIZE)
+    );
+
+    if (state.page < pages) {
+      state.page++;
+      renderTable();
     }
-  );
-
-  $("nextPage").addEventListener(
-    "click",
-    () => {
-      const pages = Math.max(
-        1,
-        Math.ceil(state.filteredRows.length / PAGE_SIZE)
-      );
-
-      if (state.page < pages) {
-        state.page++;
-        renderTable();
-      }
-    }
-  );
+  });
 
   // =====================================
   // INITIALIZATION
@@ -1911,18 +1950,21 @@ function initDatePicker() {
   (async () => {
     try {
       await loadAccounts();
-      
+
       initAccountPicker();
       initDatePicker();
-      
+
       syncManagerNav();
+
       await loadRows();
+
     } catch (error) {
       $("loading").classList.add("hidden");
+      $("refreshBtn").disabled = false;
 
       showNotice(
         `Không tải được danh sách tài khoản: ${error.message}. ` +
-        `Hãy kiểm tra GitHub Pages và tệp data/accounts.json.`,
+        "Hãy kiểm tra GitHub Pages và tệp data/accounts.json.",
         "error"
       );
     }
