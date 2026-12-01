@@ -74,7 +74,11 @@ jobs:
               state = json.load(f)
 
           completed = str(
-              bool(state.get("initial_sync_completed", False))
+              bool(
+                  state.get("initial_sync_complete")
+                  or state.get("initial_sync_completed")
+                  or state.get("initial_completed")
+              )
           ).lower()
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
@@ -160,7 +164,11 @@ jobs:
               state = json.load(f)
 
           completed = str(
-              bool(state.get("initial_sync_completed", False))
+              bool(
+                  state.get("initial_sync_complete")
+                  or state.get("initial_sync_completed")
+                  or state.get("initial_completed")
+              )
           ).lower()
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
@@ -246,7 +254,11 @@ jobs:
               state = json.load(f)
 
           completed = str(
-              bool(state.get("initial_sync_completed", False))
+              bool(
+                  state.get("initial_sync_complete")
+                  or state.get("initial_sync_completed")
+                  or state.get("initial_completed")
+              )
           ).lower()
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
