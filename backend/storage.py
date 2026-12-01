@@ -549,19 +549,7 @@ def update_ads(
             [],
         )
 
-        for row in month_new_rows:
 
-            key = make_record_key(row)
-
-            if not key:
-                continue
-
-            old_row = old_refreshed.get(key, {})
-
-            merged[key] = _merge_record(
-                old_row,
-                row,
-            )
 
         # Bảo toàn bản ghi cũ trong phạm vi làm mới
         # nếu API không trả về bản ghi đó.
