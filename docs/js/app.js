@@ -715,89 +715,138 @@
     }).format(date);
   }
 
+  
+function selectCalendarDate(value) {
+  if (!value || value > hcmToday()) return;
+
+  if (
+    !datePickerState.choosingEnd ||
+    !datePickerState.start ||
+    datePickerState.end
+  ) {
+    datePickerState.start = value;
+    datePickerState.end = "";
+    datePickerState.choosingEnd = true;
+  } else {
+    if (value < datePickerState.start) {
+      datePickerState.end = datePickerState.start;
+      datePickerState.start = value;
+    } else {
+      datePickerState.end = value;
+    }
+
+    datePickerState.choosingEnd = false;
+  }
+
+  datePickerState.preset = "custom";
+
+  document.querySelectorAll("[data-preset]").forEach(item => {
+    item.classList.toggle(
+      "active",
+      item.dataset.preset === "custom"
+    );
+  });
+
+  renderCalendar();
+}
+
+
   // =====================================
   // RENDER CALENDAR
   // =====================================
 
-  function renderCalendar() {
-    const host = $("calendarMonths");
-    if (!host) return;
+  
+function renderCalendar() {
+  const host = $("calendarMonths");
+  if (!host) return;
 
-    const firstMonth = monthStart(datePickerState.month);
-    const secondMonth = shiftMonth(firstMonth, 1);
+  const firstMonth = monthStart(datePickerState.month);
+  const secondMonth = shiftMonth(firstMonth, 1);
 
-    host.innerHTML = [firstMonth, secondMonth].map(month => {
-      const year = month.getUTCFullYear();
-      const monthIndex = month.getUTCMonth();
+  host.innerHTML = [firstMonth, secondMonth].map(month => {
+    const year = month.getUTCFullYear();
+    const monthIndex = month.getUTCMonth();
 
-      const firstDay = new Date(Date.UTC(year, monthIndex, 1));
-      const offset = firstDay.getUTCDay();
+    const firstDay = new Date(Date.UTC(year, monthIndex, 1));
+    const offset = firstDay.getUTCDay();
 
-      const days = new Date(Date.UTC(
-        year,
-        monthIndex + 1,
-        0
-      )).getUTCDate();
+    const days = new Date(Date.UTC(
+      year,
+      monthIndex + 1,
+      0
+    )).getUTCDate();
 
-      let cells = WEEKDAYS.map(day =>
-        `<div class="calendar-weekday">${day}</div>`
-      ).join("");
+    let cells = WEEKDAYS.map(day =>
+      `<div class="calendar-weekday">${day}</div>`
+    ).join("");
 
-      for (let i = 0; i < offset; i++) {
-        cells += "<div></div>";
-      }
+    for (let i = 0; i < offset; i++) {
+      cells += "<div></div>";
+    }
 
-      for (let day = 1; day <= days; day++) {
-        const value = toISO(
-          new Date(Date.UTC(year, monthIndex, day))
-        );
+    for (let day = 1; day <= days; day++) {
+      const value = toISO(
+        new Date(Date.UTC(year, monthIndex, day))
+      );
 
-        const selected =
-          value === datePickerState.start ||
-          value === datePickerState.end;
+      const selected =
+        value === datePickerState.start ||
+        value === datePickerState.end;
 
-        const inRange =
-          datePickerState.start &&
-          datePickerState.end &&
-          value > datePickerState.start &&
-          value < datePickerState.end;
+      const inRange =
+        datePickerState.start &&
+        datePickerState.end &&
+        value > datePickerState.start &&
+        value < datePickerState.end;
 
-        // Không cho chọn ngày tương lai.
-        const disabled = value > hcmToday();
+      const disabled = value > hcmToday();
 
-        cells += `
-          <button
-            type="button"
-            class="calendar-day
-              ${selected ? "selected" : ""}
-              ${inRange ? "in-range" : ""}"
-            data-date="${value}"
-            ${disabled ? "disabled" : ""}
-          >${day}</button>
-        `;
-      }
-
-      return `
-        <div class="calendar-month">
-          <h4>${monthLabel(month)}</h4>
-          <div class="calendar-grid">${cells}</div>
-        </div>
+      cells += `
+        <button
+          type="button"
+          class="calendar-day
+            ${selected ? "selected" : ""}
+            ${inRange ? "in-range" : ""}"
+          data-date="${value}"
+          ${disabled ? "disabled" : ""}
+        >${day}</button>
       `;
-    }).join("");
-
-    const selectedStart = $("selectedStart");
-    const selectedEnd = $("selectedEnd");
-
-    if (selectedStart) {
-      selectedStart.textContent =
-        formatVietnamDate(datePickerState.start);
     }
 
-    if (selectedEnd) {
-      selectedEnd.textContent =
-        formatVietnamDate(datePickerState.end);
-    }
+    return `
+      <div class="calendar-month">
+        <h4>${monthLabel(month)}</h4>
+        <div class="calendar-grid">${cells}</div>
+      </div>
+    `;
+  }).join("");
+
+  // Gắn sự kiện trực tiếp cho từng nút ngày.
+  host.querySelectorAll("button.calendar-day").forEach(button => {
+    button.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+
+      if (button.disabled) return;
+
+      selectCalendarDate(button.dataset.date);
+    });
+  });
+
+  const selectedStart = $("selectedStart");
+  const selectedEnd = $("selectedEnd");
+
+  if (selectedStart) {
+    selectedStart.textContent =
+      formatVietnamDate(datePickerState.start);
   }
+
+  if (selectedEnd) {
+    selectedEnd.textContent =
+      formatVietnamDate(datePickerState.end);
+  }
+}
+
 
   // =====================================
   // UPDATE DATE LABEL
@@ -1064,54 +1113,6 @@
     // Chỉ chọn ngày tạm.
     // -------------------------------------
 
-    calendarMonths.addEventListener("click", event => {
-      const button = event.target.closest("button[data-date]");
-
-      if (!button || button.disabled) return;
-
-      event.preventDefault();
-      event.stopPropagation();
-
-      const value = button.dataset.date;
-
-      if (!value || value > hcmToday()) return;
-
-      // Lần đầu: chọn ngày bắt đầu.
-      if (
-        !datePickerState.choosingEnd ||
-        !datePickerState.start ||
-        datePickerState.end
-      ) {
-        datePickerState.start = value;
-        datePickerState.end = "";
-        datePickerState.choosingEnd = true;
-      } else {
-        // Lần thứ hai: chọn ngày kết thúc.
-        if (value < datePickerState.start) {
-          datePickerState.end = datePickerState.start;
-          datePickerState.start = value;
-        } else {
-          datePickerState.end = value;
-        }
-
-        datePickerState.choosingEnd = false;
-      }
-
-      datePickerState.preset = "custom";
-
-      // Hiển thị trạng thái tùy chỉnh trong khu vực preset.
-      document.querySelectorAll("[data-preset]")
-        .forEach(item => item.classList.remove("active"));
-
-      document.querySelector('[data-preset="custom"]')
-        ?.classList.add("active");
-
-      // Chỉ render lại lịch.
-      // Không đóng lịch.
-      // Không đổi nhãn khoảng ngày đã áp dụng.
-      // Không gọi loadRows().
-      renderCalendar();
-    });
 
     // -------------------------------------
     // NÚT ÁP DỤNG NGÀY TÙY CHỈNH
