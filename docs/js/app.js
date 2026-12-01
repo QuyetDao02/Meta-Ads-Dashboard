@@ -1018,8 +1018,6 @@ function initDatePicker() {
       }
 
       const chosen = $("accountFilter").value;
-
-      const chosen = $("accountFilter").value;
       
       const accounts = state.accounts.filter(
         account => String(account.account_id) === chosen
