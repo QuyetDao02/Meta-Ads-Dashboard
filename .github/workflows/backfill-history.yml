@@ -1,0 +1,150 @@
+name: Meta Ads - Backfill History (365 Days)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Serialize with the regular sync so both workflows never write
+# docs/data at the same time.
+concurrency:
+  group: meta-ads-dashboard-sync
+  cancel-in-progress: false
+
+env:
+  META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+  META_API_VERSION: v25.0
+  RETENTION_DAYS: "365"
+  INITIAL_SYNC_DAYS: "365"
+  INITIAL_SYNC_CHUNK_DAYS: "7"
+  PROCESS_BUDGET_SECONDS: "20400"
+  COMMIT_EVERY_TASKS: "50"
+  API_PAGE_LIMIT: "500"
+  MAX_RETRIES: "10"
+  REQUEST_TIMEOUT: "90"
+  PYTHONUNBUFFERED: "1"
+  LOG_LEVEL: INFO
+
+jobs:
+  backfill_1:
+    name: Backfill - Part 1 of 6
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    outputs:
+      complete: ${{ steps.result.outputs.complete }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Verify Meta secret exists
+        run: |
+          test -n "$META_ACCESS_TOKEN" || (echo "META_ACCESS_TOKEN secret is missing" && exit 1)
+      - name: Run historical backfill
+        id: result
+        run: |
+          python backend/backfill_history.py
+          echo "complete=$(grep '^BACKFILL_COMPLETE=' <(python -c 'print("BACKFILL_COMPLETE=" + str(__import__("json").load(open("docs/data/sync_state.json")).get("backfill_complete", False)).lower())' ))" >> "$GITHUB_OUTPUT"
+      - name: Commit data and checkpoint
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data/
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Meta Ads historical backfill checkpoint"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+  backfill_2:
+    name: Backfill - Part 2 of 6
+    needs: backfill_1
+    if: needs.backfill_1.outputs.complete != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    outputs:
+      complete: ${{ steps.result.outputs.complete }}
+    steps: &backfill_steps
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run historical backfill
+        id: result
+        run: |
+          python backend/backfill_history.py
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          with open("docs/data/sync_state.json", encoding="utf-8") as f:
+              state = json.load(f)
+          print("complete=" + str(bool(state.get("backfill_complete"))).lower())
+          PY
+      - name: Commit data and checkpoint
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data/
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Meta Ads historical backfill checkpoint"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+  backfill_3:
+    name: Backfill - Part 3 of 6
+    needs: backfill_2
+    if: needs.backfill_2.outputs.complete != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    outputs:
+      complete: ${{ steps.result.outputs.complete }}
+    steps: *backfill_steps
+
+  backfill_4:
+    name: Backfill - Part 4 of 6
+    needs: backfill_3
+    if: needs.backfill_3.outputs.complete != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    outputs:
+      complete: ${{ steps.result.outputs.complete }}
+    steps: *backfill_steps
+
+  backfill_5:
+    name: Backfill - Part 5 of 6
+    needs: backfill_4
+    if: needs.backfill_4.outputs.complete != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    outputs:
+      complete: ${{ steps.result.outputs.complete }}
+    steps: *backfill_steps
+
+  backfill_6:
+    name: Backfill - Part 6 of 6
+    needs: backfill_5
+    if: needs.backfill_5.outputs.complete != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    outputs:
+      complete: ${{ steps.result.outputs.complete }}
+    steps: *backfill_steps
