@@ -649,50 +649,52 @@ reachError: null,
 
      state.page = 1;
 
-renderDashboard();
 
-loadReachForSelection(accounts, start, end)
-  .then(() => {
-    if (version !== state.loadVersion) return;
+  // =====================================
+  // RENDER DASHBOARD
+  // =====================================
 
-    renderKPIs(state.rows);
-  })
-  .catch(error => {
-    if (version !== state.loadVersion) return;
+  function renderDashboard() {
+    const rows = state.rows;
+    const isManager = state.viewMode === "manager";
 
-    state.reach = null;
-    state.reachError = error.message;
-    renderKPIs(state.rows);
-  });
+    $("dashboard").classList.remove("hidden");
 
-      if (errors.length) {
-        const sample = errors.slice(0, 3).join(" | ");
+    $("periodLabel").textContent =
+      `${$("dateFrom").value} đến ${$("dateTo").value} · ` +
+      `${$("accountFilter").selectedOptions[0].textContent}`;
 
-        showNotice(
-          `Đã tải dữ liệu nhưng có ${errors.length}/${jobs.length} ` +
-          `tệp không đọc được. Ví dụ: ${sample}.`,
-          "warning"
-        );
-      }
+    syncManagerNav();
 
-      $("lastUpdated").textContent =
-        `Tải lúc ${new Date().toLocaleTimeString("vi-VN")}`;
+    // Luôn hiển thị 6 thẻ KPI ở cả hai chế độ.
+    renderKPIs(rows);
 
-    } catch (error) {
-      if (version === state.loadVersion) {
-        showNotice(
-          error.message || "Không thể tải dữ liệu.",
-          "error"
-        );
-      }
-    } finally {
-      if (version === state.loadVersion) {
-        state.loading = false;
-        $("loading").classList.add("hidden");
-        $("refreshBtn").disabled = false;
-      }
+    // Dashboard: hiện biểu đồ, ẩn bảng.
+    // Trình quản lý quảng cáo: ẩn biểu đồ, hiện bảng.
+    $("chartGrid").classList.toggle("hidden", isManager);
+
+    const tablePanel = document.querySelector(".table-panel");
+    if (tablePanel) {
+      tablePanel.classList.toggle("hidden", !isManager);
+    }
+
+    $("managerModeHint").classList.toggle(
+      "hidden",
+      !isManager
+    );
+
+    if (isManager) {
+      $("tableTitle").textContent =
+        "Hiệu quả cộng dồn theo đối tượng";
+
+      // Chỉ dựng bảng trong Trình quản lý quảng cáo.
+      renderTable();
+    } else {
+      // Dashboard chỉ hiển thị biểu đồ.
+      drawCharts(rows);
     }
   }
+
 
   // =====================================
   // CURRENCY KPI
