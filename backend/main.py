@@ -338,6 +338,7 @@ def process_task(client, account, task, audit=False):
     return len(rows)
 
 
+
 def run_tasks(
     client,
     accounts_map,
@@ -374,20 +375,13 @@ def run_tasks(
                 f"Account {account_id} is not accessible. "
                 "Stopping sync without advancing checkpoint."
             )
-        
+
         process_task(
             client,
             account,
             task,
             audit=(phase_name == "audit"),
         )
-        else:
-            process_task(
-                client,
-                account,
-                task,
-                audit=(phase_name == "audit"),
-            )
 
         completed = index + 1
         state[index_key] = completed
@@ -412,6 +406,7 @@ def run_tasks(
     save_sync_state(state)
 
     return completed >= total
+
 
 
 # ============================================================
@@ -766,7 +761,46 @@ def run():
     if pruned:
         LOGGER.info("Expired historical data pruned: %s", pruned)
 
+    
     state = load_sync_state()
+    
+    # ========================================================
+    # MIGRATE LEGACY CHECKPOINT KEYS
+    # Preserve existing progress; never reset the checkpoint.
+    # ========================================================
+    
+    legacy_key_map = {
+        "incremental_since": "incremental_sync_since",
+        "incremental_until": "incremental_sync_until",
+        "incremental_account_ids": "incremental_sync_account_ids",
+        "incremental_task_index": "incremental_sync_task_index",
+        "incremental_tasks_total": "incremental_sync_total_tasks",
+    }
+    
+    checkpoint_migrated = False
+    
+    for old_key, new_key in legacy_key_map.items():
+        if old_key in state and new_key not in state:
+            state[new_key] = state[old_key]
+            checkpoint_migrated = True
+    
+    # Migrate the old initial-sync completion flag.
+    if (
+        "initial_sync_complete" not in state
+        and "initial_sync_completed" in state
+    ):
+        state["initial_sync_complete"] = bool(
+            state["initial_sync_completed"]
+        )
+        checkpoint_migrated = True
+    
+    if checkpoint_migrated:
+        LOGGER.info(
+            "Legacy checkpoint keys migrated. "
+            "Existing task progress has been preserved."
+        )
+        save_sync_state(state)
+
 
     # Support older state files that used a different completion key.
     if "initial_sync_complete" in state:
