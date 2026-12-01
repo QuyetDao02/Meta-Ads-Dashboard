@@ -223,7 +223,6 @@
     ) || null;
   }
 
-  // Trả về danh sách tài khoản thực sự được dùng để tải dữ liệu.
   function getActiveAccounts() {
     if (state.viewMode === "manager") {
       const id = normalizeAccountId(
@@ -359,7 +358,6 @@
 
   function setLevel(level) {
     if (!["campaign", "adset", "ad"].includes(level)) return;
-
     if (state.viewMode !== "manager") return;
 
     if (level === "campaign") {
@@ -659,7 +657,6 @@
           state.accountScope = "custom";
         }
 
-        // Nếu người dùng bỏ chọn hết thì giữ trạng thái rỗng.
         if (state.selectedAccountIds.size === 0) {
           state.accountScope = "custom";
         }
@@ -684,12 +681,20 @@
 
   // =====================================
   // DATE RANGE PICKER
+  // Draft dates và Applied dates tách riêng
   // =====================================
 
   const datePickerState = {
     month: parseISO(hcmToday()),
+
+    // Ngày đã áp dụng, đang dùng để tải dữ liệu.
+    appliedStart: $("dateFrom").value,
+    appliedEnd: $("dateTo").value,
+
+    // Ngày tạm chọn trên lịch.
     start: $("dateFrom").value,
     end: $("dateTo").value,
+
     choosingEnd: false,
     preset: "last7"
   };
@@ -815,6 +820,8 @@
       `${formatVietnamDate(datePickerState.end)}`;
   }
 
+  // Chọn preset chỉ cập nhật ngày tạm.
+  // Không tải dữ liệu ở đây.
   function applyDatePreset(preset) {
     const now = hcmToday();
     const todayDate = parseISO(now);
@@ -906,6 +913,7 @@
     datePickerState.choosingEnd = false;
     datePickerState.month = monthStart(parseISO(start));
 
+    // Chỉ cập nhật lịch, không gọi loadRows().
     renderCalendar();
     updateDateRangeLabel();
   }
@@ -913,9 +921,31 @@
   function initDatePicker() {
     const dropdown = $("dateRangeDropdown");
 
+    // Mở lịch: khôi phục ngày đã áp dụng.
     $("dateRangeButton").addEventListener("click", () => {
+      const willOpen = dropdown.classList.contains("hidden");
+
+      if (willOpen) {
+        datePickerState.start = datePickerState.appliedStart;
+        datePickerState.end = datePickerState.appliedEnd;
+        datePickerState.choosingEnd = false;
+
+        datePickerState.month = monthStart(
+          parseISO(datePickerState.start)
+        );
+
+        document.querySelectorAll("[data-preset]")
+          .forEach(item => item.classList.remove("active"));
+
+        document.querySelector(
+          `[data-preset="${datePickerState.preset}"]`
+        )?.classList.add("active");
+
+        renderCalendar();
+        updateDateRangeLabel();
+      }
+
       dropdown.classList.toggle("hidden");
-      renderCalendar();
     });
 
     $("calendarPrev").addEventListener("click", () => {
@@ -936,6 +966,7 @@
       renderCalendar();
     });
 
+    // Chọn preset: không tải dữ liệu.
     document.querySelector(".date-presets")
       .addEventListener("click", event => {
         const button = event.target.closest("[data-preset]");
@@ -949,6 +980,7 @@
         applyDatePreset(button.dataset.preset);
       });
 
+    // Chọn ngày: chỉ cập nhật ngày tạm trên lịch.
     $("calendarMonths").addEventListener("click", event => {
       const button = event.target.closest("[data-date]");
       if (!button) return;
@@ -986,8 +1018,12 @@
       updateDateRangeLabel();
     });
 
+    // Chỉ nút ÁP DỤNG mới cập nhật ngày chính thức và tải dữ liệu.
     $("dateRangeApply").addEventListener("click", () => {
-      if (!datePickerState.start || !datePickerState.end) {
+      const start = datePickerState.start;
+      const end = datePickerState.end;
+
+      if (!start || !end) {
         showNotice(
           "Hãy chọn đủ ngày bắt đầu và ngày kết thúc.",
           "warning"
@@ -995,23 +1031,58 @@
         return;
       }
 
-      $("dateFrom").value = datePickerState.start;
-      $("dateTo").value = datePickerState.end;
+      if (start > end) {
+        showNotice(
+          "Ngày bắt đầu không được lớn hơn ngày kết thúc.",
+          "warning"
+        );
+        return;
+      }
+
+      // Lưu khoảng ngày đã áp dụng.
+      datePickerState.appliedStart = start;
+      datePickerState.appliedEnd = end;
+
+      // Đồng bộ với input dữ liệu chính.
+      $("dateFrom").value = start;
+      $("dateTo").value = end;
 
       dropdown.classList.add("hidden");
 
       updateDateRangeLabel();
+
+      // Tải dữ liệu đúng một lần.
       loadRows();
     });
 
+    // Bấm ra ngoài lịch: bỏ ngày tạm chưa áp dụng.
     document.addEventListener("click", event => {
       if (!event.target.closest(".date-field")) {
-        dropdown.classList.add("hidden");
+        if (!dropdown.classList.contains("hidden")) {
+          datePickerState.start = datePickerState.appliedStart;
+          datePickerState.end = datePickerState.appliedEnd;
+          datePickerState.choosingEnd = false;
+
+          dropdown.classList.add("hidden");
+
+          renderCalendar();
+          updateDateRangeLabel();
+        }
       }
     });
 
+    // Khởi tạo mặc định 7 ngày gần nhất.
     applyDatePreset("last7");
+
+    // Đồng bộ khoảng ngày áp dụng ban đầu.
+    datePickerState.appliedStart = datePickerState.start;
+    datePickerState.appliedEnd = datePickerState.end;
+
+    $("dateFrom").value = datePickerState.start;
+    $("dateTo").value = datePickerState.end;
+
     renderCalendar();
+    updateDateRangeLabel();
   }
 
   // =====================================
@@ -2007,9 +2078,7 @@
     if (state.viewMode === mode) return;
 
     if (mode === "manager") {
-      // Lấy tài khoản đang chọn đầu tiên ở Dashboard.
       const currentAccounts = getActiveAccounts();
-
       const nextAccount = currentAccounts[0] || state.accounts[0];
 
       if (nextAccount) {
