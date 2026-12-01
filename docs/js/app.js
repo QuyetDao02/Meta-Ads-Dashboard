@@ -1,3 +1,4 @@
+
 (() => {
   "use strict";
 
@@ -8,6 +9,7 @@
   const DATA_ROOT = new URL("./data/", window.location.href);
   const PAGE_SIZE = 50;
   const CONCURRENCY = 8;
+  const REACH_CONCURRENCY = 5;
 
   const REACH_API_URL =
     "https://meta-ads-reach-api.quyetdao02.workers.dev/api/reach";
@@ -19,15 +21,27 @@
     rows: [],
     filteredRows: [],
     page: 1,
+
     spendCharts: [],
     resultsChart: null,
+
     cache: new Map(),
+
     loading: false,
     reach: null,
     reachError: null,
     loadVersion: 0,
+
     viewMode: "dashboard",
     level: "campaign",
+
+    // Dashboard: all hoặc custom
+    accountScope: "all",
+    selectedAccountIds: new Set(),
+
+    // Manager: chỉ một tài khoản
+    selectedManagerAccountId: null,
+
     selectedCampaignId: null,
     selectedCampaignName: null,
     selectedAdsetId: null,
@@ -47,6 +61,7 @@
     }).formatToParts(new Date());
 
     const values = {};
+
     parts.forEach(part => {
       values[part.type] = part.value;
     });
@@ -86,6 +101,7 @@
 
   function monthKeys(start, end) {
     const result = [];
+
     let date = parseISO(start);
     const last = parseISO(end);
 
@@ -164,16 +180,17 @@
     }
 
     const number = Number(value);
+    const code = currency || "USD";
 
     try {
       return new Intl.NumberFormat("vi-VN", {
         style: "currency",
-        currency: currency || "USD",
+        currency: code,
         maximumFractionDigits:
-          ["VND", "JPY", "KRW"].includes(currency) ? 0 : 2
+          ["VND", "JPY", "KRW"].includes(code) ? 0 : 2
       }).format(number);
     } catch (_) {
-      return `${number.toLocaleString("vi-VN")} ${currency || ""}`;
+      return `${number.toLocaleString("vi-VN")} ${code}`;
     }
   }
 
@@ -197,21 +214,75 @@
   }
 
   function getSelectedAccount() {
-    const selectedId = getSelectedAccountId();
+    const id = state.viewMode === "manager"
+      ? normalizeAccountId(state.selectedManagerAccountId)
+      : getSelectedAccountId();
 
     return state.accounts.find(account =>
-      normalizeAccountId(account.account_id) === selectedId
+      normalizeAccountId(account.account_id) === id
     ) || null;
   }
 
-  function filterRowsBySelectedAccount(rows) {
-    const selectedId = getSelectedAccountId();
+  // Trả về danh sách tài khoản thực sự được dùng để tải dữ liệu.
+  function getActiveAccounts() {
+    if (state.viewMode === "manager") {
+      const id = normalizeAccountId(
+        state.selectedManagerAccountId || getSelectedAccountId()
+      );
 
-    if (!selectedId) return [];
+      return state.accounts.filter(account =>
+        normalizeAccountId(account.account_id) === id
+      );
+    }
+
+    if (state.accountScope === "all") {
+      return state.accounts;
+    }
+
+    return state.accounts.filter(account =>
+      state.selectedAccountIds.has(
+        normalizeAccountId(account.account_id)
+      )
+    );
+  }
+
+  function filterRowsBySelectedAccount(rows) {
+    const activeIds = new Set(
+      getActiveAccounts().map(account =>
+        normalizeAccountId(account.account_id)
+      )
+    );
 
     return rows.filter(row =>
-      normalizeAccountId(row.account_id) === selectedId
+      activeIds.has(normalizeAccountId(row.account_id))
     );
+  }
+
+  function updateAccountPickerLabel() {
+    const input = $("accountSearch");
+    if (!input) return;
+
+    if (state.viewMode === "dashboard") {
+      if (state.accountScope === "all") {
+        input.value =
+          `Tất cả tài khoản (${state.accounts.length})`;
+        return;
+      }
+
+      const accounts = getActiveAccounts();
+
+      input.value = accounts.length
+        ? `${accounts.length} tài khoản đã chọn`
+        : "Chưa chọn tài khoản";
+
+      return;
+    }
+
+    const account = getSelectedAccount();
+
+    input.value = account
+      ? `${account.name || "Tài khoản"} · ${account.account_id}`
+      : "Chưa chọn tài khoản";
   }
 
   // =====================================
@@ -228,9 +299,11 @@
 
     const account = getSelectedAccount();
 
-    $("accountContext").textContent = account
-      ? `${account.name || "Tài khoản"} · ${account.account_id}`
-      : "Chưa chọn tài khoản";
+    if ($("accountContext")) {
+      $("accountContext").textContent = account
+        ? `${account.name || "Tài khoản"} · ${account.account_id}`
+        : "Chưa chọn tài khoản";
+    }
 
     const crumbs = [];
 
@@ -286,6 +359,8 @@
 
   function setLevel(level) {
     if (!["campaign", "adset", "ad"].includes(level)) return;
+
+    if (state.viewMode !== "manager") return;
 
     if (level === "campaign") {
       resetHierarchy();
@@ -354,12 +429,17 @@
     );
 
     if (!state.accounts.length) {
-      throw new Error("Không tìm thấy tài khoản quảng cáo đang hoạt động.");
+      throw new Error(
+        "Không tìm thấy tài khoản quảng cáo đang hoạt động."
+      );
     }
 
     const select = $("accountFilter");
 
-    // Không còn lựa chọn Tất cả tài khoản.
+    if (!select) {
+      throw new Error("Không tìm thấy phần tử accountFilter trong HTML.");
+    }
+
     select.innerHTML = "";
 
     state.accounts.forEach(account => {
@@ -375,32 +455,39 @@
       select.appendChild(option);
     });
 
-    // Chọn tài khoản đầu tiên mặc định.
-    select.value = normalizeAccountId(
-      state.accounts[0].account_id
+    // Dashboard mặc định tất cả tài khoản.
+    state.accountScope = "all";
+
+    state.selectedAccountIds = new Set(
+      state.accounts.map(account =>
+        normalizeAccountId(account.account_id)
+      )
     );
+
+    // Manager mặc định tài khoản đầu tiên.
+    state.selectedManagerAccountId =
+      normalizeAccountId(state.accounts[0].account_id);
+
+    select.value = state.selectedManagerAccountId;
 
     $("lastUpdated").textContent =
       `Danh sách TK: ${state.accounts.length}`;
 
-    const selected = getSelectedAccount();
-
-    if (selected) {
-      $("accountSearch").value =
-        `${selected.name || "Tài khoản"} · ${selected.account_id}`;
-    }
+    updateAccountPickerLabel();
   }
 
   // =====================================
-  // SEARCHABLE SINGLE ACCOUNT PICKER
+  // ACCOUNT PICKER
+  // Dashboard: multi-select
+  // Manager: single-select
   // =====================================
 
   function renderAccountPicker(keyword = "") {
     const list = $("accountDropdownList");
-
     if (!list) return;
 
     const query = keyword.trim().toLocaleLowerCase("vi");
+    const isDashboard = state.viewMode === "dashboard";
 
     const accounts = state.accounts.filter(account => {
       const name = String(account.name || "")
@@ -412,33 +499,64 @@
       return name.includes(query) || id.includes(query);
     });
 
-    if (!accounts.length) {
-      list.innerHTML =
-        '<div class="picker-empty">Không tìm thấy tài khoản.</div>';
-      return;
-    }
+    let html = "";
 
-    const selectedId = getSelectedAccountId();
-
-    list.innerHTML = accounts.map(account => {
-      const id = normalizeAccountId(account.account_id);
-
-      return `
+    if (isDashboard && !query) {
+      html += `
         <button
           type="button"
-          class="account-option ${id === selectedId ? "active" : ""}"
-          data-account-id="${safeText(id)}"
+          class="account-option ${
+            state.accountScope === "all" ? "active" : ""
+          }"
+          data-account-action="all"
         >
-          <strong>
-            ${safeText(account.name || "Tài khoản quảng cáo")}
-          </strong>
-          <small>
-            ID: ${safeText(account.account_id)}
-            · ${safeText(account.currency || "—")}
-          </small>
+          <strong>Tất cả tài khoản</strong>
+          <small>${state.accounts.length} tài khoản quảng cáo</small>
         </button>
       `;
-    }).join("");
+    }
+
+    if (!accounts.length) {
+      html += `
+        <div class="picker-empty">
+          Không tìm thấy tài khoản.
+        </div>
+      `;
+    } else {
+      html += accounts.map(account => {
+        const id = normalizeAccountId(account.account_id);
+
+        const active = isDashboard
+          ? state.accountScope === "all" ||
+            state.selectedAccountIds.has(id)
+          : id === normalizeAccountId(
+              state.selectedManagerAccountId
+            );
+
+        return `
+          <button
+            type="button"
+            class="account-option ${active ? "active" : ""}"
+            data-account-id="${safeText(id)}"
+          >
+            <strong>
+              ${
+                isDashboard
+                  ? (active ? "☑ " : "□ ")
+                  : (active ? "● " : "")
+              }
+              ${safeText(account.name || "Tài khoản quảng cáo")}
+            </strong>
+            <small>
+              ID: ${safeText(account.account_id)}
+              · ${safeText(account.currency || "—")}
+            </small>
+          </button>
+        `;
+      }).join("");
+    }
+
+    list.innerHTML = html;
   }
 
   function initAccountPicker() {
@@ -446,18 +564,25 @@
     const dropdown = $("accountDropdown");
     const toggle = $("accountPickerToggle");
     const select = $("accountFilter");
+    const list = $("accountDropdownList");
 
     function openDropdown() {
-      renderAccountPicker(input.value);
+      input.value = "";
+      renderAccountPicker("");
       dropdown.classList.remove("hidden");
     }
 
     function closeDropdown() {
       dropdown.classList.add("hidden");
+      updateAccountPickerLabel();
     }
 
     input.addEventListener("focus", openDropdown);
-    input.addEventListener("input", openDropdown);
+
+    input.addEventListener("input", () => {
+      renderAccountPicker(input.value);
+      dropdown.classList.remove("hidden");
+    });
 
     toggle.addEventListener("click", () => {
       if (dropdown.classList.contains("hidden")) {
@@ -467,11 +592,33 @@
       }
     });
 
-    $("accountDropdownList").addEventListener("click", event => {
+    list.addEventListener("click", event => {
+      const allButton = event.target.closest(
+        '[data-account-action="all"]'
+      );
+
+      if (allButton && state.viewMode === "dashboard") {
+        state.accountScope = "all";
+
+        state.selectedAccountIds = new Set(
+          state.accounts.map(account =>
+            normalizeAccountId(account.account_id)
+          )
+        );
+
+        renderAccountPicker("");
+        closeDropdown();
+
+        resetHierarchy();
+        syncManagerNav();
+        loadRows();
+        return;
+      }
+
       const option = event.target.closest("[data-account-id]");
       if (!option) return;
 
-      const id = option.dataset.accountId;
+      const id = normalizeAccountId(option.dataset.accountId);
 
       const account = state.accounts.find(item =>
         normalizeAccountId(item.account_id) === id
@@ -479,12 +626,47 @@
 
       if (!account) return;
 
-      select.value = id;
+      if (state.viewMode === "manager") {
+        // Manager chỉ chọn một tài khoản.
+        state.selectedManagerAccountId = id;
+        select.value = id;
 
-      input.value =
-        `${account.name || "Tài khoản"} · ${account.account_id}`;
+        closeDropdown();
+      } else {
+        // Dashboard cho phép chọn nhiều tài khoản.
+        if (state.accountScope === "all") {
+          state.accountScope = "custom";
 
-      closeDropdown();
+          state.selectedAccountIds = new Set(
+            state.accounts.map(item =>
+              normalizeAccountId(item.account_id)
+            )
+          );
+        }
+
+        if (state.selectedAccountIds.has(id)) {
+          state.selectedAccountIds.delete(id);
+        } else {
+          state.selectedAccountIds.add(id);
+        }
+
+        if (
+          state.selectedAccountIds.size ===
+          state.accounts.length
+        ) {
+          state.accountScope = "all";
+        } else {
+          state.accountScope = "custom";
+        }
+
+        // Nếu người dùng bỏ chọn hết thì giữ trạng thái rỗng.
+        if (state.selectedAccountIds.size === 0) {
+          state.accountScope = "custom";
+        }
+
+        renderAccountPicker(input.value);
+        updateAccountPickerLabel();
+      }
 
       resetHierarchy();
       syncManagerNav();
@@ -497,7 +679,7 @@
       }
     });
 
-    renderAccountPicker();
+    updateAccountPickerLabel();
   }
 
   // =====================================
@@ -741,6 +923,7 @@
         datePickerState.month,
         -1
       );
+
       renderCalendar();
     });
 
@@ -749,6 +932,7 @@
         datePickerState.month,
         1
       );
+
       renderCalendar();
     });
 
@@ -815,6 +999,7 @@
       $("dateTo").value = datePickerState.end;
 
       dropdown.classList.add("hidden");
+
       updateDateRangeLabel();
       loadRows();
     });
@@ -890,7 +1075,7 @@
   }
 
   async function loadReachForSelection(
-    account,
+    accounts,
     since,
     until,
     version
@@ -898,49 +1083,66 @@
     state.reach = null;
     state.reachError = null;
 
-    let level = "account";
-    let filterField = null;
-    let filterId = null;
-
-    if (
-      state.viewMode === "manager" &&
-      state.level === "adset" &&
-      state.selectedCampaignId
-    ) {
-      level = "campaign";
-      filterField = "campaign.id";
-      filterId = state.selectedCampaignId;
+    if (!accounts.length) {
+      state.reach = 0;
+      return;
     }
 
-    if (
-      state.viewMode === "manager" &&
-      state.level === "ad" &&
-      state.selectedAdsetId
-    ) {
-      level = "adset";
-      filterField = "adset.id";
-      filterId = state.selectedAdsetId;
-    }
+    let totalReach = 0;
+    const errors = [];
 
-    try {
-      const value = await fetchReach(
-        account.account_id,
-        since,
-        until,
-        level,
-        filterField,
-        filterId
-      );
+    await Limit(accounts, REACH_CONCURRENCY, async account => {
+      let level = "account";
+      let filterField = null;
+      let filterId = null;
 
-      if (version !== state.loadVersion) return;
+      if (
+        state.viewMode === "manager" &&
+        state.level === "adset" &&
+        state.selectedCampaignId
+      ) {
+        level = "campaign";
+        filterField = "campaign.id";
+        filterId = state.selectedCampaignId;
+      }
 
-      state.reach = value;
-    } catch (error) {
-      if (version !== state.loadVersion) return;
+      if (
+        state.viewMode === "manager" &&
+        state.level === "ad" &&
+        state.selectedAdsetId
+      ) {
+        level = "adset";
+        filterField = "adset.id";
+        filterId = state.selectedAdsetId;
+      }
 
-      state.reach = null;
-      state.reachError = error.message;
-    }
+      try {
+        const value = await fetchReach(
+          account.account_id,
+          since,
+          until,
+          level,
+          filterField,
+          filterId
+        );
+
+        totalReach += value;
+      } catch (error) {
+        errors.push(
+          `${account.account_id}: ${error.message}`
+        );
+      }
+    });
+
+    if (version !== state.loadVersion) return;
+
+    state.reach = errors.length === accounts.length
+      ? null
+      : totalReach;
+
+    state.reachError = errors.length
+      ? errors.join(" | ")
+      : null;
   }
 
   // =====================================
@@ -1055,7 +1257,9 @@
   }
 
   // =====================================
-  // LOAD ALL DATA - STRICT SINGLE ACCOUNT
+  // LOAD DATA
+  // Dashboard: all / selected accounts
+  // Manager: one account only
   // =====================================
 
   async function loadRows() {
@@ -1077,28 +1281,24 @@
         throw new Error("Khoảng ngày không hợp lệ.");
       }
 
-      // CHỈ CHỌN MỘT TÀI KHOẢN
-      const chosen = getSelectedAccountId();
+      const activeAccounts = getActiveAccounts();
 
-      if (!chosen) {
-        throw new Error("Vui lòng chọn một tài khoản quảng cáo.");
+      if (!activeAccounts.length) {
+        throw new Error(
+          state.viewMode === "dashboard"
+            ? "Vui lòng chọn ít nhất một tài khoản."
+            : "Vui lòng chọn một tài khoản quảng cáo."
+        );
       }
 
-      const account = state.accounts.find(item =>
-        normalizeAccountId(item.account_id) === chosen
-      );
-
-      if (!account) {
-        throw new Error("Không tìm thấy tài khoản quảng cáo đã chọn.");
-      }
-
-      // Chỉ tạo công việc cho tài khoản đang chọn.
       const months = monthKeys(start, end);
 
-      const jobs = months.map(month => ({
-        account,
-        month
-      }));
+      const jobs = activeAccounts.flatMap(account =>
+        months.map(month => ({
+          account,
+          month
+        }))
+      );
 
       const loaded = [];
       const errors = [];
@@ -1133,12 +1333,18 @@
 
       if (version !== state.loadVersion) return;
 
-      // LỌC TÀI KHOẢN TRƯỚC KHI ĐƯA VÀO STATE
-      const accountRows = loaded.filter(row =>
-        normalizeAccountId(row.account_id) === chosen
+      // Chỉ giữ dữ liệu của các tài khoản đang được chọn.
+      const activeIds = new Set(
+        activeAccounts.map(account =>
+          normalizeAccountId(account.account_id)
+        )
       );
 
-      // FILTER + DEDUPLICATE
+      const accountRows = loaded.filter(row =>
+        activeIds.has(normalizeAccountId(row.account_id))
+      );
+
+      // Lọc ngày, cấp dữ liệu và loại bản ghi trùng.
       const dedupe = new Map();
 
       accountRows.forEach(row => {
@@ -1155,9 +1361,7 @@
         const key = recordKey(row);
         if (!key) return;
 
-        if (!dedupe.has(key)) {
-          dedupe.set(key, row);
-        }
+        dedupe.set(key, row);
       });
 
       state.rows = [...dedupe.values()];
@@ -1170,24 +1374,23 @@
       state.reach = null;
       state.reachError = null;
 
-      // Render dữ liệu đúng tài khoản.
       renderDashboard();
 
-      // Tải Reach cho đúng một tài khoản.
+      // Reach được truy vấn riêng cho từng tài khoản.
       loadReachForSelection(
-        account,
+        activeAccounts,
         start,
         end,
         version
       ).then(() => {
         if (version !== state.loadVersion) return;
 
-        renderKPIs(filterRowsBySelectedAccount(state.rows));
+        renderKPIs(state.rows);
       });
 
       if (errors.length) {
         showNotice(
-          `Có ${errors.length} tệp dữ liệu không tải được. ` +
+          `Có ${errors.length}/${jobs.length} tệp dữ liệu không tải được. ` +
           errors.slice(0, 3).join(" | "),
           "warning"
         );
@@ -1230,7 +1433,6 @@
   }
 
   function renderKPIs(rows) {
-    // Kiểm tra tài khoản lần cuối trước khi tính KPI.
     const selectedRows = filterRowsBySelectedAccount(rows);
 
     const spend = groupByCurrency(selectedRows);
@@ -1310,7 +1512,6 @@
   }
 
   function drawCharts(rows) {
-    // Kiểm tra tài khoản trước khi vẽ biểu đồ.
     const selectedRows = filterRowsBySelectedAccount(rows);
 
     destroyCharts();
@@ -1562,9 +1763,7 @@
       .trim()
       .toLocaleLowerCase("vi");
 
-    // Chỉ sử dụng các dòng thuộc tài khoản được chọn.
     const selectedRows = filterRowsBySelectedAccount(state.rows);
-
     const sourceRows = aggregateByObject(selectedRows);
 
     const rows = sourceRows.filter(row => {
@@ -1751,23 +1950,31 @@
   // =====================================
 
   function renderDashboard() {
-    // Lọc lần cuối trước khi render toàn bộ Dashboard.
     const rows = filterRowsBySelectedAccount(state.rows);
-
     const isManager = state.viewMode === "manager";
-    const account = getSelectedAccount();
+    const activeAccounts = getActiveAccounts();
+
+    let accountLabel = "";
+
+    if (isManager) {
+      const account = getSelectedAccount();
+
+      accountLabel = account
+        ? `${account.name || "Tài khoản"} · ${account.account_id}`
+        : "Chưa chọn tài khoản";
+    } else {
+      accountLabel = state.accountScope === "all"
+        ? `Tất cả ${activeAccounts.length} tài khoản`
+        : `${activeAccounts.length} tài khoản được chọn`;
+    }
 
     $("dashboard").classList.remove("hidden");
 
     $("periodLabel").textContent =
-      `${$("dateFrom").value} đến ${$("dateTo").value} · ` +
-      `${account
-        ? `${account.name || "Tài khoản"} · ${account.account_id}`
-        : "Chưa chọn tài khoản"}`;
+      `${$("dateFrom").value} đến ${$("dateTo").value} · ${accountLabel}`;
 
     syncManagerNav();
 
-    // KPI luôn lấy đúng tài khoản đang chọn.
     renderKPIs(rows);
 
     $("chartGrid").classList.toggle("hidden", isManager);
@@ -1797,6 +2004,22 @@
 
   function setViewMode(mode) {
     if (!["dashboard", "manager"].includes(mode)) return;
+    if (state.viewMode === mode) return;
+
+    if (mode === "manager") {
+      // Lấy tài khoản đang chọn đầu tiên ở Dashboard.
+      const currentAccounts = getActiveAccounts();
+
+      const nextAccount = currentAccounts[0] || state.accounts[0];
+
+      if (nextAccount) {
+        state.selectedManagerAccountId =
+          normalizeAccountId(nextAccount.account_id);
+
+        $("accountFilter").value =
+          state.selectedManagerAccountId;
+      }
+    }
 
     state.viewMode = mode;
 
@@ -1814,6 +2037,10 @@
       .classList.toggle("hidden", mode !== "manager");
 
     resetHierarchy();
+
+    updateAccountPickerLabel();
+    renderAccountPicker("");
+
     syncManagerNav();
     loadRows();
   }
@@ -1823,6 +2050,8 @@
   // =====================================
 
   function openCampaign(button) {
+    if (state.viewMode !== "manager") return;
+
     const campaignId = button.dataset.id;
     if (!campaignId) return;
 
@@ -1839,6 +2068,8 @@
   }
 
   function openAdset(button) {
+    if (state.viewMode !== "manager") return;
+
     const adsetId = button.dataset.id;
     if (!adsetId) return;
 
@@ -1907,12 +2138,17 @@
   });
 
   $("accountFilter").addEventListener("change", () => {
-    const account = getSelectedAccount();
+    const account = state.accounts.find(item =>
+      normalizeAccountId(item.account_id) ===
+      getSelectedAccountId()
+    );
 
-    if (account) {
-      $("accountSearch").value =
-        `${account.name || "Tài khoản"} · ${account.account_id}`;
-    }
+    if (!account) return;
+
+    state.selectedManagerAccountId =
+      normalizeAccountId(account.account_id);
+
+    updateAccountPickerLabel();
 
     resetHierarchy();
     syncManagerNav();
@@ -1955,6 +2191,7 @@
       initDatePicker();
 
       syncManagerNav();
+      updateAccountPickerLabel();
 
       await loadRows();
 
@@ -1963,7 +2200,7 @@
       $("refreshBtn").disabled = false;
 
       showNotice(
-        `Không tải được danh sách tài khoản: ${error.message}. ` +
+        `Không tải được dữ liệu: ${error.message}. ` +
         "Hãy kiểm tra GitHub Pages và tệp data/accounts.json.",
         "error"
       );
