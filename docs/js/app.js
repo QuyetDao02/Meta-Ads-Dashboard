@@ -184,9 +184,13 @@ $("dateTo").value = today;
       tab.setAttribute("aria-selected", String(active));
     });
 
-    const account =
-      $("accountFilter").selectedOptions[0]?.textContent ||
-      "Tất cả tài khoản";
+    const selectedAccount = state.accounts.find(
+      item => String(item.account_id) === $("accountFilter").value
+    );
+    
+    const account = selectedAccount
+      ? `${selectedAccount.name} · ${selectedAccount.account_id}`
+      : "Chưa chọn tài khoản";
 
     $("accountContext").textContent = account;
 
@@ -342,6 +346,416 @@ $("dateTo").value = today;
     await Promise.all(workers);
   }
 
+  // =====================================
+// SEARCHABLE SINGLE ACCOUNT PICKER
+// =====================================
+
+function renderAccountPicker(keyword = "") {
+  const list = $("accountDropdownList");
+  const query = keyword.trim().toLocaleLowerCase("vi");
+
+  const accounts = state.accounts.filter(account => {
+    const name = String(account.name || "").toLocaleLowerCase("vi");
+    const id = String(account.account_id || "").toLowerCase();
+
+    return name.includes(query) || id.includes(query);
+  });
+
+  if (!accounts.length) {
+    list.innerHTML =
+      '<div class="picker-empty">Không tìm thấy tài khoản.</div>';
+    return;
+  }
+
+  const selectedId = $("accountFilter").value;
+
+  list.innerHTML = accounts.map(account => {
+    const id = String(account.account_id);
+
+    return `
+      <button
+        type="button"
+        class="account-option ${id === selectedId ? "active" : ""}"
+        data-account-id="${safeText(id)}"
+      >
+        <strong>${safeText(account.name || "Tài khoản quảng cáo")}</strong>
+        <small>
+          ID: ${safeText(id)}
+          · ${safeText(account.currency || "—")}
+        </small>
+      </button>
+    `;
+  }).join("");
+}
+
+function initAccountPicker() {
+  const input = $("accountSearch");
+  const dropdown = $("accountDropdown");
+  const toggle = $("accountPickerToggle");
+  const select = $("accountFilter");
+
+  function openDropdown() {
+    renderAccountPicker(input.value);
+    dropdown.classList.remove("hidden");
+  }
+
+  function closeDropdown() {
+    dropdown.classList.add("hidden");
+  }
+
+  input.addEventListener("focus", openDropdown);
+  input.addEventListener("input", openDropdown);
+  toggle.addEventListener("click", () => {
+    dropdown.classList.toggle("hidden");
+
+    if (!dropdown.classList.contains("hidden")) {
+      openDropdown();
+    }
+  });
+
+  $("accountDropdownList").addEventListener("click", event => {
+    const option = event.target.closest("[data-account-id]");
+    if (!option) return;
+
+    const id = option.dataset.accountId;
+    const account = state.accounts.find(
+      item => String(item.account_id) === id
+    );
+
+    if (!account) return;
+
+    select.value = id;
+
+    input.value =
+      `${account.name || "Tài khoản"} · ${id}`;
+
+    closeDropdown();
+
+    resetHierarchy();
+    syncManagerNav();
+    loadRows();
+  });
+
+  document.addEventListener("click", event => {
+    if (!event.target.closest("#accountPicker")) {
+      closeDropdown();
+    }
+  });
+
+  const first = state.accounts[0];
+
+  if (first) {
+    select.value = String(first.account_id);
+    input.value =
+      `${first.name || "Tài khoản"} · ${first.account_id}`;
+  }
+
+  renderAccountPicker();
+}
+// =====================================
+// META STYLE DATE RANGE PICKER
+// =====================================
+
+const datePickerState = {
+  month: parseISO(hcmToday()),
+  start: $("dateFrom").value,
+  end: $("dateTo").value,
+  choosingEnd: false,
+  preset: "last7"
+};
+
+const WEEKDAYS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
+
+function monthStart(date) {
+  return new Date(Date.UTC(
+    date.getUTCFullYear(),
+    date.getUTCMonth(),
+    1
+  ));
+}
+
+function shiftMonth(date, amount) {
+  return new Date(Date.UTC(
+    date.getUTCFullYear(),
+    date.getUTCMonth() + amount,
+    1
+  ));
+}
+
+function monthLabel(date) {
+  return new Intl.DateTimeFormat("vi-VN", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC"
+  }).format(date);
+}
+
+function renderCalendar() {
+  const host = $("calendarMonths");
+  const firstMonth = monthStart(datePickerState.month);
+  const secondMonth = shiftMonth(firstMonth, 1);
+
+  host.innerHTML = [firstMonth, secondMonth].map(month => {
+    const year = month.getUTCFullYear();
+    const monthIndex = month.getUTCMonth();
+    const firstDay = new Date(Date.UTC(year, monthIndex, 1));
+    const offset = firstDay.getUTCDay();
+    const days = new Date(Date.UTC(year, monthIndex + 1, 0))
+      .getUTCDate();
+
+    let cells = WEEKDAYS.map(day =>
+      `<div class="calendar-weekday">${day}</div>`
+    ).join("");
+
+    for (let i = 0; i < offset; i++) {
+      cells += "<div></div>";
+    }
+
+    for (let day = 1; day <= days; day++) {
+      const value = toISO(
+        new Date(Date.UTC(year, monthIndex, day))
+      );
+
+      const selected =
+        value === datePickerState.start ||
+        value === datePickerState.end;
+
+      const inRange =
+        datePickerState.start &&
+        datePickerState.end &&
+        value > datePickerState.start &&
+        value < datePickerState.end;
+
+      const disabled = value > hcmToday();
+
+      cells += `
+        <button
+          type="button"
+          class="calendar-day
+            ${selected ? "selected" : ""}
+            ${inRange ? "in-range" : ""}"
+          data-date="${value}"
+          ${disabled ? "disabled" : ""}
+        >${day}</button>
+      `;
+    }
+
+    return `
+      <div class="calendar-month">
+        <h4>${monthLabel(month)}</h4>
+        <div class="calendar-grid">${cells}</div>
+      </div>
+    `;
+  }).join("");
+
+  $("selectedStart").textContent =
+    formatVietnamDate(datePickerState.start);
+
+  $("selectedEnd").textContent =
+    formatVietnamDate(datePickerState.end);
+}
+
+function applyDatePreset(preset) {
+  const now = hcmToday();
+  const todayDate = parseISO(now);
+
+  let start = now;
+  let end = now;
+
+  switch (preset) {
+    case "today":
+      break;
+
+    case "yesterday":
+      start = end = addDays(now, -1);
+      break;
+
+    case "today_yesterday":
+      start = addDays(now, -1);
+      break;
+
+    case "last7":
+      start = addDays(now, -6);
+      break;
+
+    case "last14":
+      start = addDays(now, -13);
+      break;
+
+    case "last28":
+      start = addDays(now, -27);
+      break;
+
+    case "last30":
+      start = addDays(now, -29);
+      break;
+
+    case "this_week": {
+      const day = todayDate.getUTCDay();
+      start = addDays(now, -day);
+      break;
+    }
+
+    case "last_week": {
+      const day = todayDate.getUTCDay();
+      end = addDays(now, -day - 1);
+      start = addDays(end, -6);
+      break;
+    }
+
+    case "this_month":
+      start = toISO(new Date(Date.UTC(
+        todayDate.getUTCFullYear(),
+        todayDate.getUTCMonth(),
+        1
+      )));
+      break;
+
+    case "last_month": {
+      const firstThisMonth = new Date(Date.UTC(
+        todayDate.getUTCFullYear(),
+        todayDate.getUTCMonth(),
+        1
+      ));
+
+      end = addDays(toISO(firstThisMonth), -1);
+
+      const lastMonth = parseISO(end);
+
+      start = toISO(new Date(Date.UTC(
+        lastMonth.getUTCFullYear(),
+        lastMonth.getUTCMonth(),
+        1
+      )));
+      break;
+    }
+
+    case "maximum":
+      start = addDays(now, -364);
+      break;
+
+    case "custom":
+      datePickerState.preset = "custom";
+      renderCalendar();
+      return;
+  }
+
+  datePickerState.start = start;
+  datePickerState.end = end;
+  datePickerState.preset = preset;
+  datePickerState.month = monthStart(parseISO(start));
+
+  renderCalendar();
+  updateDateRangeLabel();
+}
+
+function updateDateRangeLabel() {
+  const labels = {
+    today: "Hôm nay",
+    yesterday: "Hôm qua",
+    today_yesterday: "Hôm nay và hôm qua",
+    last7: "7 ngày qua",
+    last14: "14 ngày qua",
+    last28: "28 ngày qua",
+    last30: "30 ngày qua",
+    this_week: "Tuần này",
+    last_week: "Tuần trước",
+    this_month: "Tháng này",
+    last_month: "Tháng trước",
+    maximum: "Tối đa",
+    custom: "Tùy chỉnh"
+  };
+
+  const label = labels[datePickerState.preset] || "Tùy chỉnh";
+
+  $("dateRangeText").textContent =
+    `${label} · ${formatVietnamDate(datePickerState.start)} – ` +
+    `${formatVietnamDate(datePickerState.end)}`;
+}
+
+function initDatePicker() {
+  const dropdown = $("dateRangeDropdown");
+
+  $("dateRangeButton").addEventListener("click", () => {
+    dropdown.classList.toggle("hidden");
+    renderCalendar();
+  });
+
+  $("calendarPrev").addEventListener("click", () => {
+    datePickerState.month = shiftMonth(datePickerState.month, -1);
+    renderCalendar();
+  });
+
+  $("calendarNext").addEventListener("click", () => {
+    datePickerState.month = shiftMonth(datePickerState.month, 1);
+    renderCalendar();
+  });
+
+  document.querySelector(".date-presets")
+    .addEventListener("click", event => {
+      const button = event.target.closest("[data-preset]");
+      if (!button) return;
+
+      document.querySelectorAll("[data-preset]")
+        .forEach(item => item.classList.remove("active"));
+
+      button.classList.add("active");
+      applyDatePreset(button.dataset.preset);
+    });
+
+  $("calendarMonths").addEventListener("click", event => {
+    const button = event.target.closest("[data-date]");
+    if (!button) return;
+
+    const value = button.dataset.date;
+
+    if (
+      !datePickerState.choosingEnd ||
+      !datePickerState.start ||
+      datePickerState.end
+    ) {
+      datePickerState.start = value;
+      datePickerState.end = "";
+      datePickerState.choosingEnd = true;
+    } else {
+      if (value < datePickerState.start) {
+        datePickerState.end = datePickerState.start;
+        datePickerState.start = value;
+      } else {
+        datePickerState.end = value;
+      }
+
+      datePickerState.choosingEnd = false;
+    }
+
+    datePickerState.preset = "custom";
+    renderCalendar();
+    updateDateRangeLabel();
+  });
+
+  $("dateRangeApply").addEventListener("click", () => {
+    if (!datePickerState.start || !datePickerState.end) {
+      showNotice("Hãy chọn đủ ngày bắt đầu và ngày kết thúc.", "warning");
+      return;
+    }
+
+    $("dateFrom").value = datePickerState.start;
+    $("dateTo").value = datePickerState.end;
+
+    dropdown.classList.add("hidden");
+    updateDateRangeLabel();
+    loadRows();
+  });
+
+  document.addEventListener("click", event => {
+    if (!event.target.closest(".date-field")) {
+      dropdown.classList.add("hidden");
+    }
+  });
+
+  applyDatePreset("last7");
+  renderCalendar();
+}
   // =====================================
   // LOAD EXACT REACH FROM META
   // =====================================
@@ -605,12 +1019,11 @@ $("dateTo").value = today;
 
       const chosen = $("accountFilter").value;
 
-      const accounts =
-        chosen === "all"
-          ? state.accounts
-          : state.accounts.filter(
-              account => String(account.account_id) === chosen
-            );
+      const chosen = $("accountFilter").value;
+      
+      const accounts = state.accounts.filter(
+        account => String(account.account_id) === chosen
+      );
 
       if (!accounts.length) {
         throw new Error("Không tìm thấy tài khoản phù hợp.");
@@ -1454,14 +1867,11 @@ $("dateTo").value = today;
     }
   );
 
-  $("accountFilter").addEventListener(
-    "change",
-    () => {
-      resetHierarchy();
-      syncManagerNav();
-      loadRows();
-    }
-  );
+  $("accountFilter").addEventListener("change", () => {
+    resetHierarchy();
+    syncManagerNav();
+    loadRows();
+  });
 
   $("tableSearch").addEventListener(
     "input",
@@ -1503,6 +1913,10 @@ $("dateTo").value = today;
   (async () => {
     try {
       await loadAccounts();
+      
+      initAccountPicker();
+      initDatePicker();
+      
       syncManagerNav();
       await loadRows();
     } catch (error) {
