@@ -348,6 +348,7 @@ def run_tasks(
     index_key,
     phase_name,
     started_at,
+    skip_missing_accounts=False,
 ):
     total = len(tasks)
     completed = start_index
@@ -371,17 +372,26 @@ def run_tasks(
         account = accounts_map.get(account_id)
 
         if account is None:
-            raise RuntimeError(
-                f"Account {account_id} is not accessible. "
-                "Stopping sync without advancing checkpoint."
+            if not skip_missing_accounts:
+                raise RuntimeError(
+                    f"Account {account_id} is not accessible. "
+                    "Stopping sync without advancing checkpoint."
+                )
+            LOGGER.warning(
+                "Skipping task for inaccessible/removed account=%s "
+                "level=%s since=%s until=%s; existing stored data is retained.",
+                account_id,
+                task.get("level"),
+                task.get("since"),
+                task.get("until"),
             )
-
-        process_task(
-            client,
-            account,
-            task,
-            audit=(phase_name == "audit"),
-        )
+        else:
+            process_task(
+                client,
+                account,
+                task,
+                audit=(phase_name == "audit"),
+            )
 
         completed = index + 1
         state[index_key] = completed
