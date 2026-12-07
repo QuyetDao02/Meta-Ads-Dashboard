@@ -140,6 +140,7 @@ def run_backfill():
         index_key="backfill_task_index",
         phase_name="backfill",
         started_at=time.monotonic(),
+        skip_missing_accounts=True,
     )
 
     if completed:
