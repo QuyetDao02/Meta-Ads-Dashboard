@@ -48,8 +48,15 @@ PERMANENT_GRAPH_CODES = {
 }
 
 RETRYABLE_SUBCODES = {
+    99,
     1504044,
 }
+
+# Retry the same Insights field group after the lower-level HTTP retry
+# budget is exhausted. This protects Backfill from transient Meta failures
+# without advancing its task checkpoint or dropping requested fields.
+INSIGHTS_FIELD_SET_RETRIES = 3
+INSIGHTS_FIELD_SET_RETRY_BASE_SECONDS = 20
 
 CORE_INSIGHT_FIELDS = (
     "account_id",
@@ -746,6 +753,7 @@ class MetaAPIClient:
         optional_fields: Tuple[str, ...],
         level: str,
         report: Dict[str, Any],
+        transient_retry: int = 0,
     ) -> List[Dict[str, Any]]:
         """
         Thử truy vấn nhóm trường.
@@ -783,6 +791,56 @@ class MetaAPIClient:
             return rows
 
         except MetaAPIError as exc:
+
+            # A transient Meta service error is not a field validation
+            # failure. Retry this exact field group before giving up.
+            # In particular, do not let a temporary outage during recursive
+            # field splitting terminate the entire Backfill task immediately.
+            transient = (
+                exc.status_code in (408, 425, 429)
+                or (exc.status_code is not None and exc.status_code >= 500)
+                or exc.graph_code in RETRYABLE_GRAPH_CODES
+                or exc.graph_subcode in RETRYABLE_SUBCODES
+            )
+
+            if transient:
+                if transient_retry >= INSIGHTS_FIELD_SET_RETRIES:
+                    logger.error(
+                        "Meta Insights field group failed after %s extra retries "
+                        "at level=%s: %s",
+                        transient_retry,
+                        level,
+                        exc,
+                    )
+                    raise
+
+                delay = min(
+                    120,
+                    INSIGHTS_FIELD_SET_RETRY_BASE_SECONDS
+                    * (2 ** transient_retry)
+                    + random.uniform(0, 5),
+                )
+
+                logger.warning(
+                    "Retrying Meta Insights field group %s/%s at level=%s "
+                    "after %.1fs: %s",
+                    transient_retry + 1,
+                    INSIGHTS_FIELD_SET_RETRIES,
+                    level,
+                    delay,
+                    str(exc)[:300],
+                )
+                time.sleep(delay)
+
+                return self._fetch_insight_field_set(
+                    url=url,
+                    base_params=base_params,
+                    required_fields=required_fields,
+                    optional_fields=optional_fields,
+                    level=level,
+                    report=report,
+                    transient_retry=transient_retry + 1,
+                )
 
             if not self._is_field_error(exc):
                 raise
@@ -822,6 +880,7 @@ class MetaAPIClient:
                     optional_fields=(),
                     level=level,
                     report=report,
+                    transient_retry=0,
                 )
 
             middle = len(optional_fields) // 2
