@@ -301,6 +301,40 @@ class MetaAPIClient:
 
     
     @staticmethod
+    def _is_transient_meta_error(
+        error: MetaAPIError,
+    ) -> bool:
+        """
+        Nhận diện lỗi dịch vụ Meta tạm thời kể cả khi response
+        không phải JSON hợp lệ hoặc chứa nhiều JSON nối tiếp.
+        """
+        message = str(error).lower()
+
+        text_indicators = (
+            "service temporarily unavailable",
+            "an unknown error occurred",
+            '"error_subcode":1504044',
+            '"error_subcode": 1504044',
+            '"subcode":1504044',
+            '"subcode": 1504044',
+            '"error_subcode":99',
+            '"error_subcode": 99',
+            '"subcode":99',
+            '"subcode": 99',
+        )
+
+        return (
+            error.status_code in (408, 425, 429)
+            or (
+                error.status_code is not None
+                and error.status_code >= 500
+            )
+            or error.graph_code in RETRYABLE_GRAPH_CODES
+            or error.graph_subcode in RETRYABLE_SUBCODES
+            or any(marker in message for marker in text_indicators)
+        )
+
+    @staticmethod
     def _is_field_error(
         error: MetaAPIError,
     ) -> bool:
@@ -444,6 +478,24 @@ class MetaAPIClient:
                 details=graph_error,
             )
 
+            response_text_lower = response.text.lower()
+
+            transient_text = any(
+                marker in response_text_lower
+                for marker in (
+                    "service temporarily unavailable",
+                    "an unknown error occurred",
+                    '"error_subcode":1504044',
+                    '"error_subcode": 1504044',
+                    '"subcode":1504044',
+                    '"subcode": 1504044',
+                    '"error_subcode":99',
+                    '"error_subcode": 99',
+                    '"subcode":99',
+                    '"subcode": 99',
+                )
+            )
+
             retryable = (
                 response.status_code in (
                     408,
@@ -453,6 +505,7 @@ class MetaAPIClient:
                 or response.status_code >= 500
                 or graph_code in RETRYABLE_GRAPH_CODES
                 or graph_subcode in RETRYABLE_SUBCODES
+                or transient_text
             )
 
             permanent = (
@@ -796,12 +849,7 @@ class MetaAPIClient:
             # failure. Retry this exact field group before giving up.
             # In particular, do not let a temporary outage during recursive
             # field splitting terminate the entire Backfill task immediately.
-            transient = (
-                exc.status_code in (408, 425, 429)
-                or (exc.status_code is not None and exc.status_code >= 500)
-                or exc.graph_code in RETRYABLE_GRAPH_CODES
-                or exc.graph_subcode in RETRYABLE_SUBCODES
-            )
+            transient = self._is_transient_meta_error(exc)
 
             if transient:
                 if transient_retry >= INSIGHTS_FIELD_SET_RETRIES:
