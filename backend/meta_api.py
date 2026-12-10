@@ -138,7 +138,7 @@ OPTIONAL_INSIGHT_FIELDS = (
     "video_p95_watched_actions",
     "video_p100_watched_actions",
     "video_avg_time_watched_actions",
-    "thruplay_watched_actions",
+    # "thruplay_watched_actions",  # Meta v25.0 rejects this field in Insights fields.
 
     # Quality ranking
     "quality_ranking",
