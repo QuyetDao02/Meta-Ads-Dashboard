@@ -853,13 +853,84 @@ class MetaAPIClient:
 
             if transient:
                 if transient_retry >= INSIGHTS_FIELD_SET_RETRIES:
+                    # If a large optional field group keeps triggering Meta
+                    # internal errors, isolate the problematic field(s)
+                    # instead of abandoning the entire account/date task.
+                    # Required identity and delivery fields are never dropped.
+                    time_range = base_params.get("time_range", "")
                     logger.error(
                         "Meta Insights field group failed after %s extra retries "
-                        "at level=%s: %s",
+                        "at level=%s optional_count=%s optional_fields=%s "
+                        "time_range=%s error=%s",
                         transient_retry,
                         level,
-                        exc,
+                        len(optional_fields),
+                        ",".join(optional_fields) or "(none)",
+                        time_range,
+                        str(exc)[:300],
                     )
+
+                    if len(optional_fields) > 1:
+                        middle = len(optional_fields) // 2
+                        left_fields = optional_fields[:middle]
+                        right_fields = optional_fields[middle:]
+
+                        logger.warning(
+                            "Isolating transient Meta error at level=%s: "
+                            "splitting %s optional fields into %s and %s.",
+                            level,
+                            len(optional_fields),
+                            len(left_fields),
+                            len(right_fields),
+                        )
+
+                        left_rows = self._fetch_insight_field_set(
+                            url=url,
+                            base_params=base_params,
+                            required_fields=required_fields,
+                            optional_fields=left_fields,
+                            level=level,
+                            report=report,
+                        )
+                        right_rows = self._fetch_insight_field_set(
+                            url=url,
+                            base_params=base_params,
+                            required_fields=required_fields,
+                            optional_fields=right_fields,
+                            level=level,
+                            report=report,
+                        )
+
+                        merged = {}
+                        for row in left_rows + right_rows:
+                            key = self._insight_row_key(row, level)
+                            if key not in merged:
+                                merged[key] = dict(row)
+                            else:
+                                merged[key].update(row)
+                        return list(merged.values())
+
+                    if len(optional_fields) == 1:
+                        field = optional_fields[0]
+                        report["unsupported"].append(field)
+                        logger.warning(
+                            "Skipping optional Meta field '%s' at level=%s "
+                            "after repeated internal API errors; required fields "
+                            "will still be fetched.",
+                            field,
+                            level,
+                        )
+                        return self._fetch_insight_field_set(
+                            url=url,
+                            base_params=base_params,
+                            required_fields=required_fields,
+                            optional_fields=(),
+                            level=level,
+                            report=report,
+                        )
+
+                    # The request containing required fields only failed.
+                    # Stop safely; do not advance the Backfill checkpoint.
                     raise
 
                 delay = min(
@@ -871,10 +942,11 @@ class MetaAPIClient:
 
                 logger.warning(
                     "Retrying Meta Insights field group %s/%s at level=%s "
-                    "after %.1fs: %s",
+                    "optional_count=%s after %.1fs: %s",
                     transient_retry + 1,
                     INSIGHTS_FIELD_SET_RETRIES,
                     level,
+                    len(optional_fields),
                     delay,
                     str(exc)[:300],
                 )
