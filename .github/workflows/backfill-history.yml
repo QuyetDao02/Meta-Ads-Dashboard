@@ -18,7 +18,7 @@ env:
   RETENTION_DAYS: "365"
   INITIAL_SYNC_DAYS: "365"
   INITIAL_SYNC_CHUNK_DAYS: "7"
-  PROCESS_BUDGET_SECONDS: "20400"
+  PROCESS_BUDGET_SECONDS: "18000"
   COMMIT_EVERY_TASKS: "50"
   API_PAGE_LIMIT: "500"
   MAX_RETRIES: "10"
@@ -74,7 +74,7 @@ jobs:
   backfill_2:
     name: Backfill - Part 2 of 6
     needs: backfill_1
-    if: needs.backfill_1.outputs.complete != 'true'
+    if: ${{ always() && needs.backfill_1.outputs.complete != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     outputs:
@@ -117,7 +117,7 @@ jobs:
   backfill_3:
     name: Backfill - Part 3 of 6
     needs: backfill_2
-    if: needs.backfill_2.outputs.complete != 'true'
+    if: ${{ always() && needs.backfill_2.outputs.complete != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     outputs:
@@ -127,7 +127,7 @@ jobs:
   backfill_4:
     name: Backfill - Part 4 of 6
     needs: backfill_3
-    if: needs.backfill_3.outputs.complete != 'true'
+    if: ${{ always() && needs.backfill_3.outputs.complete != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     outputs:
@@ -137,7 +137,7 @@ jobs:
   backfill_5:
     name: Backfill - Part 5 of 6
     needs: backfill_4
-    if: needs.backfill_4.outputs.complete != 'true'
+    if: ${{ always() && needs.backfill_4.outputs.complete != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     outputs:
@@ -147,7 +147,7 @@ jobs:
   backfill_6:
     name: Backfill - Part 6 of 6
     needs: backfill_5
-    if: needs.backfill_5.outputs.complete != 'true'
+    if: ${{ always() && needs.backfill_5.outputs.complete != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     outputs:
