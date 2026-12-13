@@ -162,7 +162,10 @@ def run_backfill():
                 retry_task["attempts"] = int(retry_task.get("attempts", 0)) + 1
                 retry_task["last_error"] = str(exc)[:500]
                 retry_task["last_retry_at"] = datetime.now().astimezone().isoformat()
-                state[pending_key] = pending
+                # Rotate the failed item so the next workflow part
+                # can retry a different deferred task instead of getting
+                # stuck on the same account/date range forever.
+                state[pending_key] = pending[1:] + [retry_task]
                 LOGGER.warning(
                     "Deferred task still failing; it remains queued. "
                     "attempts=%s error=%s",
