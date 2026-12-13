@@ -16,10 +16,11 @@ from main import (
     get_account_map,
     merge_account_order,
     run_tasks,
+    process_task,
     setup_logging,
     task_fingerprint,
 )
-from meta_api import MetaAPIClient
+from meta_api import MetaAPIClient, MetaAPIError
 from storage import (
     load_sync_state,
     save_accounts,
@@ -131,6 +132,45 @@ def run_backfill():
         index,
     )
 
+    # Retry at most one deferred task per workflow part. A persistent
+    # Meta outage must not prevent the main queue from making progress.
+    pending_key = "backfill_pending_tasks"
+    pending = list(state.get(pending_key, []))
+    if pending:
+        retry_task = pending[0]
+        retry_account = accounts_map.get(retry_task.get("account_id"))
+        if retry_account is None:
+            LOGGER.warning(
+                "Deferred task remains pending because account %s is not accessible.",
+                retry_task.get("account_id"),
+            )
+        else:
+            LOGGER.info(
+                "Retrying one deferred task: account=%s level=%s date=%s..%s",
+                retry_task.get("account_id"),
+                retry_task.get("level"),
+                retry_task.get("since"),
+                retry_task.get("until"),
+            )
+            try:
+                process_task(client, retry_account, retry_task, audit=False)
+                state[pending_key] = pending[1:]
+                LOGGER.info("Deferred task retry succeeded.")
+            except MetaAPIError as exc:
+                if not client._is_transient_meta_error(exc):
+                    raise
+                retry_task["attempts"] = int(retry_task.get("attempts", 0)) + 1
+                retry_task["last_error"] = str(exc)[:500]
+                retry_task["last_retry_at"] = datetime.now().astimezone().isoformat()
+                state[pending_key] = pending
+                LOGGER.warning(
+                    "Deferred task still failing; it remains queued. "
+                    "attempts=%s error=%s",
+                    retry_task["attempts"],
+                    str(exc)[:300],
+                )
+            save_sync_state(state)
+
     completed = run_tasks(
         client=client,
         accounts_map=accounts_map,
@@ -141,6 +181,8 @@ def run_backfill():
         phase_name="backfill",
         started_at=time.monotonic(),
         skip_missing_accounts=True,
+        defer_transient_errors=True,
+        pending_key=pending_key,
     )
 
     if completed:
