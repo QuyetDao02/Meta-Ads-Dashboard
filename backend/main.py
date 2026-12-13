@@ -14,7 +14,7 @@ from config import (
     today_local,
     validate_config,
 )
-from meta_api import MetaAPIClient
+from meta_api import MetaAPIClient, MetaAPIError
 from processor import normalize_insights
 from storage import (
     get_storage_stats,
@@ -349,6 +349,8 @@ def run_tasks(
     phase_name,
     started_at,
     skip_missing_accounts=False,
+    defer_transient_errors=False,
+    pending_key=None,
 ):
     total = len(tasks)
     completed = start_index
@@ -386,12 +388,69 @@ def run_tasks(
                 task.get("until"),
             )
         else:
-            process_task(
-                client,
-                account,
-                task,
-                audit=(phase_name == "audit"),
-            )
+            try:
+                process_task(
+                    client,
+                    account,
+                    task,
+                    audit=(phase_name == "audit"),
+                )
+            except MetaAPIError as exc:
+                if not (
+                    defer_transient_errors
+                    and pending_key
+                    and client._is_transient_meta_error(exc)
+                ):
+                    raise
+
+                pending = state.setdefault(pending_key, [])
+                task_key = (
+                    task.get("account_id"),
+                    task.get("level"),
+                    task.get("since"),
+                    task.get("until"),
+                )
+                existing = {
+                    (
+                        item.get("account_id"),
+                        item.get("level"),
+                        item.get("since"),
+                        item.get("until"),
+                    )
+                    for item in pending
+                }
+                if task_key not in existing:
+                    pending.append({
+                        **task,
+                        "attempts": 1,
+                        "last_error": str(exc)[:500],
+                        "deferred_at": datetime.now().astimezone().isoformat(),
+                    })
+                else:
+                    for item in pending:
+                        item_key = (
+                            item.get("account_id"),
+                            item.get("level"),
+                            item.get("since"),
+                            item.get("until"),
+                        )
+                        if item_key == task_key:
+                            item["attempts"] = int(item.get("attempts", 0)) + 1
+                            item["last_error"] = str(exc)[:500]
+                            item["deferred_at"] = datetime.now().astimezone().isoformat()
+                            break
+
+                LOGGER.warning(
+                    "%s task deferred for a later retry; checkpoint will "
+                    "continue without marking the task as successful: "
+                    "account=%s level=%s date=%s..%s error=%s",
+                    phase_name,
+                    account_id,
+                    task.get("level"),
+                    task.get("since"),
+                    task.get("until"),
+                    str(exc)[:300],
+                )
 
         completed = index + 1
         state[index_key] = completed
