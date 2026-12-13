@@ -185,6 +185,16 @@ def run_backfill():
         pending_key=pending_key,
     )
 
+    # A completed main queue is not a completed backfill while deferred
+    # tasks still exist. Keep the checkpoint and retry queue for later runs.
+    if completed and state.get(pending_key):
+        LOGGER.warning(
+            "Main backfill queue is complete, but %s deferred task(s) "
+            "still need successful retrieval.",
+            len(state[pending_key]),
+        )
+        completed = False
+
     if completed:
         for key in STATE_KEYS:
             state.pop(key, None)
