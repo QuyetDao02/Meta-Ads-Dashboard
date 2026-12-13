@@ -55,8 +55,8 @@ RETRYABLE_SUBCODES = {
 # Retry the same Insights field group after the lower-level HTTP retry
 # budget is exhausted. This protects Backfill from transient Meta failures
 # without advancing its task checkpoint or dropping requested fields.
-INSIGHTS_FIELD_SET_RETRIES = 3
-INSIGHTS_FIELD_SET_RETRY_BASE_SECONDS = 20
+INSIGHTS_FIELD_SET_RETRIES = 1
+INSIGHTS_FIELD_SET_RETRY_BASE_SECONDS = 10
 
 CORE_INSIGHT_FIELDS = (
     "account_id",
