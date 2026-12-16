@@ -2557,7 +2557,7 @@ function renderCalendar() {
 
   async function openAdCreative(button) {
     const adId = String(button.dataset.id || "").trim();
-    if (!/^\\d+$/.test(adId)) {
+    if (!/^\d+$/.test(adId)) {
       showNotice("Không tìm thấy Ad ID hợp lệ cho quảng cáo này.", "error");
       return;
     }
