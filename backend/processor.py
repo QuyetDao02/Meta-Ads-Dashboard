@@ -20,18 +20,20 @@ VALID_LEVELS = {
     "ad",
 }
 
+# Action types are ordered by preference. These are alternative Meta
+# representations of a metric, not additive components of one metric.
 MESSAGE_ACTION_TYPES = (
     "onsite_conversion.messaging_conversation_started_7d",
     "messaging_conversation_started_7d",
-    "onsite_conversion.messaging_first_reply",
+    "onsite_conversion.messaging_conversation_started",
     "messaging_conversation_started",
 )
 
 LEAD_ACTION_TYPES = (
     "lead",
     "onsite_conversion.lead_grouped",
-    "offsite_conversion.fb_pixel_lead",
     "onsite_conversion.lead",
+    "offsite_conversion.fb_pixel_lead",
 )
 
 # Các trường số liệu chuẩn hóa.
@@ -147,41 +149,38 @@ def get_action_result(
     action_types: tuple,
 ) -> Optional[float]:
     """
-    Lấy và cộng giá trị của các action type được chỉ định.
+    Chọn action_type đầu tiên có dữ liệu theo thứ tự ưu tiên.
 
-    Không trả về 0 nếu Meta không có action phù hợp.
+    Meta có thể trả nhiều action_type mô tả cùng một kết quả
+    (ví dụ lead và onsite_conversion.lead_grouped). Không cộng
+    các biến thể này với nhau vì sẽ làm nhân đôi kết quả.
     """
 
     if not isinstance(actions, list):
         return None
 
-    accepted = set(action_types)
+    for preferred_type in action_types:
+        total = 0.0
+        found = False
 
-    total = 0.0
-    found = False
+        for item in actions:
+            if not isinstance(item, dict):
+                continue
 
-    for item in actions:
+            if _get_action_type(item) != preferred_type:
+                continue
 
-        if not isinstance(item, dict):
-            continue
+            value = to_number(item.get("value"))
+            if value is None:
+                continue
 
-        action_type = _get_action_type(item)
+            total += value
+            found = True
 
-        if action_type not in accepted:
-            continue
+        if found:
+            return total
 
-        value = to_number(item.get("value"))
-
-        if value is None:
-            continue
-
-        total += value
-        found = True
-
-    if not found:
-        return None
-
-    return total
+    return None
 
 
 def get_message_results(actions: Any) -> Optional[float]:
