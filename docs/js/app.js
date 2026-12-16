@@ -2623,7 +2623,30 @@ function renderCalendar() {
   function renderCreativeDetail(payload) {
     const creative = payload.creative || {};
     const ad = payload.ad || {};
-    const media = Array.isArray(creative.media) ? creative.media : [];
+    const rawMedia = Array.isArray(creative.media) ? creative.media : [];
+    const hasVideoCreative = rawMedia.some(item => item?.type === "video" || item?.video_id || item?.source) ||
+      !!creative.video_id || !!creative.object_story_spec?.video_data?.video_id ||
+      !!creative.object_story_spec?.link_data?.video_id;
+
+    // Video ad: chỉ hiển thị video, không biến thumbnail thành một ô ảnh riêng.
+    // Image ad: chỉ giữ ảnh gốc/ảnh độ phân giải cao; loại thumbnail và các bản crop trùng.
+    const media = hasVideoCreative
+      ? rawMedia.filter(item => item?.type === "video" || item?.video_id || item?.source)
+      : (() => {
+          const candidates = rawMedia.filter(item => item?.type === "image" &&
+            (item.original_url || item.original_image_url || item.image_url || item.url) &&
+            !item.is_thumbnail && !item.is_crop && !/thumbnail|thumb|crop|p64x64|p160x160|sd+xd+/i.test(String(item.variant || item.role || "")));
+          const byAsset = new Map();
+          for (const item of candidates) {
+            const url = item.original_url || item.original_image_url || item.image_url || item.url;
+            const key = item.image_hash || item.asset_id || item.id || url.replace(/[?].*$/, "").replace(/_(?:s|p)\d+x\d+(?=\.)/i, "");
+            const score = (Number(item.width) || 0) * (Number(item.height) || 0) +
+              (item.original_url || item.original_image_url ? 1e12 : item.image_url ? 1e9 : 0);
+            const previous = byAsset.get(key);
+            if (!previous || score > previous.score) byAsset.set(key, { item: { ...item, url }, score });
+          }
+          return [...byAsset.values()].map(x => x.item);
+        })();
 
     const mediaHtml = media.length
       ? media.map(item => {
