@@ -2261,7 +2261,7 @@ function renderCalendar() {
     const customPreset = readCustomPresets().find(x=>x.id===activePreset);
     const customKeys = customPreset?.columns || (activeCustomColumns && activePreset.startsWith("custom_") ? activeCustomColumns : null);
     const presetMetrics = customKeys ? customKeys.map(key=>{const found=COLUMN_CATALOG.find(x=>x.key===key);return found?[found.label,key]:null;}).filter(Boolean) : (TABLE_PRESETS[activePreset] || TABLE_PRESETS.performance);
-    const identityHeaders = state.level === "campaign" ? ["Khoảng ngày","Tài khoản","Chiến dịch"] : state.level === "adset" ? ["Nhóm quảng cáo"] : ["Quảng cáo"];
+    const identityHeaders = state.level === "campaign" ? ["Tài khoản","Chiến dịch"] : state.level === "adset" ? ["Nhóm quảng cáo"] : ["Quảng cáo"];
     const headers = [...identityHeaders,...(customKeys?[]:["Tiền tệ"]),...presetMetrics.map(item=>item[0])];
 
     const headerRow = $("dataTable")
@@ -2294,11 +2294,6 @@ function renderCalendar() {
       if (state.level === "campaign") {
         return `
           <tr>
-            <td>
-              ${safeText(
-                `${row._period_start || "—"} – ${row._period_end || "—"}`
-              )}
-            </td>
             <td>${safeText(row.account_name || "—")}</td>
             <td>
               <button
