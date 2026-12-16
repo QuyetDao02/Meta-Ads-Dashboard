@@ -2086,6 +2086,114 @@ function renderCalendar() {
     return fmtNumber(value);
   }
 
+
+  // Tùy chỉnh và lưu bộ cột riêng như Meta Ads Manager.
+  const COLUMN_CATALOG = (() => {
+    const unique = new Map();
+    Object.values(TABLE_PRESETS).flat().forEach(([label,key]) => { if(!unique.has(key)) unique.set(key,{label,key}); });
+    [["Ngày bắt đầu","date_start"],["Ngày kết thúc","date_stop"],["Tài khoản","account_name"],["ID tài khoản","account_id"],["Tên chiến dịch","campaign_name"],["ID chiến dịch","campaign_id"],["Tên nhóm quảng cáo","adset_name"],["ID nhóm quảng cáo","adset_id"],["Tên quảng cáo","ad_name"],["ID quảng cáo","ad_id"],["Tiền tệ","account_currency"],["Số tiền đã chi tiêu","spend"],["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Tất cả lượt nhấp","clicks"],["Nhấp liên kết","inline_link_clicks"],["Nhấp ra ngoài","outbound_clicks"],["Lượt xem trang đích","action:landing_page_view"],["CTR","ctr"],["CPC","cpc"],["CPM","cpm"],["Lead","lead_results"],["Kết quả","results"],["Phản hồi tin nhắn mới","action:onsite_conversion.messaging_first_reply"],["Mua hàng","action:purchase"],["Thêm vào giỏ hàng","action:add_to_cart"],["Bắt đầu thanh toán","action:initiated_checkout"],["Tương tác bài viết","action:post_engagement"],["Bình luận","action:comment"],["Cảm xúc","action:post_reaction"],["Lượt phát video","video_play_actions"],["Xem video 25%","video_p25_watched_actions"],["Xem video 50%","video_p50_watched_actions"],["Xem video 75%","video_p75_watched_actions"],["Xem video 95%","video_p95_watched_actions"],["Xem video 100%","video_p100_watched_actions"],["Xếp hạng chất lượng","quality_ranking"],["Xếp hạng tương tác","engagement_rate_ranking"],["Xếp hạng chuyển đổi","conversion_rate_ranking"]].forEach(([label,key])=>{if(!unique.has(key))unique.set(key,{label,key});});
+    return [...unique.values()];
+  })();
+  const COLUMN_PRESET_STORE = "metaAdsCustomColumnPresets:v1";
+  const CUSTOM_COLUMN_STORE = "metaAdsActiveCustomColumns:v1";
+  let activeCustomColumns = null;
+  let editingColumnKeys = [];
+  let editingPresetName = "";
+  function readCustomPresets(){try{return JSON.parse(localStorage.getItem(COLUMN_PRESET_STORE)||"[]").filter(x=>x&&x.name&&Array.isArray(x.columns));}catch(_){return [];}}
+  function writeCustomPresets(items){localStorage.setItem(COLUMN_PRESET_STORE,JSON.stringify(items));}
+  function openColumnEditor(){
+    const presets=readCustomPresets();
+    const activeName=$("columnPreset").value;
+    const saved=presets.find(x=>x.id===activeName);
+    editingPresetName=saved?.name||"";
+    editingColumnKeys=saved?[...saved.columns]:activeCustomColumns?[...activeCustomColumns]:TABLE_PRESETS[$("columnPreset").value]?.map(x=>x[1])||TABLE_PRESETS.performance.map(x=>x[1]);
+    renderColumnEditor();
+    $("columnEditorModal").classList.add("open");
+  }
+  function renderColumnEditor(){
+    const modal=$("columnEditorModal");
+    const q=($("columnEditorSearch")?.value||"").trim().toLocaleLowerCase("vi");
+    const categories=[
+      ["Kết quả và chi tiêu",["spend","results","lead_results","purchase_roas"]],
+      ["Phân phối",["impressions","reach","frequency","cpm"]],
+      ["Hiệu quả và lượt click",["clicks","unique_clicks","inline_link_clicks","outbound_clicks","ctr","cpc","outbound_clicks_ctr","cost_per_outbound_click"]],
+      ["Lưu lượng truy cập",["action:landing_page_view"]],
+      ["Lượt tương tác",["action:post_engagement","action:page_engagement","action:post_reaction","action:comment","action:post_save"]],
+      ["Lượt tương tác với video",["video_play_actions","video_30_sec_watched_actions","video_p25_watched_actions","video_p50_watched_actions","video_p75_watched_actions","video_p95_watched_actions","video_p100_watched_actions","cost_per_thruplay"]],
+      ["Tin nhắn và khách hàng tiềm năng",["action:onsite_conversion.messaging_first_reply","lead_results","results"]],
+      ["Doanh số và chuyển đổi",["action:purchase","action:add_to_cart","action:initiated_checkout","purchase_roas"]],
+      ["Ứng dụng và nhóm",["action:mobile_app_install","action:app_custom_event","action:onsite_conversion.group_join"]],
+      ["Thiết lập và thông tin đối tượng",["quality_ranking","engagement_rate_ranking","conversion_rate_ranking","date_start","date_stop","account_name","account_id","campaign_name","campaign_id","adset_name","adset_id","ad_name","ad_id","account_currency"]]
+    ];
+    const byKey=new Map(COLUMN_CATALOG.map(x=>[x.key,x]));
+    const selected=editingColumnKeys.map(k=>byKey.get(k)).filter(Boolean);
+    $("columnEditorSelectedCount").textContent="Đã chọn "+selected.length+" cột";
+    $("columnEditorSelected").innerHTML=selected.map((x,i)=>'<div class="column-selected-item" draggable="true" data-key="'+safeText(x.key)+'"><span class="column-grip">⠿</span><span>'+safeText(x.label)+'</span><button type="button" data-remove-column="'+safeText(x.key)+'" aria-label="Bỏ cột">×</button></div>').join("")||'<p class="column-editor-empty">Chưa chọn cột nào.</p>';
+    $("columnEditorCategories").innerHTML=categories.map(([name,keys])=>{
+      const items=keys.map(k=>byKey.get(k)).filter(Boolean).filter(x=>!q||x.label.toLocaleLowerCase("vi").includes(q));
+      if(!items.length)return "";
+      return '<section class="column-category"><h4>'+safeText(name)+'</h4><div class="column-option-grid">'+items.map(x=>'<label class="column-option"><input type="checkbox" data-add-column="'+safeText(x.key)+'" '+(editingColumnKeys.includes(x.key)?"checked":"")+'><span>'+safeText(x.label)+'</span></label>').join("")+'</div></section>';
+    }).join("");
+    $("columnEditorName").value=editingPresetName;
+    $("columnEditorSaved").innerHTML=readCustomPresets().map(x=>'<div class="column-saved-row"><button type="button" data-load-preset="'+safeText(x.id)+'">'+safeText(x.name)+'</button><button type="button" data-delete-preset="'+safeText(x.id)+'" aria-label="Xóa bộ cột">×</button></div>').join("")||'<p class="column-editor-empty">Chưa có bộ cột tự lưu.</p>';
+  }
+  function closeColumnEditor(){$("columnEditorModal").classList.remove("open");}
+  function saveCustomColumns(){
+    const name=$("columnEditorName").value.trim();
+    if(!name){showNotice("Hãy nhập tên bộ cột trước khi lưu.","warning");return;}
+    if(!editingColumnKeys.length){showNotice("Hãy chọn ít nhất một cột.","warning");return;}
+    const presets=readCustomPresets();
+    const existing=presets.findIndex(x=>x.name.toLocaleLowerCase("vi")===name.toLocaleLowerCase("vi"));
+    const id=existing>=0?presets[existing].id:"custom_"+Date.now().toString(36);
+    const item={id,name,columns:[...editingColumnKeys]};
+    if(existing>=0)presets[existing]=item;else presets.push(item);
+    writeCustomPresets(presets);
+    activateCustomColumns(item);
+    renderCustomPresetOptions();
+    closeColumnEditor();
+    showNotice("Đã lưu bộ cột: "+name,"success");
+  }
+  function activateCustomColumns(item){
+    activeCustomColumns=[...item.columns];
+    $("columnPreset").value=item.id;
+    state.page=1;
+    renderTable();
+  }
+  function renderCustomPresetOptions(){
+    const select=$("columnPreset");
+    if(!select)return;
+    select.querySelectorAll("option[data-custom-preset]").forEach(x=>x.remove());
+    readCustomPresets().forEach(x=>{const o=document.createElement("option");o.value=x.id;o.textContent="Tùy chỉnh: "+x.name;o.dataset.customPreset="1";select.appendChild(o);});
+  }
+  function initColumnEditor(){
+    if($("columnEditorModal"))return;
+    const modal=document.createElement("div");
+    modal.id="columnEditorModal";modal.className="column-editor-modal";
+    modal.innerHTML='<div class="column-editor-dialog"><header class="column-editor-header"><div><strong>Tùy chỉnh cột</strong><small>Chọn chỉ số, sắp xếp và lưu bộ cột</small></div><button type="button" data-close-column-editor>×</button></header><div class="column-editor-body"><section class="column-editor-left"><input id="columnEditorSearch" type="search" placeholder="Tìm cài đặt cột hoặc số liệu..."><div id="columnEditorCategories"></div></section><aside class="column-editor-right"><strong id="columnEditorSelectedCount">Đã chọn 0 cột</strong><p>Kéo và thả để sắp xếp.</p><div id="columnEditorSelected"></div><div class="column-saved-presets"><strong>Bộ cột đã lưu</strong><div id="columnEditorSaved"></div></div></aside></div><footer class="column-editor-footer"><input id="columnEditorName" type="text" placeholder="Tên bộ cột để lưu"><button type="button" class="btn btn-light" data-close-column-editor>Hủy</button><button type="button" class="btn btn-primary" data-save-column-preset>Lưu</button></footer></div>';
+    document.body.appendChild(modal);
+    modal.addEventListener("click",e=>{
+      if(e.target===modal||e.target.closest("[data-close-column-editor]")){closeColumnEditor();return;}
+      const add=e.target.closest("[data-add-column]");
+      if(add){const key=add.dataset.addColumn;editingColumnKeys=add.checked?[...editingColumnKeys,key]:editingColumnKeys.filter(x=>x!==key);renderColumnEditor();return;}
+      const remove=e.target.closest("[data-remove-column]");
+      if(remove){editingColumnKeys=editingColumnKeys.filter(x=>x!==remove.dataset.removeColumn);renderColumnEditor();return;}
+      const load=e.target.closest("[data-load-preset]");
+      if(load){const p=readCustomPresets().find(x=>x.id===load.dataset.loadPreset);if(p){editingPresetName=p.name;editingColumnKeys=[...p.columns];renderColumnEditor();}return;}
+      const del=e.target.closest("[data-delete-preset]");
+      if(del){writeCustomPresets(readCustomPresets().filter(x=>x.id!==del.dataset.deletePreset));renderColumnEditor();renderCustomPresetOptions();return;}
+      if(e.target.closest("[data-save-column-preset]"))saveCustomColumns();
+    });
+    modal.addEventListener("input",e=>{if(e.target.id==="columnEditorSearch")renderColumnEditor();});
+    const list=$("columnEditorSelected");
+    list.addEventListener("dragstart",e=>{const item=e.target.closest("[data-key]");if(item)e.dataTransfer.setData("text/plain",item.dataset.key);});
+    list.addEventListener("dragover",e=>{if(e.target.closest("[data-key]"))e.preventDefault();});
+    list.addEventListener("drop",e=>{const target=e.target.closest("[data-key]");if(!target)return;e.preventDefault();const key=e.dataTransfer.getData("text/plain"),from=editingColumnKeys.indexOf(key),to=editingColumnKeys.indexOf(target.dataset.key);if(from<0||to<0||from===to)return;editingColumnKeys.splice(to,0,editingColumnKeys.splice(from,1)[0]);renderColumnEditor();});
+    renderCustomPresetOptions();
+    $("customizeColumnsBtn")?.addEventListener("click",openColumnEditor);
+  }
+
+  // =====================================
+  // TABLE
   // =====================================
   // TABLE
   // =====================================
@@ -2139,9 +2247,11 @@ function renderCalendar() {
     const visible = rows.slice(start, start + PAGE_SIZE);
 
     const activePreset = $("columnPreset")?.value || "performance";
-    const presetMetrics = TABLE_PRESETS[activePreset] || TABLE_PRESETS.performance;
+    const customPreset = readCustomPresets().find(x=>x.id===activePreset);
+    const customKeys = customPreset?.columns || (activeCustomColumns && activePreset.startsWith("custom_") ? activeCustomColumns : null);
+    const presetMetrics = customKeys ? customKeys.map(key=>{const found=COLUMN_CATALOG.find(x=>x.key===key);return found?[found.label,key]:null;}).filter(Boolean) : (TABLE_PRESETS[activePreset] || TABLE_PRESETS.performance);
     const identityHeaders = state.level === "campaign" ? ["Khoảng ngày","Tài khoản","Chiến dịch"] : state.level === "adset" ? ["Nhóm quảng cáo"] : ["Quảng cáo"];
-    const headers = [...identityHeaders,"Tiền tệ",...presetMetrics.map(item=>item[0])];
+    const headers = [...identityHeaders,...(customKeys?[]:["Tiền tệ"]),...presetMetrics.map(item=>item[0])];
 
     const headerRow = $("dataTable")
       .closest("table")
@@ -2162,10 +2272,10 @@ function renderCalendar() {
     }
 
     const commonMetrics = row => `
-      <td><span class="currency-tag">${safeText(row.account_currency || "—")}</span></td>
+      ${customKeys ? "" : '<td><span class="currency-tag">'+safeText(row.account_currency || "—")+"</td>"}
       ${presetMetrics.map(([label,key]) => {
-        const value = tableMetricValue(row,key);
-        return `<td class="numeric" title="${value == null ? "Meta không trả dữ liệu cho chỉ số này" : ""}">${safeText(formatTableMetric(value,key,row.account_currency))}</td>`;
+        const value = ["date_start","date_stop","account_name","account_id","campaign_name","campaign_id","adset_name","adset_id","ad_name","ad_id","account_currency"].includes(key) ? (row[key] ?? null) : tableMetricValue(row,key);
+        return `<td class="numeric" title="${value == null ? "Meta không trả dữ liệu cho chỉ số này" : ""}">${safeText(["date_start","date_stop","account_name","account_id","campaign_name","campaign_id","adset_name","adset_id","ad_name","ad_id","account_currency"].includes(key) ? (value ?? "—") : formatTableMetric(value,key,row.account_currency))}</td>`;
       }).join("")}
     `;
 
@@ -2716,7 +2826,9 @@ function renderCalendar() {
     loadRows();
   });
 
-  $("columnPreset")?.addEventListener("change", () => { state.page = 1; renderTable(); });
+  initColumnEditor();
+  $("columnPreset")?.addEventListener("change", () => { activeCustomColumns=null; state.page = 1; renderTable(); });
+  $("columnPreset")?.addEventListener("dblclick", openColumnEditor);
 
   $("tableSearch").addEventListener("input", () => {
     state.page = 1;
