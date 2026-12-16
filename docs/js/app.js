@@ -2030,7 +2030,7 @@ function renderCalendar() {
   const TABLE_PRESETS = {
     performance: [["Chi tiêu","spend"],["Kết quả","results"],["Lead","lead_results"],["Hiển thị","impressions"],["Nhấp","clicks"],["CTR","ctr"],["CPC","cpc"],["CPM","cpm"]],
     delivery: [["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Chi tiêu","spend"],["CPM","cpm"]],
-    performance_clicks: [["Kết quả","results"],["Lead","lead_results"],["Tiếp cận","reach"],["Hiển thị","impressions"],["Tất cả lượt nhấp","clicks"],["Nhấp duy nhất","unique_clicks"],["Nhấp liên kết","inline_link_clicks"],["Nhấp ra ngoài","outbound_clicks"],["CTR","ctr"],["CPC","cpc"]],
+    performance_clicks: [["Kết quả","results"],["Lead","lead_results"],["Tiếp cận","reach"],["Hiển thị","impressions"],["Tất cả lượt nhấp","clicks"],["Nhấp duy nhất","unique_clicks"],["Nhấp liên kết","inline_link_clicks"],["CTR (liên kết)","inline_link_click_ctr"],["CPC (liên kết)","cost_per_inline_link_click"],["Nhấp ra ngoài","outbound_clicks"],["CTR (tất cả)","ctr"],["CPC (tất cả)","cpc"]],
     instant_experience: [["Chi tiêu","spend"],["Hiển thị","impressions"],["Nhấp","clicks"],["Nhấp liên kết","inline_link_clicks"],["Nhấp ra ngoài","outbound_clicks"]],
     app: [["Cài đặt ứng dụng","action:mobile_app_install"],["Sự kiện ứng dụng","action:app_custom_event"],["Chi tiêu","spend"],["Hiển thị","impressions"],["Nhấp","clicks"]],
     traffic: [["Nhấp liên kết","inline_link_clicks"],["Nhấp ra ngoài","outbound_clicks"],["Lượt xem trang đích","action:landing_page_view"],["CTR ra ngoài","outbound_clicks_ctr"],["Chi phí/nhấp ra ngoài","cost_per_outbound_click"],["Chi tiêu","spend"]],
@@ -2050,6 +2050,17 @@ function renderCalendar() {
 
   function tableMetricValue(row, key) {
     const sources = row._source_rows || [row];
+    // Tính CTR/CPC liên kết trên tổng dữ liệu gốc để đúng khi cộng dồn nhiều ngày.
+    if (key === "inline_link_click_ctr") {
+      const clicks = sources.reduce((sum,x)=>sum+(Number(x.inline_link_clicks)||0),0);
+      const impressions = sources.reduce((sum,x)=>sum+(Number(x.impressions)||0),0);
+      return impressions > 0 ? clicks / impressions * 100 : null;
+    }
+    if (key === "cost_per_inline_link_click") {
+      const spend = sources.reduce((sum,x)=>sum+(Number(x.spend)||0),0);
+      const clicks = sources.reduce((sum,x)=>sum+(Number(x.inline_link_clicks)||0),0);
+      return clicks > 0 ? spend / clicks : null;
+    }
     if (key.startsWith("action:")) {
       const type = key.slice(7);
       let total = 0, found = false;
@@ -2080,8 +2091,8 @@ function renderCalendar() {
 
   function formatTableMetric(value,key,currency) {
     if(value===null||value===undefined||value==="") return "—";
-    if(["spend","cpc","cpm","cost_per_outbound_click","cost_per_thruplay"].includes(key)) return fmtMoney(value,currency);
-    if(["ctr","outbound_clicks_ctr"].includes(key)) return Number(value).toLocaleString("vi-VN",{maximumFractionDigits:2})+"%";
+    if(["spend","cpc","cpm","cost_per_inline_link_click","cost_per_outbound_click","cost_per_thruplay"].includes(key)) return fmtMoney(value,currency);
+    if(["ctr","inline_link_click_ctr","outbound_clicks_ctr"].includes(key)) return Number(value).toLocaleString("vi-VN",{maximumFractionDigits:2})+"%";
     if(["frequency","purchase_roas"].includes(key)) return Number(value).toLocaleString("vi-VN",{maximumFractionDigits:2});
     return fmtNumber(value);
   }
@@ -2091,7 +2102,7 @@ function renderCalendar() {
   const COLUMN_CATALOG = (() => {
     const unique = new Map();
     Object.values(TABLE_PRESETS).flat().forEach(([label,key]) => { if(!unique.has(key)) unique.set(key,{label,key}); });
-    [["Ngày bắt đầu","date_start"],["Ngày kết thúc","date_stop"],["Tài khoản","account_name"],["ID tài khoản","account_id"],["Tên chiến dịch","campaign_name"],["ID chiến dịch","campaign_id"],["Tên nhóm quảng cáo","adset_name"],["ID nhóm quảng cáo","adset_id"],["Tên quảng cáo","ad_name"],["ID quảng cáo","ad_id"],["Tiền tệ","account_currency"],["Số tiền đã chi tiêu","spend"],["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Tất cả lượt nhấp","clicks"],["Nhấp liên kết","inline_link_clicks"],["Nhấp ra ngoài","outbound_clicks"],["Lượt xem trang đích","action:landing_page_view"],["CTR","ctr"],["CPC","cpc"],["CPM","cpm"],["Lead","lead_results"],["Kết quả","results"],["Phản hồi tin nhắn mới","action:onsite_conversion.messaging_first_reply"],["Mua hàng","action:purchase"],["Thêm vào giỏ hàng","action:add_to_cart"],["Bắt đầu thanh toán","action:initiated_checkout"],["Tương tác bài viết","action:post_engagement"],["Bình luận","action:comment"],["Cảm xúc","action:post_reaction"],["Lượt phát video","video_play_actions"],["Xem video 25%","video_p25_watched_actions"],["Xem video 50%","video_p50_watched_actions"],["Xem video 75%","video_p75_watched_actions"],["Xem video 95%","video_p95_watched_actions"],["Xem video 100%","video_p100_watched_actions"],["Xếp hạng chất lượng","quality_ranking"],["Xếp hạng tương tác","engagement_rate_ranking"],["Xếp hạng chuyển đổi","conversion_rate_ranking"]].forEach(([label,key])=>{if(!unique.has(key))unique.set(key,{label,key});});
+    [["Ngày bắt đầu","date_start"],["Ngày kết thúc","date_stop"],["Tài khoản","account_name"],["ID tài khoản","account_id"],["Tên chiến dịch","campaign_name"],["ID chiến dịch","campaign_id"],["Tên nhóm quảng cáo","adset_name"],["ID nhóm quảng cáo","adset_id"],["Tên quảng cáo","ad_name"],["ID quảng cáo","ad_id"],["Tiền tệ","account_currency"],["Số tiền đã chi tiêu","spend"],["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Tất cả lượt nhấp","clicks"],["Nhấp liên kết","inline_link_clicks"],["CTR (liên kết)","inline_link_click_ctr"],["CPC (liên kết)","cost_per_inline_link_click"],["Nhấp ra ngoài","outbound_clicks"],["Lượt xem trang đích","action:landing_page_view"],["CTR (tất cả)","ctr"],["CPC (tất cả)","cpc"],["CPM","cpm"],["Lead","lead_results"],["Kết quả","results"],["Phản hồi tin nhắn mới","action:onsite_conversion.messaging_first_reply"],["Mua hàng","action:purchase"],["Thêm vào giỏ hàng","action:add_to_cart"],["Bắt đầu thanh toán","action:initiated_checkout"],["Tương tác bài viết","action:post_engagement"],["Bình luận","action:comment"],["Cảm xúc","action:post_reaction"],["Lượt phát video","video_play_actions"],["Xem video 25%","video_p25_watched_actions"],["Xem video 50%","video_p50_watched_actions"],["Xem video 75%","video_p75_watched_actions"],["Xem video 95%","video_p95_watched_actions"],["Xem video 100%","video_p100_watched_actions"],["Xếp hạng chất lượng","quality_ranking"],["Xếp hạng tương tác","engagement_rate_ranking"],["Xếp hạng chuyển đổi","conversion_rate_ranking"]].forEach(([label,key])=>{if(!unique.has(key))unique.set(key,{label,key});});
     return [...unique.values()];
   })();
   const COLUMN_PRESET_STORE = "metaAdsCustomColumnPresets:v1";
@@ -2116,7 +2127,7 @@ function renderCalendar() {
     const categories=[
       ["Kết quả và chi tiêu",["spend","results","lead_results","purchase_roas"]],
       ["Phân phối",["impressions","reach","frequency","cpm"]],
-      ["Hiệu quả và lượt click",["clicks","unique_clicks","inline_link_clicks","outbound_clicks","ctr","cpc","outbound_clicks_ctr","cost_per_outbound_click"]],
+      ["Hiệu quả và lượt click",["clicks","unique_clicks","inline_link_clicks","inline_link_click_ctr","cost_per_inline_link_click","outbound_clicks","ctr","cpc","outbound_clicks_ctr","cost_per_outbound_click"]],
       ["Lưu lượng truy cập",["action:landing_page_view"]],
       ["Lượt tương tác",["action:post_engagement","action:page_engagement","action:post_reaction","action:comment","action:post_save"]],
       ["Lượt tương tác với video",["video_play_actions","video_30_sec_watched_actions","video_p25_watched_actions","video_p50_watched_actions","video_p75_watched_actions","video_p95_watched_actions","video_p100_watched_actions","cost_per_thruplay"]],
