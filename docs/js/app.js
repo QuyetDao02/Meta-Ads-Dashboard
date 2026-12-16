@@ -2503,10 +2503,10 @@ function renderCalendar() {
           }
 
           if (item.type === "video") {
-            const source = /^https?:\\/\\//i.test(item.source || "")
+            const source = /^https?:\/\//i.test(item.source || "")
               ? safeText(item.source)
               : "";
-            const thumb = item.thumbnail_url && /^https?:\\/\\//i.test(item.thumbnail_url)
+            const thumb = item.thumbnail_url && /^https?:\/\//i.test(item.thumbnail_url)
               ? `<img src="${safeText(item.thumbnail_url)}" alt="Thumbnail video" loading="lazy">`
               : "";
             const player = source
