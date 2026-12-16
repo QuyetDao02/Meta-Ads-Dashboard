@@ -13,6 +13,8 @@
 
   const REACH_API_URL =
     "https://meta-ads-reach-api.quyetdao02.workers.dev/api/reach";
+  const AD_CREATIVE_API_URL =
+    "https://meta-ads-reach-api.quyetdao02.workers.dev/api/ad-creative";
 
   const $ = id => document.getElementById(id);
 
@@ -2199,7 +2201,17 @@ function renderCalendar() {
 
       return `
         <tr>
-          <td>${safeText(row.ad_name || "—")}</td>
+          <td>
+            <button
+              class="row-link"
+              data-action="open-ad"
+              data-id="${safeText(row.ad_id || row._object_id)}"
+              data-name="${safeText(row.ad_name || "Quảng cáo")}"
+              title="Bấm để xem nội dung và media quảng cáo"
+            >
+              ${safeText(row.ad_name || "—")} ↗
+            </button>
+          </td>
           ${commonMetrics(row)}
         </tr>
       `;
@@ -2444,6 +2456,155 @@ function renderCalendar() {
   }
 
   // =====================================
+  // AD CREATIVE DETAIL
+  // =====================================
+
+  function ensureCreativeModal() {
+    let modal = $("adCreativeModal");
+    if (modal) return modal;
+
+    modal = document.createElement("div");
+    modal.id = "adCreativeModal";
+    modal.className = "creative-modal hidden";
+    modal.innerHTML = `
+      <div class="creative-backdrop" data-creative-close></div>
+      <section class="creative-dialog" role="dialog" aria-modal="true" aria-labelledby="creativeModalTitle">
+        <header class="creative-dialog-header">
+          <div>
+            <div class="creative-eyebrow">META ADS CREATIVE</div>
+            <h2 id="creativeModalTitle">Chi tiết quảng cáo</h2>
+            <p id="creativeModalSubtitle"></p>
+          </div>
+          <button type="button" class="creative-close" data-creative-close aria-label="Đóng">×</button>
+        </header>
+        <div id="creativeModalBody" class="creative-dialog-body">
+          <div class="creative-loading"><span class="spinner"></span> Đang tải nội dung quảng cáo từ Meta...</div>
+        </div>
+      </section>
+    `;
+    document.body.appendChild(modal);
+    return modal;
+  }
+
+  function renderCreativeDetail(payload) {
+    const creative = payload.creative || {};
+    const ad = payload.ad || {};
+    const media = Array.isArray(creative.media) ? creative.media : [];
+
+    const mediaHtml = media.length
+      ? media.map(item => {
+          if (item.type === "image" && item.url) {
+            return `
+              <a class="creative-media-item" href="${safeText(item.url)}" target="_blank" rel="noopener noreferrer">
+                <img src="${safeText(item.url)}" alt="Ảnh quảng cáo" loading="lazy">
+                <span>Ảnh quảng cáo · Mở ảnh gốc</span>
+              </a>
+            `;
+          }
+
+          if (item.type === "video") {
+            const thumb = item.thumbnail_url
+              ? `<img src="${safeText(item.thumbnail_url)}" alt="Thumbnail video" loading="lazy">`
+              : "";
+            return `
+              <div class="creative-media-item creative-video-item">
+                ${thumb}
+                <div class="creative-video-label">▶ Video quảng cáo</div>
+                <small>Video ID: ${safeText(item.video_id || "—")}</small>
+              </div>
+            `;
+          }
+
+          return "";
+        }).join("")
+      : '<div class="creative-empty">Meta không trả về media có thể hiển thị cho quảng cáo này.</div>';
+
+    const links = [
+      creative.instagram_permalink_url
+        ? `<a href="${safeText(creative.instagram_permalink_url)}" target="_blank" rel="noopener noreferrer">Mở bài viết Instagram ↗</a>`
+        : "",
+      creative.destination_url
+        ? `<a href="${safeText(creative.destination_url)}" target="_blank" rel="noopener noreferrer">Mở liên kết đích ↗</a>`
+        : "",
+      creative.object_story_id
+        ? `<a href="https://www.facebook.com/${safeText(creative.object_story_id)}" target="_blank" rel="noopener noreferrer">Mở bài viết Facebook ↗</a>`
+        : ""
+    ].filter(Boolean).join("");
+
+    return `
+      <div class="creative-meta-line">
+        <span>Ad ID: ${safeText(ad.id || "—")}</span>
+        <span>Creative ID: ${safeText(creative.id || "—")}</span>
+        <span>Trạng thái: ${safeText(ad.effective_status || ad.status || "—")}</span>
+      </div>
+
+      <section class="creative-section">
+        <h3>Nội dung quảng cáo</h3>
+        <div class="creative-copy">${safeText(creative.primary_text || "Meta không trả về nội dung chính.")}</div>
+        ${creative.title ? `<h4>${safeText(creative.title)}</h4>` : ""}
+        ${creative.description ? `<p class="creative-description">${safeText(creative.description)}</p>` : ""}
+        <div class="creative-cta">CTA: <strong>${safeText(creative.call_to_action_type || "Không có dữ liệu")}</strong></div>
+      </section>
+
+      <section class="creative-section">
+        <h3>Ảnh và video quảng cáo</h3>
+        <div class="creative-media-grid">${mediaHtml}</div>
+      </section>
+
+      ${links ? `<section class="creative-section creative-links"><h3>Liên kết</h3>${links}</section>` : ""}
+    `;
+  }
+
+  async function openAdCreative(button) {
+    const adId = String(button.dataset.id || "").trim();
+    if (!/^\\d+$/.test(adId)) {
+      showNotice("Không tìm thấy Ad ID hợp lệ cho quảng cáo này.", "error");
+      return;
+    }
+
+    const modal = ensureCreativeModal();
+    const title = $("creativeModalTitle");
+    const subtitle = $("creativeModalSubtitle");
+    const body = $("creativeModalBody");
+
+    title.textContent = button.dataset.name || "Chi tiết quảng cáo";
+    subtitle.textContent = `Ad ID: ${adId}`;
+    body.innerHTML = '<div class="creative-loading"><span class="spinner"></span> Đang tải nội dung quảng cáo từ Meta...</div>';
+    modal.classList.remove("hidden");
+    document.body.classList.add("creative-modal-open");
+
+    try {
+      const response = await fetch(AD_CREATIVE_API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({ ad_id: adId })
+      });
+
+      const payload = await response.json();
+
+      if (!response.ok || !payload.success) {
+        throw new Error(payload.error || `HTTP ${response.status}`);
+      }
+
+      body.innerHTML = renderCreativeDetail(payload);
+    } catch (error) {
+      body.innerHTML = `
+        <div class="creative-error">
+          <strong>Không tải được nội dung quảng cáo</strong>
+          <p>${safeText(error.message || "Lỗi không xác định")}</p>
+          <button type="button" class="btn btn-light" data-creative-retry data-id="${safeText(adId)}" data-name="${safeText(button.dataset.name || "")}">Thử lại</button>
+        </div>
+      `;
+    }
+  }
+
+  function closeCreativeModal() {
+    $("adCreativeModal")?.classList.add("hidden");
+    document.body.classList.remove("creative-modal-open");
+  }
+
+  // =====================================
   // EVENTS
   // =====================================
 
@@ -2495,7 +2656,23 @@ function renderCalendar() {
       openCampaign(button);
     } else if (button.dataset.action === "open-adset") {
       openAdset(button);
+    } else if (button.dataset.action === "open-ad") {
+      openAdCreative(button);
     }
+  });
+
+  document.addEventListener("click", event => {
+    if (event.target.closest("[data-creative-close]")) {
+      closeCreativeModal();
+      return;
+    }
+
+    const retry = event.target.closest("[data-creative-retry]");
+    if (retry) openAdCreative(retry);
+  });
+
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape") closeCreativeModal();
   });
 
   $("accountFilter").addEventListener("change", () => {
