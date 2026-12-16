@@ -1964,11 +1964,13 @@ function renderCalendar() {
           reach: null,
           ctr: 0,
           cpc: null,
-          _daily_rows: 0
+          _daily_rows: 0,
+          _source_rows: []
         });
       }
 
       const item = groups.get(key);
+      item._source_rows.push(row);
 
       item.spend += Number(row.spend) || 0;
       item.impressions += Number(row.impressions) || 0;
@@ -2025,6 +2027,65 @@ function renderCalendar() {
       .sort((a, b) => b.spend - a.spend);
   }
 
+  const TABLE_PRESETS = {
+    performance: [["Chi tiêu","spend"],["Kết quả","results"],["Lead","lead_results"],["Hiển thị","impressions"],["Nhấp","clicks"],["CTR","ctr"],["CPC","cpc"],["CPM","cpm"]],
+    delivery: [["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Chi tiêu","spend"],["CPM","cpm"]],
+    performance_clicks: [["Kết quả","results"],["Lead","lead_results"],["Tiếp cận","reach"],["Hiển thị","impressions"],["Tất cả lượt nhấp","clicks"],["Nhấp duy nhất","unique_clicks"],["Nhấp liên kết","inline_link_clicks"],["Nhấp ra ngoài","outbound_clicks"],["CTR","ctr"],["CPC","cpc"]],
+    instant_experience: [["Chi tiêu","spend"],["Hiển thị","impressions"],["Nhấp","clicks"],["Nhấp liên kết","inline_link_clicks"],["Nhấp ra ngoài","outbound_clicks"]],
+    app: [["Cài đặt ứng dụng","action:mobile_app_install"],["Sự kiện ứng dụng","action:app_custom_event"],["Chi tiêu","spend"],["Hiển thị","impressions"],["Nhấp","clicks"]],
+    traffic: [["Nhấp liên kết","inline_link_clicks"],["Nhấp ra ngoài","outbound_clicks"],["Lượt xem trang đích","action:landing_page_view"],["CTR ra ngoài","outbound_clicks_ctr"],["Chi phí/nhấp ra ngoài","cost_per_outbound_click"],["Chi tiêu","spend"]],
+    engagement: [["Tương tác bài viết","action:post_engagement"],["Tương tác Trang","action:page_engagement"],["Cảm xúc","action:post_reaction"],["Bình luận","action:comment"],["Lưu bài viết","action:post_save"],["Chi tiêu","spend"]],
+    video: [["Lượt phát video","video_play_actions"],["Xem 30 giây","video_30_sec_watched_actions"],["Xem 25%","video_p25_watched_actions"],["Xem 50%","video_p50_watched_actions"],["Xem 75%","video_p75_watched_actions"],["Xem 95%","video_p95_watched_actions"],["Xem 100%","video_p100_watched_actions"],["Chi phí/ThruPlay","cost_per_thruplay"]],
+    app_engagement: [["Cài đặt ứng dụng","action:mobile_app_install"],["Sự kiện trong ứng dụng","action:app_custom_event"],["Chi tiêu","spend"]],
+    carousel: [["Tương tác bài viết","action:post_engagement"],["Nhấp liên kết","action:link_click"],["Cảm xúc","action:post_reaction"],["Bình luận","action:comment"],["Chi tiêu","spend"]],
+    messaging: [["Cuộc trò chuyện","results"],["Phản hồi tin nhắn","action:onsite_conversion.messaging_first_reply"],["Lead","lead_results"],["Chi tiêu","spend"],["Hiển thị","impressions"],["Nhấp","clicks"],["CTR","ctr"]],
+    groups: [["Yêu cầu tham gia nhóm","action:onsite_conversion.group_join"],["Chi tiêu","spend"],["Hiển thị","impressions"],["Nhấp","clicks"]],
+    messaging_conversion: [["Cuộc trò chuyện","results"],["Phản hồi tin nhắn","action:onsite_conversion.messaging_first_reply"],["Chi tiêu","spend"],["Nhấp ra ngoài","outbound_clicks"]],
+    sales: [["Mua hàng","action:purchase"],["Thêm vào giỏ","action:add_to_cart"],["Bắt đầu thanh toán","action:initiated_checkout"],["ROAS mua hàng","purchase_roas"],["Chi tiêu","spend"]],
+    settings: [["Chi tiêu","spend"],["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Xếp hạng chất lượng","quality_ranking"],["Xếp hạng tương tác","engagement_rate_ranking"],["Xếp hạng chuyển đổi","conversion_rate_ranking"]],
+    offline: [["Mua hàng offline","action:offline_conversion.purchase"],["Lead offline","action:offline_conversion.lead"],["Chi tiêu","spend"],["Hiển thị","impressions"]],
+    funnel: [["Hiển thị","impressions"],["Tiếp cận","reach"],["Nhấp","clicks"],["Trang đích","action:landing_page_view"],["Thêm vào giỏ","action:add_to_cart"],["Thanh toán","action:initiated_checkout"],["Mua hàng","action:purchase"],["Lead","lead_results"],["Tin nhắn","results"]],
+    all: [["Chi tiêu","spend"],["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Nhấp","clicks"],["Nhấp duy nhất","unique_clicks"],["Nhấp liên kết","inline_link_clicks"],["Nhấp ra ngoài","outbound_clicks"],["CTR","ctr"],["CPC","cpc"],["CPM","cpm"],["Lead","lead_results"],["Tin nhắn","results"],["Phát video","video_play_actions"],["Mua hàng","action:purchase"],["ROAS","purchase_roas"]]
+  };
+
+  function tableMetricValue(row, key) {
+    const sources = row._source_rows || [row];
+    if (key.startsWith("action:")) {
+      const type = key.slice(7);
+      let total = 0, found = false;
+      for (const source of sources) {
+        const actions = source.raw_insights?.actions || source.actions || [];
+        for (const action of actions) if (action.action_type === type) { total += Number(action.value) || 0; found = true; }
+      }
+      return found ? total : null;
+    }
+    if (key === "results" || key === "lead_results" || key === "reach" || key === "frequency") return row[key] ?? null;
+    if (key === "ctr") return row.impressions ? row.clicks / row.impressions * 100 : null;
+    if (key === "cpc") return row.clicks ? row.spend / row.clicks : null;
+    if (key === "cpm") return row.impressions ? row.spend / row.impressions * 1000 : null;
+    if (key === "outbound_clicks_ctr") { const n=sources.reduce((s,x)=>s+(Number(x.outbound_clicks)||0),0); return row.impressions ? n/row.impressions*100 : null; }
+    if (key === "cost_per_outbound_click") { const n=sources.reduce((s,x)=>s+(Number(x.outbound_clicks)||0),0); return n ? row.spend/n : null; }
+    if (key === "cost_per_thruplay") return row.cost_per_thruplay ?? null;
+    if (key.startsWith("video_")) {
+      let total=0,found=false;
+      for (const source of sources) { const values=source.raw_insights?.[key]||source[key]||[]; if(Array.isArray(values)) for(const item of values){total+=Number(item.value)||0;found=true;} }
+      return found?total:null;
+    }
+    if (["quality_ranking","engagement_rate_ranking","conversion_rate_ranking","purchase_roas"].includes(key)) {
+      const value=sources.map(x=>x[key]??x.raw_insights?.[key]).find(x=>x!==undefined&&x!==null);
+      return Array.isArray(value)?(value[0]?.value??null):value;
+    }
+    return sources.reduce((sum,x)=>sum+(Number(x[key])||0),0);
+  }
+
+  function formatTableMetric(value,key,currency) {
+    if(value===null||value===undefined||value==="") return "—";
+    if(["spend","cpc","cpm","cost_per_outbound_click","cost_per_thruplay"].includes(key)) return fmtMoney(value,currency);
+    if(["ctr","outbound_clicks_ctr"].includes(key)) return Number(value).toLocaleString("vi-VN",{maximumFractionDigits:2})+"%";
+    if(["frequency","purchase_roas"].includes(key)) return Number(value).toLocaleString("vi-VN",{maximumFractionDigits:2});
+    return fmtNumber(value);
+  }
+
   // =====================================
   // TABLE
   // =====================================
@@ -2077,49 +2138,16 @@ function renderCalendar() {
     const start = (state.page - 1) * PAGE_SIZE;
     const visible = rows.slice(start, start + PAGE_SIZE);
 
-    const headers = state.level === "campaign"
-      ? [
-          "Khoảng ngày",
-          "Tài khoản",
-          "Chiến dịch",
-          "Tiền tệ",
-          "Chi tiêu",
-          "Hiển thị",
-          "Nhấp",
-          "CTR",
-          "CPC",
-          "Kết quả",
-          "Lead"
-        ]
-      : state.level === "adset"
-        ? [
-            "Nhóm quảng cáo",
-            "Tiền tệ",
-            "Chi tiêu",
-            "Hiển thị",
-            "Nhấp",
-            "CTR",
-            "CPC",
-            "Kết quả",
-            "Lead"
-          ]
-        : [
-            "Quảng cáo",
-            "Tiền tệ",
-            "Chi tiêu",
-            "Hiển thị",
-            "Nhấp",
-            "CTR",
-            "CPC",
-            "Kết quả",
-            "Lead"
-          ];
+    const activePreset = $("columnPreset")?.value || "performance";
+    const presetMetrics = TABLE_PRESETS[activePreset] || TABLE_PRESETS.performance;
+    const identityHeaders = state.level === "campaign" ? ["Khoảng ngày","Tài khoản","Chiến dịch"] : state.level === "adset" ? ["Nhóm quảng cáo"] : ["Quảng cáo"];
+    const headers = [...identityHeaders,"Tiền tệ",...presetMetrics.map(item=>item[0])];
 
     const headerRow = $("dataTable")
       .closest("table")
       .querySelector("thead tr");
 
-    const columnStorageKey = `metaAdsTableColumnOrder:${state.level}`;
+    const columnStorageKey = `metaAdsTableColumnOrder:${state.level}:${activePreset}`;
 
     if (headerRow) {
       headerRow.innerHTML = headers
@@ -2134,26 +2162,11 @@ function renderCalendar() {
     }
 
     const commonMetrics = row => `
-      <td>
-        <span class="currency-tag">
-          ${safeText(row.account_currency || "—")}
-        </span>
-      </td>
-      <td class="numeric">
-        ${safeText(fmtMoney(row.spend, row.account_currency))}
-      </td>
-      <td class="numeric">${fmtNumber(row.impressions)}</td>
-      <td class="numeric">${fmtNumber(row.clicks)}</td>
-      <td class="numeric">
-        ${Number(row.ctr || 0).toLocaleString("vi-VN", {
-          maximumFractionDigits: 2
-        })}%
-      </td>
-      <td class="numeric">
-        ${safeText(fmtMoney(row.cpc, row.account_currency))}
-      </td>
-      <td class="numeric">${fmtNumber(row.results)}</td>
-      <td class="numeric">${fmtNumber(row.lead_results)}</td>
+      <td><span class="currency-tag">${safeText(row.account_currency || "—")}</span></td>
+      ${presetMetrics.map(([label,key]) => {
+        const value = tableMetricValue(row,key);
+        return `<td class="numeric" title="${value == null ? "Meta không trả dữ liệu cho chỉ số này" : ""}">${safeText(formatTableMetric(value,key,row.account_currency))}</td>`;
+      }).join("")}
     `;
 
     $("dataTable").innerHTML = visible.map(row => {
@@ -2702,6 +2715,8 @@ function renderCalendar() {
     syncManagerNav();
     loadRows();
   });
+
+  $("columnPreset")?.addEventListener("change", () => { state.page = 1; renderTable(); });
 
   $("tableSearch").addEventListener("input", () => {
     state.page = 1;
