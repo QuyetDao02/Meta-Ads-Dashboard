@@ -8,8 +8,8 @@ from zoneinfo import ZoneInfo
 # COLLECTOR VERSION
 # =====================================
 
-BACKEND_VERSION = "2.0.0"
-PROCESSOR_VERSION = "2.0.0"
+BACKEND_VERSION = "2.1.0"
+PROCESSOR_VERSION = "2.1.0"
 COLLECTOR_NAME = "META_ADS_DATA_COLLECTOR"
 
 
