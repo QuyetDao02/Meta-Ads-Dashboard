@@ -2503,14 +2503,24 @@ function renderCalendar() {
           }
 
           if (item.type === "video") {
-            const thumb = item.thumbnail_url
+            const source = /^https?:\\/\\//i.test(item.source || "")
+              ? safeText(item.source)
+              : "";
+            const thumb = item.thumbnail_url && /^https?:\\/\\//i.test(item.thumbnail_url)
               ? `<img src="${safeText(item.thumbnail_url)}" alt="Thumbnail video" loading="lazy">`
               : "";
+            const player = source
+              ? `<video class="creative-video-player" controls playsinline preload="metadata" poster="${safeText(item.thumbnail_url || "")}">
+                   <source src="${source}" type="video/mp4">
+                   Trình duyệt không hỗ trợ phát video.
+                 </video>`
+              : `<div class="creative-video-label">▶ Video quảng cáo</div>
+                 <small>Meta chưa cấp URL phát video. Video ID: ${safeText(item.video_id || "—")}</small>`;
             return `
               <div class="creative-media-item creative-video-item">
-                ${thumb}
-                <div class="creative-video-label">▶ Video quảng cáo</div>
-                <small>Video ID: ${safeText(item.video_id || "—")}</small>
+                ${source ? "" : thumb}
+                ${player}
+                ${source ? `<a href="${source}" target="_blank" rel="noopener noreferrer">Mở video riêng ↗</a>` : ""}
               </div>
             `;
           }
