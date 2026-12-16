@@ -506,3 +506,5 @@ body.creative-modal-open{overflow:hidden}
 .creative-video-player{display:block;width:auto;height:auto;max-width:100%;max-height:70vh;object-fit:contain;background:#101827;border-radius:7px}
 @media(max-width:600px){.creative-video-player{max-width:100%;max-height:65vh}.creative-video-item{grid-column:1 / -1}}
 .creative-video-item>a{color:#315fdc;font-size:10px;font-weight:700;text-decoration:none}
+
+.table-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.column-preset{min-height:36px;max-width:260px;padding:0 10px;border:1px solid #e1e7f0;border-radius:8px;background:#fff;color:#344258;font:inherit;font-size:11px}@media(max-width:700px){.table-tools{width:100%}.column-preset,.table-tools .search-input{width:100%;max-width:none}}
