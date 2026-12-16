@@ -502,7 +502,7 @@ body.creative-modal-open{overflow:hidden}
 }
 
 /* Inline player for ad creative videos */
-.creative-video-item{grid-column:1 / -1;width:100%;}
-.creative-video-player{display:block;width:100%;max-height:70vh;min-height:360px;aspect-ratio:16/9;object-fit:contain;background:#101827;border-radius:7px}
-@media(max-width:600px){.creative-video-player{min-height:220px;max-height:55vh}.creative-video-item{grid-column:1 / -1}}
+.creative-video-item{grid-column:1 / -1;width:100%;align-items:center;}
+.creative-video-player{display:block;width:auto;height:auto;max-width:100%;max-height:70vh;object-fit:contain;background:#101827;border-radius:7px}
+@media(max-width:600px){.creative-video-player{max-width:100%;max-height:65vh}.creative-video-item{grid-column:1 / -1}}
 .creative-video-item>a{color:#315fdc;font-size:10px;font-weight:700;text-decoration:none}
