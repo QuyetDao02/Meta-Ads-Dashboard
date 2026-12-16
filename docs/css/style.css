@@ -433,3 +433,27 @@ button,input,select{font:inherit}.app-shell{min-height:100vh}.sidebar{width:238p
     height: 29px;
   }
 }
+
+
+/* Drag-and-drop column ordering in Ads Manager table */
+.table-scroll th[draggable="true"]{
+  cursor:grab;
+  user-select:none;
+}
+.table-scroll th[draggable="true"]:active{cursor:grabbing}
+.column-drag-handle{
+  display:inline-block;
+  margin-right:4px;
+  color:#a0aabd;
+  font-size:13px;
+  vertical-align:middle;
+  cursor:grab;
+}
+.table-scroll th.column-dragging{
+  opacity:.35;
+  background:#eaf1ff;
+}
+.table-scroll th[draggable="true"]:hover{
+  background:#eef3ff;
+  color:#315fdc;
+}
