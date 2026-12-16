@@ -2117,9 +2117,17 @@ function renderCalendar() {
       .closest("table")
       .querySelector("thead tr");
 
+    const columnStorageKey = `metaAdsTableColumnOrder:${state.level}`;
+
     if (headerRow) {
       headerRow.innerHTML = headers
-        .map(header => `<th>${safeText(header)}</th>`)
+        .map(header => `
+          <th draggable="true" data-column-key="${safeText(header)}"
+              title="Kéo để thay đổi thứ tự cột">
+            <span class="column-drag-handle" aria-hidden="true">⠿</span>
+            ${safeText(header)}
+          </th>
+        `)
         .join("");
     }
 
@@ -2203,6 +2211,91 @@ function renderCalendar() {
         </td>
       </tr>
     `;
+
+    // Mỗi cấp quảng cáo lưu thứ tự cột riêng trên trình duyệt.
+    let savedOrder = [];
+    try {
+      savedOrder = JSON.parse(localStorage.getItem(columnStorageKey) || "[]");
+      if (!Array.isArray(savedOrder)) savedOrder = [];
+    } catch (_) {
+      savedOrder = [];
+    }
+
+    const desiredOrder = [
+      ...savedOrder.filter(key => headers.includes(key)),
+      ...headers.filter(key => !savedOrder.includes(key))
+    ];
+
+    function moveColumn(fromIndex, toIndex) {
+      if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
+
+      headerRow.insertBefore(
+        headerRow.children[fromIndex],
+        headerRow.children[toIndex] || null
+      );
+
+      [...$("dataTable").rows].forEach(row => {
+        if (row.cells.length !== headers.length) return;
+        row.insertBefore(
+          row.cells[fromIndex],
+          row.cells[toIndex] || null
+        );
+      });
+    }
+
+    desiredOrder.forEach((key, targetIndex) => {
+      const currentIndex = [...headerRow.children].findIndex(
+        th => th.dataset.columnKey === key
+      );
+      moveColumn(currentIndex, targetIndex);
+    });
+
+    // Kéo tiêu đề cột để đổi vị trí; cấu hình được giữ sau khi tải lại trang.
+    headerRow.ondragstart = event => {
+      const th = event.target.closest("th[data-column-key]");
+      if (!th) return;
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", th.dataset.columnKey);
+      th.classList.add("column-dragging");
+    };
+
+    headerRow.ondragend = () => {
+      headerRow.querySelectorAll("th").forEach(th =>
+        th.classList.remove("column-dragging")
+      );
+    };
+
+    headerRow.ondragover = event => {
+      if (event.target.closest("th[data-column-key]")) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+      }
+    };
+
+    headerRow.ondrop = event => {
+      const target = event.target.closest("th[data-column-key]");
+      if (!target) return;
+      event.preventDefault();
+
+      const draggedKey = event.dataTransfer.getData("text/plain");
+      const targetKey = target.dataset.columnKey;
+      if (!draggedKey || draggedKey === targetKey) return;
+
+      const order = [...headerRow.children].map(th => th.dataset.columnKey);
+      const from = order.indexOf(draggedKey);
+      const to = order.indexOf(targetKey);
+      if (from < 0 || to < 0) return;
+
+      order.splice(to, 0, order.splice(from, 1)[0]);
+
+      try {
+        localStorage.setItem(columnStorageKey, JSON.stringify(order));
+      } catch (_) {
+        showNotice("Trình duyệt không cho phép lưu thứ tự cột.", "warning");
+      }
+
+      renderTable();
+    };
 
     $("rowCount").textContent =
       `${fmtNumber(rows.length)} đối tượng quảng cáo ` +
