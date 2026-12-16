@@ -199,6 +199,78 @@
     );
   }
 
+  // Ưu tiên một action_type đại diện cho mỗi chỉ số.
+  // Không cộng các biến thể Meta có thể mô tả cùng một kết quả.
+  const MESSAGE_ACTION_PRIORITY = [
+    "onsite_conversion.messaging_conversation_started_7d",
+    "messaging_conversation_started_7d",
+    "onsite_conversion.messaging_conversation_started",
+    "messaging_conversation_started"
+  ];
+
+  const LEAD_ACTION_PRIORITY = [
+    "lead",
+    "onsite_conversion.lead_grouped",
+    "onsite_conversion.lead",
+    "offsite_conversion.fb_pixel_lead"
+  ];
+
+  function getPreferredActionValue(actions, priorities) {
+    if (!Array.isArray(actions)) return null;
+
+    for (const actionType of priorities) {
+      const matches = actions.filter(item =>
+        item && item.action_type === actionType
+      );
+
+      if (!matches.length) continue;
+
+      const total = matches.reduce(
+        (sum, item) => sum + (Number(item.value) || 0),
+        0
+      );
+
+      return total;
+    }
+
+    return null;
+  }
+
+  function getMetricValue(row, field) {
+    const actions = row?.raw_insights?.actions;
+
+    if (field === "results" || field === "message_results") {
+      const value = getPreferredActionValue(
+        actions,
+        MESSAGE_ACTION_PRIORITY
+      );
+
+      return value === null
+        ? (Number(row?.message_results ?? row?.results) || 0)
+        : value;
+    }
+
+    if (field === "lead_results") {
+      const value = getPreferredActionValue(
+        actions,
+        LEAD_ACTION_PRIORITY
+      );
+
+      return value === null
+        ? (Number(row?.lead_results) || 0)
+        : value;
+    }
+
+    return Number(row?.[field]) || 0;
+  }
+
+  function sumMetric(rows, field) {
+    return rows.reduce(
+      (total, row) => total + getMetricValue(row, field),
+      0
+    );
+  }
+
   // =====================================
   // ACCOUNT HELPERS
   // =====================================
@@ -1665,13 +1737,13 @@ function renderCalendar() {
       fmtNumber(sum(selectedRows, "clicks"));
 
     $("resultsKpi").textContent =
-      fmtNumber(sum(selectedRows, "results"));
+      fmtNumber(sumMetric(selectedRows, "results"));
 
     const leadEl = $("leadKpi");
 
     if (leadEl) {
       leadEl.textContent =
-        fmtNumber(sum(selectedRows, "lead_results"));
+        fmtNumber(sumMetric(selectedRows, "lead_results"));
     }
   }
 
@@ -1688,7 +1760,7 @@ function renderCalendar() {
       map.set(
         key,
         (map.get(key) || 0) +
-        (Number(row[field]) || 0)
+        getMetricValue(row, field)
       );
     });
 
@@ -1899,8 +1971,8 @@ function renderCalendar() {
       item.spend += Number(row.spend) || 0;
       item.impressions += Number(row.impressions) || 0;
       item.clicks += Number(row.clicks) || 0;
-      item.results += Number(row.results) || 0;
-      item.lead_results += Number(row.lead_results) || 0;
+      item.results += getMetricValue(row, "results");
+      item.lead_results += getMetricValue(row, "lead_results");
       item._daily_rows++;
 
       const dateStart = row.date_start || "";
