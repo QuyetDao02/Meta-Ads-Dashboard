@@ -500,3 +500,7 @@ body.creative-modal-open{overflow:hidden}
   .creative-meta-line{flex-direction:column;gap:6px}
   .creative-media-grid{grid-template-columns:1fr 1fr}
 }
+
+/* Inline player for ad creative videos */
+.creative-video-player{display:block;width:100%;max-height:420px;aspect-ratio:16/9;object-fit:contain;background:#101827;border-radius:7px}
+.creative-video-item>a{color:#315fdc;font-size:10px;font-weight:700;text-decoration:none}
