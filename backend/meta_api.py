@@ -55,8 +55,13 @@ RETRYABLE_SUBCODES = {
 # Retry the same Insights field group after the lower-level HTTP retry
 # budget is exhausted. This protects Backfill from transient Meta failures
 # without advancing its task checkpoint or dropping requested fields.
-INSIGHTS_FIELD_SET_RETRIES = 1
-INSIGHTS_FIELD_SET_RETRY_BASE_SECONDS = 10
+INSIGHTS_FIELD_SET_RETRIES = 3
+INSIGHTS_FIELD_SET_RETRY_BASE_SECONDS = 30
+
+# Meta đôi khi trả HTTP 200 nhưng payload thiếu data trong lúc dịch vụ
+# Insights đang lỗi. Retry riêng trang hiện tại trước khi báo lỗi lên tầng field.
+PAGINATION_EMPTY_DATA_RETRIES = 3
+PAGINATION_RETRY_BASE_SECONDS = 5
 
 CORE_INSIGHT_FIELDS = (
     "account_id",
@@ -313,6 +318,7 @@ class MetaAPIClient:
         text_indicators = (
             "service temporarily unavailable",
             "an unknown error occurred",
+            "pagination response has no valid data list",
             '"error_subcode":1504044',
             '"error_subcode": 1504044',
             '"subcode":1504044',
@@ -485,6 +491,7 @@ class MetaAPIClient:
                 for marker in (
                     "service temporarily unavailable",
                     "an unknown error occurred",
+                    "pagination response has no valid data list",
                     '"error_subcode":1504044',
                     '"error_subcode": 1504044',
                     '"subcode":1504044',
@@ -600,17 +607,60 @@ class MetaAPIClient:
                     current_url
                 )
 
-            payload = self._request(
-                "GET",
-                current_url,
-                current_params,
-            )
+            payload = None
+            data = None
+            last_page_error = None
 
-            data = payload.get("data")
+            for page_attempt in range(PAGINATION_EMPTY_DATA_RETRIES + 1):
+                try:
+                    payload = self._request(
+                        "GET",
+                        current_url,
+                        current_params,
+                    )
+                except MetaAPIError:
+                    # Lỗi Graph API thực đã được _request retry theo code/subcode.
+                    # Không biến lỗi quyền/token thành lỗi phân trang.
+                    raise
+
+                if isinstance(payload, dict):
+                    data = payload.get("data")
+                else:
+                    data = None
+
+                if isinstance(data, list):
+                    last_page_error = None
+                    break
+
+                last_page_error = MetaAPIError(
+                    "Meta pagination response has no valid data list "
+                    "(HTTP 200 with missing/non-list data).",
+                    status_code=503,
+                )
+
+                if page_attempt >= PAGINATION_EMPTY_DATA_RETRIES:
+                    break
+
+                delay = min(
+                    60,
+                    PAGINATION_RETRY_BASE_SECONDS * (2 ** page_attempt)
+                    + random.uniform(0, 3),
+                )
+
+                logger.warning(
+                    "Meta pagination returned malformed page; retry %s/%s "
+                    "after %.1fs. URL=%s",
+                    page_attempt + 1,
+                    PAGINATION_EMPTY_DATA_RETRIES,
+                    delay,
+                    current_url.split("?")[0],
+                )
+                time.sleep(delay)
 
             if not isinstance(data, list):
-                raise MetaAPIError(
-                    "Meta pagination response has no valid data list."
+                raise last_page_error or MetaAPIError(
+                    "Meta pagination response has no valid data list.",
+                    status_code=503,
                 )
 
             for item in data:
