@@ -1798,6 +1798,19 @@ function renderCalendar() {
       )
     ].sort();
 
+    // Aggregate daily spend in one pass instead of rescanning every row
+    // once for each date/currency chart.
+    const dailySpend = new Map();
+    selectedRows.forEach(row => {
+      const date = row.date_start;
+      const currency = row.account_currency || "UNKNOWN";
+      const key = `${date}|${currency}`;
+      dailySpend.set(
+        key,
+        (dailySpend.get(key) || 0) + (Number(row.spend) || 0)
+      );
+    });
+
     const spendHost = $("spendCharts");
 
     spendHost.innerHTML = "";
@@ -1824,16 +1837,7 @@ function renderCalendar() {
         spendHost.appendChild(card);
 
         const values = dates.map(date =>
-          selectedRows
-            .filter(row =>
-              row.date_start === date &&
-              (row.account_currency || "UNKNOWN") === currency
-            )
-            .reduce(
-              (total, row) =>
-                total + (Number(row.spend) || 0),
-              0
-            )
+          dailySpend.get(`${date}|${currency}`) || 0
         );
 
         const chart = new Chart(canvas, {
@@ -1936,7 +1940,21 @@ function renderCalendar() {
   // AGGREGATE BY OBJECT ID
   // =====================================
 
+  // renderTable() runs frequently (search, paging, column changes).
+  // Reuse the aggregate while the loaded row array and level are unchanged.
+  let aggregateCacheRows = null;
+  let aggregateCacheLevel = null;
+  let aggregateCacheValue = null;
+
   function aggregateByObject(rows) {
+    if (
+      aggregateCacheRows === rows &&
+      aggregateCacheLevel === state.level &&
+      aggregateCacheValue
+    ) {
+      return aggregateCacheValue;
+    }
+
     const selectedRows = filterRowsBySelectedAccount(rows);
     const groups = new Map();
 
@@ -2010,7 +2028,7 @@ function renderCalendar() {
       });
     });
 
-    return [...groups.values()]
+    const result = [...groups.values()]
       .map(item => {
         item.ctr = item.impressions
           ? (item.clicks / item.impressions) * 100
@@ -2025,6 +2043,11 @@ function renderCalendar() {
         return item;
       })
       .sort((a, b) => b.spend - a.spend);
+
+    aggregateCacheRows = rows;
+    aggregateCacheLevel = state.level;
+    aggregateCacheValue = result;
+    return result;
   }
 
   const TABLE_PRESETS = {
