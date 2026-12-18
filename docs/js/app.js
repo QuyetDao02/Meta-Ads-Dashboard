@@ -1946,12 +1946,19 @@ function renderCalendar() {
   // Reuse the aggregate while the loaded row array and level are unchanged.
   let aggregateCacheRows = null;
   let aggregateCacheLevel = null;
+  let aggregateCacheAccountKey = null;
   let aggregateCacheValue = null;
 
   function aggregateByObject(rows) {
+    const accountKey = getActiveAccounts()
+      .map(account => normalizeAccountId(account.account_id))
+      .sort()
+      .join(",");
+
     if (
       aggregateCacheRows === rows &&
       aggregateCacheLevel === state.level &&
+      aggregateCacheAccountKey === accountKey &&
       aggregateCacheValue
     ) {
       return aggregateCacheValue;
@@ -2048,6 +2055,7 @@ function renderCalendar() {
 
     aggregateCacheRows = rows;
     aggregateCacheLevel = state.level;
+    aggregateCacheAccountKey = accountKey;
     aggregateCacheValue = result;
     return result;
   }
@@ -2240,8 +2248,7 @@ function renderCalendar() {
       .trim()
       .toLocaleLowerCase("vi");
 
-    const selectedRows = filterRowsBySelectedAccount(state.rows);
-    const sourceRows = aggregateByObject(selectedRows);
+    const sourceRows = aggregateByObject(state.rows);
 
     const rows = sourceRows.filter(row => {
       if (!query) return true;
