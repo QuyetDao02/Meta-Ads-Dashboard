@@ -467,7 +467,9 @@
 
   async function fetchJSON(url) {
     const response = await fetch(url, {
-      cache: "no-store"
+      // Revalidate cached JSON with GitHub Pages instead of disabling the
+      // browser HTTP cache entirely. Updated data is still checked on refresh.
+      cache: "no-cache"
     });
 
     if (!response.ok) {
