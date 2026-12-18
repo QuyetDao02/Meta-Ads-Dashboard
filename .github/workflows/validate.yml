@@ -1,0 +1,31 @@
+name: Validate Dashboard
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - perf/dashboard-render-optimization
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    name: Python and JavaScript syntax
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check Python syntax
+        run: python -m compileall -q backend
+
+      - name: Check JavaScript syntax
+        run: node --check docs/js/app.js
