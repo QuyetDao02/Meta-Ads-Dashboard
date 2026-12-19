@@ -3,6 +3,7 @@ import json
 import logging
 import random
 import time
+from itertools import chain
 
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlparse
@@ -952,10 +953,10 @@ class MetaAPIClient:
                         )
 
                         merged = {}
-                        for row in left_rows + right_rows:
+                        for row in chain(left_rows, right_rows):
                             key = self._insight_row_key(row, level)
                             if key not in merged:
-                                merged[key] = dict(row)
+                                merged[key] = row
                             else:
                                 merged[key].update(row)
                         return list(merged.values())
@@ -1088,7 +1089,7 @@ class MetaAPIClient:
             # Hợp nhất theo khóa đối tượng + ngày.
             merged = {}
 
-            for row in left_rows + right_rows:
+            for row in chain(left_rows, right_rows):
 
                 key = self._insight_row_key(
                     row,
@@ -1096,7 +1097,7 @@ class MetaAPIClient:
                 )
 
                 if key not in merged:
-                    merged[key] = dict(row)
+                    merged[key] = row
 
                 else:
                     merged[key].update(row)
@@ -1224,7 +1225,7 @@ class MetaAPIClient:
             )
 
             if key not in deduplicated:
-                deduplicated[key] = dict(row)
+                deduplicated[key] = row
 
             else:
                 deduplicated[key].update(row)

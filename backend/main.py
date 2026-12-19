@@ -42,6 +42,13 @@ COMMIT_EVERY_TASKS = int(
     os.getenv("COMMIT_EVERY_TASKS", "20")
 )
 
+# Persist the in-memory task index in small batches to reduce repeated
+# fsync/atomic-write overhead. Data merges are idempotent, so a restart
+# may safely replay at most CHECKPOINT_EVERY_TASKS - 1 completed tasks.
+CHECKPOINT_EVERY_TASKS = int(
+    os.getenv("CHECKPOINT_EVERY_TASKS", "10")
+)
+
 AUDIT_LOOKBACK_DAYS = int(
     os.getenv("AUDIT_LOOKBACK_DAYS", "5")
 )
@@ -355,6 +362,7 @@ def run_tasks(
     total = len(tasks)
     completed = start_index
     processed_since_commit = 0
+    processed_since_checkpoint = 0
 
     for index in range(start_index, total):
         elapsed = time.monotonic() - started_at
@@ -454,9 +462,9 @@ def run_tasks(
 
         completed = index + 1
         state[index_key] = completed
-        save_sync_state(state)
 
         processed_since_commit += 1
+        processed_since_checkpoint += 1
 
         LOGGER.info(
             "%s progress: %s/%s (%.1f%%)",
@@ -466,12 +474,22 @@ def run_tasks(
             completed * 100 / total if total else 100,
         )
 
+        if processed_since_checkpoint >= CHECKPOINT_EVERY_TASKS:
+            save_sync_state(state)
+            processed_since_checkpoint = 0
+
         if processed_since_commit >= COMMIT_EVERY_TASKS:
+            # Ensure the checkpoint is persisted before committing the
+            # corresponding monthly data files.
+            save_sync_state(state)
+            processed_since_checkpoint = 0
             commit_progress(
                 f"Meta Ads data sync - {phase_name}"
             )
             processed_since_commit = 0
 
+    # Always persist the exact final index, including when the time budget
+    # stops the loop between checkpoint batches.
     save_sync_state(state)
 
     return completed >= total
@@ -790,6 +808,9 @@ def run():
 
     if COMMIT_EVERY_TASKS < 1:
         raise ValueError("COMMIT_EVERY_TASKS must be >= 1")
+
+    if CHECKPOINT_EVERY_TASKS < 1:
+        raise ValueError("CHECKPOINT_EVERY_TASKS must be >= 1")
 
     if AUDIT_LOOKBACK_DAYS < 1:
         raise ValueError("AUDIT_LOOKBACK_DAYS must be >= 1")
