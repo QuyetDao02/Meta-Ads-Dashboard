@@ -2261,6 +2261,30 @@ function renderCalendar() {
   // TABLE
   // =====================================
 
+  // Cache normalized search text per aggregated object. Typing in the
+  // table search box should not repeatedly lowercase every name and ID.
+  const tableSearchTextCache = new WeakMap();
+
+  function getTableSearchText(row) {
+    const cached = tableSearchTextCache.get(row);
+    if (cached && cached.level === state.level) {
+      return cached.text;
+    }
+
+    const values = state.level === "campaign"
+      ? [row.campaign_name, row.account_name, row.account_id, row.campaign_id]
+      : state.level === "adset"
+        ? [row.adset_name, row.adset_id]
+        : [row.ad_name, row.ad_id];
+
+    const text = values
+      .map(value => String(value || "").toLocaleLowerCase("vi"))
+      .join(" ");
+
+    tableSearchTextCache.set(row, { level: state.level, text });
+    return text;
+  }
+
   function renderTable() {
     const query = $("tableSearch")
       .value
@@ -2269,32 +2293,9 @@ function renderCalendar() {
 
     const sourceRows = aggregateByObject(state.rows);
 
-    const rows = sourceRows.filter(row => {
-      if (!query) return true;
-
-      const searchable = state.level === "campaign"
-        ? [
-            row.campaign_name,
-            row.account_name,
-            row.account_id,
-            row.campaign_id
-          ]
-        : state.level === "adset"
-          ? [
-              row.adset_name,
-              row.adset_id
-            ]
-          : [
-              row.ad_name,
-              row.ad_id
-            ];
-
-      return searchable.some(value =>
-        String(value || "")
-          .toLocaleLowerCase("vi")
-          .includes(query)
-      );
-    });
+    const rows = query
+      ? sourceRows.filter(row => getTableSearchText(row).includes(query))
+      : sourceRows;
 
     state.filteredRows = rows;
 
