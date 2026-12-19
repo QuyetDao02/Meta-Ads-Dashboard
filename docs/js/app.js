@@ -220,19 +220,24 @@
   function getPreferredActionValue(actions, priorities) {
     if (!Array.isArray(actions)) return null;
 
+    // Aggregate action values in one pass. The previous implementation
+    // filtered the full actions array once for every preferred action type.
+    const totals = new Map();
+
+    for (const item of actions) {
+      if (!item || typeof item.action_type !== "string") continue;
+
+      const value = Number(item.value) || 0;
+      totals.set(
+        item.action_type,
+        (totals.get(item.action_type) || 0) + value
+      );
+    }
+
     for (const actionType of priorities) {
-      const matches = actions.filter(item =>
-        item && item.action_type === actionType
-      );
-
-      if (!matches.length) continue;
-
-      const total = matches.reduce(
-        (sum, item) => sum + (Number(item.value) || 0),
-        0
-      );
-
-      return total;
+      if (totals.has(actionType)) {
+        return totals.get(actionType);
+      }
     }
 
     return null;
