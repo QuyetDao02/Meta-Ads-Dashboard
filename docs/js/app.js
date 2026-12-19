@@ -2076,7 +2076,7 @@ function renderCalendar() {
     all: [["Chi tiêu","spend"],["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Nhấp","clicks"],["Nhấp duy nhất","unique_clicks"],["Nhấp liên kết","inline_link_clicks"],["Nhấp ra ngoài","outbound_clicks"],["CTR","ctr"],["CPC","cpc"],["CPM","cpm"],["Lead","lead_results"],["Tin nhắn","results"],["Phát video","video_play_actions"],["Mua hàng","action:purchase"],["ROAS","purchase_roas"]]
   };
 
-  function tableMetricValue(row, key) {
+  function calculateTableMetricValue(row, key) {
     const sources = row._source_rows || [row];
     // Tính CTR/CPC liên kết trên tổng dữ liệu gốc để đúng khi cộng dồn nhiều ngày.
     if (key === "inline_link_click_ctr") {
@@ -2115,6 +2115,26 @@ function renderCalendar() {
       return Array.isArray(value)?(value[0]?.value??null):value;
     }
     return sources.reduce((sum,x)=>sum+(Number(x[key])||0),0);
+  }
+
+
+  // Cache metric values per aggregated row. Paging, search and column-order
+  // changes often render the same rows again; source rows remain unchanged
+  // until the next aggregation, and WeakMap lets old rows be garbage-collected.
+  const tableMetricValueCache = new WeakMap();
+
+  function tableMetricValue(row, key) {
+    let values = tableMetricValueCache.get(row);
+    if (!values) {
+      values = new Map();
+      tableMetricValueCache.set(row, values);
+    }
+
+    if (values.has(key)) return values.get(key);
+
+    const value = calculateTableMetricValue(row, key);
+    values.set(key, value);
+    return value;
   }
 
   function formatTableMetric(value,key,currency) {
