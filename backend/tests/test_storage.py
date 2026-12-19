@@ -81,6 +81,41 @@ class StorageMergeTests(unittest.TestCase):
         self.assertEqual(second["unchanged"], 1)
         self.assertEqual(len(self.read_month("2026-11")["data"]), 2)
 
+    def test_unchanged_or_empty_month_is_not_rewritten(self):
+        account = {"account_id": "123456"}
+        first = storage.update_ads(
+            account,
+            [row("2026-11-01", 100)],
+            "2026-11-01",
+            "2026-11-01",
+            "campaign",
+        )
+        before = self.read_month("2026-11")
+        self.assertEqual(first["months_written"], 1)
+
+        result = storage.update_ads(
+            account,
+            [],
+            "2026-11-01",
+            "2026-11-01",
+            "campaign",
+        )
+        after = self.read_month("2026-11")
+
+        self.assertEqual(result["months_written"], 0)
+        self.assertEqual(after, before)
+
+        unchanged = storage.update_ads(
+            account,
+            [row("2026-11-01", 100)],
+            "2026-11-01",
+            "2026-11-01",
+            "campaign",
+        )
+        self.assertEqual(unchanged["unchanged"], 1)
+        self.assertEqual(unchanged["months_written"], 0)
+        self.assertEqual(self.read_month("2026-11"), before)
+
     def test_preflight_error_does_not_partially_write_months(self):
         account = {"account_id": "123456"}
         storage.update_ads(
