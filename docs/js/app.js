@@ -1634,6 +1634,19 @@ function renderCalendar() {
 
       if (version !== state.loadVersion) return;
 
+      // Keep only month payloads used by the current account/date selection.
+      // The filtered state.rows already contains the data needed for the
+      // current view, so retaining every previously visited account/month
+      // payload would unnecessarily grow browser memory over time.
+      const activeCacheKeys = new Set(
+        jobs.map(job => `${job.account.account_id}/${job.month}`)
+      );
+      for (const key of state.cache.keys()) {
+        if (!activeCacheKeys.has(key)) {
+          state.cache.delete(key);
+        }
+      }
+
       state.rows = [...dedupe.values()];
 
       state.rows.sort((a, b) =>
