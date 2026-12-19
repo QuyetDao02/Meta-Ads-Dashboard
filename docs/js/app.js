@@ -1765,26 +1765,6 @@ function renderCalendar() {
   }
 
   // =====================================
-  // DAILY CHART DATA
-  // =====================================
-
-  function aggregateDaily(rows, field) {
-    const map = new Map();
-
-    rows.forEach(row => {
-      const key = row.date_start;
-
-      map.set(
-        key,
-        (map.get(key) || 0) +
-        getMetricValue(row, field)
-      );
-    });
-
-    return map;
-  }
-
-  // =====================================
   // CHARTS
   // =====================================
 
