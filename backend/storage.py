@@ -984,6 +984,8 @@ def update_ads(
             {},
         )
 
+        month_changed = False
+
         for key, new_row in incoming.items():
 
             old_row = merged.get(key)
@@ -992,6 +994,7 @@ def update_ads(
 
                 merged[key] = copy.deepcopy(new_row)
                 inserted += 1
+                month_changed = True
 
             else:
 
@@ -1005,6 +1008,7 @@ def update_ads(
 
                 else:
                     updated += 1
+                    month_changed = True
 
                 merged[key] = combined
 
@@ -1014,6 +1018,12 @@ def update_ads(
 
             if key not in incoming:
                 preserved += 1
+
+        # Không ghi lại file nếu API không trả dữ liệu
+        # cho tháng này hoặc mọi bản ghi đều không đổi.
+        # Vẫn đọc/kiểm tra file ở bước preflight phía trên.
+        if not month_changed:
+            continue
 
         final_rows = sorted(
             merged.values(),
