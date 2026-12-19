@@ -1974,16 +1974,9 @@ function renderCalendar() {
 
   function aggregateByObject(rows) {
     const activeAccounts = getActiveAccounts();
-    const activeIds = new Set();
-    const accountKeys = [];
-
-    for (const account of activeAccounts) {
-      const id = normalizeAccountId(account.account_id);
-      activeIds.add(id);
-      accountKeys.push(id);
-    }
-
-    accountKeys.sort();
+    const accountKeys = activeAccounts
+      .map(account => normalizeAccountId(account.account_id))
+      .sort();
     const accountKey = accountKeys.join(",");
 
     if (
@@ -1995,13 +1988,16 @@ function renderCalendar() {
       return aggregateCacheValue;
     }
 
+    // Build the membership Set only when aggregation must actually run.
+    // Search, paging, and column changes can reuse the cached result.
+    const activeIds = new Set(accountKeys);
     const groups = new Map();
 
     // Filter accounts in the aggregation pass itself. This avoids creating
     // an intermediate selectedRows array and scanning it again.
     rows.forEach(row => {
-      if (!activeIds.has(normalizeAccountId(row.account_id))) return;
       if (!row || row.level !== state.level) return;
+      if (!activeIds.has(normalizeAccountId(row.account_id))) return;
 
       const accountId = normalizeAccountId(row.account_id);
       const objectId = getObjectId(row);
