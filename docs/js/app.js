@@ -1582,8 +1582,8 @@ function renderCalendar() {
         }))
       );
 
-      const loaded = [];
       const errors = [];
+      const dedupe = new Map();
 
       let completed = 0;
 
@@ -1594,7 +1594,26 @@ function renderCalendar() {
             job.month
           );
 
-          loaded.push(...data);
+          // Process each month as soon as it is loaded. This avoids building
+          // a second large flattened array before filtering and deduping.
+          if (version === state.loadVersion) {
+            for (const row of data) {
+              if (!row || typeof row !== "object") continue;
+              if (!row.date_start) continue;
+
+              if (row.date_start < start || row.date_start > end) {
+                continue;
+              }
+
+              if (row.level !== state.level) continue;
+              if (!matchesHierarchy(row)) continue;
+
+              const key = recordKey(row);
+              if (!key) continue;
+
+              dedupe.set(key, row);
+            }
+          }
         } catch (error) {
           errors.push(
             `${job.account.name || job.account.account_id}/` +
@@ -1614,35 +1633,6 @@ function renderCalendar() {
       });
 
       if (version !== state.loadVersion) return;
-
-      const activeIds = new Set(
-        activeAccounts.map(account =>
-          normalizeAccountId(account.account_id)
-        )
-      );
-
-      const accountRows = loaded.filter(row =>
-        activeIds.has(normalizeAccountId(row.account_id))
-      );
-
-      const dedupe = new Map();
-
-      accountRows.forEach(row => {
-        if (!row || typeof row !== "object") return;
-        if (!row.date_start) return;
-
-        if (row.date_start < start || row.date_start > end) {
-          return;
-        }
-
-        if (row.level !== state.level) return;
-        if (!matchesHierarchy(row)) return;
-
-        const key = recordKey(row);
-        if (!key) return;
-
-        dedupe.set(key, row);
-      });
 
       state.rows = [...dedupe.values()];
 
