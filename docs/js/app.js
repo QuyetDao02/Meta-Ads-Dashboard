@@ -1802,28 +1802,34 @@ function renderCalendar() {
 
     destroyCharts();
 
-    const dates = [
-      ...new Set(selectedRows.map(row => row.date_start))
-    ].sort();
-
-    const currencies = [
-      ...new Set(
-        selectedRows.map(row => row.account_currency || "UNKNOWN")
-      )
-    ].sort();
-
-    // Aggregate daily spend in one pass instead of rescanning every row
-    // once for each date/currency chart.
+    // Build chart dimensions and both daily series in one pass. This avoids
+    // separate full scans for dates, currencies, spend, and results.
+    const dateSet = new Set();
+    const currencySet = new Set();
     const dailySpend = new Map();
-    selectedRows.forEach(row => {
+    const resultsMap = new Map();
+
+    for (const row of selectedRows) {
       const date = row.date_start;
       const currency = row.account_currency || "UNKNOWN";
       const key = `${date}|${currency}`;
+
+      dateSet.add(date);
+      currencySet.add(currency);
+
       dailySpend.set(
         key,
         (dailySpend.get(key) || 0) + (Number(row.spend) || 0)
       );
-    });
+
+      resultsMap.set(
+        date,
+        (resultsMap.get(date) || 0) + getMetricValue(row, "results")
+      );
+    }
+
+    const dates = [...dateSet].sort();
+    const currencies = [...currencySet].sort();
 
     const spendHost = $("spendCharts");
 
@@ -1909,8 +1915,6 @@ function renderCalendar() {
         state.spendCharts.push(chart);
       });
     }
-
-    const resultsMap = aggregateDaily(selectedRows, "results");
 
     state.resultsChart = new Chart(
       $("resultsChart"),
