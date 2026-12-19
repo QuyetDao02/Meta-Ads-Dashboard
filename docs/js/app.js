@@ -1961,6 +1961,17 @@ function renderCalendar() {
   let aggregateCacheAccountKey = null;
   let aggregateCacheValue = null;
 
+  // Reuse this field list for every daily row; allocating a new array for
+  // every record adds avoidable garbage on large multi-account datasets.
+  const AGGREGATE_METADATA_FIELDS = [
+    "account_name",
+    "campaign_name",
+    "adset_name",
+    "ad_name",
+    "account_currency",
+    "result_type"
+  ];
+
   function aggregateByObject(rows) {
     const accountKey = getActiveAccounts()
       .map(account => normalizeAccountId(account.account_id))
@@ -2035,18 +2046,11 @@ function renderCalendar() {
         item._period_end = dateStop;
       }
 
-      [
-        "account_name",
-        "campaign_name",
-        "adset_name",
-        "ad_name",
-        "account_currency",
-        "result_type"
-      ].forEach(field => {
+      for (const field of AGGREGATE_METADATA_FIELDS) {
         if (row[field]) {
           item[field] = row[field];
         }
-      });
+      }
     });
 
     const result = [...groups.values()]
