@@ -243,7 +243,7 @@
     return null;
   }
 
-  function getMetricValue(row, field) {
+  function calculateMetricValue(row, field) {
     const actions = row?.raw_insights?.actions;
 
     if (field === "results" || field === "message_results") {
@@ -269,6 +269,29 @@
     }
 
     return Number(row?.[field]) || 0;
+  }
+
+  // Insight action arrays are immutable after a monthly payload is loaded.
+  // Cache derived KPI values per source row to avoid repeatedly rebuilding
+  // action-type totals during KPI, chart, and table aggregation passes.
+  const metricValueCache = new WeakMap();
+
+  function getMetricValue(row, field) {
+    if (!row || typeof row !== "object") {
+      return calculateMetricValue(row, field);
+    }
+
+    let values = metricValueCache.get(row);
+    if (!values) {
+      values = new Map();
+      metricValueCache.set(row, values);
+    }
+
+    if (values.has(field)) return values.get(field);
+
+    const value = calculateMetricValue(row, field);
+    values.set(field, value);
+    return value;
   }
 
   function sumMetric(rows, field) {
