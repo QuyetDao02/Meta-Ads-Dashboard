@@ -2463,28 +2463,28 @@ function renderCalendar() {
       ...headers.filter(key => !savedOrder.includes(key))
     ];
 
-    function moveColumn(fromIndex, toIndex) {
-      if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
+    // Reorder the header and visible cells in one pass. Moving one
+    // column at a time repeatedly scans and mutates every table row.
+    const orderedIndexes = desiredOrder
+      .map(key => headers.indexOf(key))
+      .filter(index => index >= 0);
 
-      headerRow.insertBefore(
-        headerRow.children[fromIndex],
-        headerRow.children[toIndex] || null
-      );
+    function reorderCells(container, cells) {
+      const fragment = document.createDocumentFragment();
 
-      [...$("dataTable").rows].forEach(row => {
-        if (row.cells.length !== headers.length) return;
-        row.insertBefore(
-          row.cells[fromIndex],
-          row.cells[toIndex] || null
-        );
-      });
+      for (const index of orderedIndexes) {
+        const cell = cells[index];
+        if (cell) fragment.appendChild(cell);
+      }
+
+      container.appendChild(fragment);
     }
 
-    desiredOrder.forEach((key, targetIndex) => {
-      const currentIndex = [...headerRow.children].findIndex(
-        th => th.dataset.columnKey === key
-      );
-      moveColumn(currentIndex, targetIndex);
+    reorderCells(headerRow, Array.from(headerRow.children));
+
+    Array.from($("dataTable").rows).forEach(row => {
+      if (row.cells.length !== headers.length) return;
+      reorderCells(row, Array.from(row.cells));
     });
 
     // Kéo tiêu đề cột để đổi vị trí; cấu hình được giữ sau khi tải lại trang.
