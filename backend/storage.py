@@ -961,6 +961,11 @@ def update_ads(
 
         old_rows = payload["data"]
 
+        incoming = grouped.get(
+            month,
+            {},
+        )
+
         merged = {}
 
         for old_row in old_rows:
@@ -979,10 +984,10 @@ def update_ads(
 
             merged[key] = old_row
 
-        incoming = grouped.get(
-            month,
-            {},
-        )
+            # Count preserved records during the existing pass,
+            # avoiding a second traversal of the merged dictionary.
+            if key not in incoming:
+                preserved += 1
 
         month_changed = False
 
@@ -1011,13 +1016,6 @@ def update_ads(
                     month_changed = True
 
                 merged[key] = combined
-
-        # Giữ tất cả bản ghi cũ trong tháng,
-        # kể cả những ngày ngoài phạm vi cập nhật.
-        for key in merged:
-
-            if key not in incoming:
-                preserved += 1
 
         # Không ghi lại file nếu tháng không có bản ghi mới
         # hoặc mọi bản ghi sau khi gộp đều không thay đổi.
