@@ -47,5 +47,86 @@ class StorageNoOpWriteTests(unittest.TestCase):
             self.assertEqual(saved_payload, original_payload)
 
 
+    def test_update_ads_counts_preserved_rows_without_changing_merge_results(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            account_id = "123456"
+            month = "2026-11"
+            path = os.path.join(temp_dir, account_id, f"{month}.json")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+
+            existing_rows = [
+                {
+                    "account_id": account_id,
+                    "level": "campaign",
+                    "object_id": "campaign-1",
+                    "campaign_id": "campaign-1",
+                    "date_start": "2026-11-01",
+                    "date_stop": "2026-11-01",
+                    "spend": 10,
+                },
+                {
+                    "account_id": account_id,
+                    "level": "campaign",
+                    "object_id": "campaign-keep",
+                    "campaign_id": "campaign-keep",
+                    "date_start": "2026-11-02",
+                    "date_stop": "2026-11-02",
+                    "spend": 5,
+                },
+            ]
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump({
+                    "account_id": account_id,
+                    "month": month,
+                    "updated_at": "2026-11-30T00:00:00+00:00",
+                    "data": existing_rows,
+                }, file)
+
+            incoming_rows = [
+                {
+                    "account_id": account_id,
+                    "level": "campaign",
+                    "object_id": "campaign-1",
+                    "campaign_id": "campaign-1",
+                    "date_start": "2026-11-01",
+                    "date_stop": "2026-11-01",
+                    "spend": 12,
+                },
+                {
+                    "account_id": account_id,
+                    "level": "campaign",
+                    "object_id": "campaign-new",
+                    "campaign_id": "campaign-new",
+                    "date_start": "2026-11-03",
+                    "date_stop": "2026-11-03",
+                    "spend": 7,
+                },
+            ]
+
+            with patch.object(storage, "ADS_DATA_DIR", temp_dir):
+                result = storage.update_ads(
+                    account={"account_id": account_id},
+                    new_rows=incoming_rows,
+                    since="2026-11-01",
+                    until="2026-11-30",
+                    level="campaign",
+                )
+
+            self.assertEqual(result["inserted"], 1)
+            self.assertEqual(result["updated"], 1)
+            self.assertEqual(result["unchanged"], 0)
+            self.assertEqual(result["preserved"], 1)
+            self.assertEqual(result["months_written"], 1)
+
+            with open(path, "r", encoding="utf-8") as file:
+                saved_rows = json.load(file)["data"]
+
+            self.assertEqual(len(saved_rows), 3)
+            rows_by_id = {row["object_id"]: row for row in saved_rows}
+            self.assertEqual(rows_by_id["campaign-1"]["spend"], 12)
+            self.assertEqual(rows_by_id["campaign-keep"]["spend"], 5)
+            self.assertEqual(rows_by_id["campaign-new"]["spend"], 7)
+
+
 if __name__ == "__main__":
     unittest.main()
