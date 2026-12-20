@@ -956,7 +956,7 @@ class MetaAPIClient:
                         for row in chain(left_rows, right_rows):
                             key = self._insight_row_key(row, level)
                             if key not in merged:
-                                merged[key] = row
+                                merged[key] = dict(row)
                             else:
                                 merged[key].update(row)
                         return list(merged.values())
@@ -1097,7 +1097,7 @@ class MetaAPIClient:
                 )
 
                 if key not in merged:
-                    merged[key] = row
+                    merged[key] = dict(row)
 
                 else:
                     merged[key].update(row)
@@ -1225,7 +1225,7 @@ class MetaAPIClient:
             )
 
             if key not in deduplicated:
-                deduplicated[key] = row
+                deduplicated[key] = dict(row)
 
             else:
                 deduplicated[key].update(row)
