@@ -346,6 +346,16 @@
   }
 
   function filterRowsBySelectedAccount(rows) {
+    // In the all-accounts dashboard view, loadRows has already loaded only
+    // the currently active accounts. Avoid allocating a Set and scanning the
+    // full row list again for KPI/chart refreshes.
+    if (
+      state.viewMode === "dashboard" &&
+      state.accountScope === "all"
+    ) {
+      return rows;
+    }
+
     const activeIds = new Set(
       getActiveAccounts().map(account =>
         normalizeAccountId(account.account_id)
