@@ -2458,16 +2458,22 @@ function renderCalendar() {
       savedOrder = [];
     }
 
+    const savedHeaderKeys = new Set(
+      savedOrder.filter(key => headers.includes(key))
+    );
     const desiredOrder = [
-      ...savedOrder.filter(key => headers.includes(key)),
-      ...headers.filter(key => !savedOrder.includes(key))
+      ...savedHeaderKeys,
+      ...headers.filter(key => !savedHeaderKeys.has(key))
     ];
 
     // Reorder the header and visible cells in one pass. Moving one
     // column at a time repeatedly scans and mutates every table row.
+    const headerIndexes = new Map(
+      headers.map((key, index) => [key, index])
+    );
     const orderedIndexes = desiredOrder
-      .map(key => headers.indexOf(key))
-      .filter(index => index >= 0);
+      .map(key => headerIndexes.get(key))
+      .filter(Number.isInteger);
 
     function reorderCells(container, cells) {
       const fragment = document.createDocumentFragment();
