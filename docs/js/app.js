@@ -2004,12 +2004,14 @@ function renderCalendar() {
     // an intermediate selectedRows array and scanning it again.
     rows.forEach(row => {
       if (!row || row.level !== state.level) return;
-      if (!activeIds.has(normalizeAccountId(row.account_id))) return;
 
+      // Normalize the account ID once per row; this value is used for both
+      // membership filtering and the aggregate key below.
       const accountId = normalizeAccountId(row.account_id);
-      const objectId = getObjectId(row);
+      if (!accountId || !activeIds.has(accountId)) return;
 
-      if (!accountId || !objectId) return;
+      const objectId = getObjectId(row);
+      if (!objectId) return;
 
       const key = `${accountId}|${state.level}|${objectId}`;
 
