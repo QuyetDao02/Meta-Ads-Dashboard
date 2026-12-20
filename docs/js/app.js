@@ -1657,7 +1657,7 @@ function renderCalendar() {
       ).then(() => {
         if (version !== state.loadVersion) return;
 
-        renderKPIs(state.rows);
+        renderKPIs(filterRowsBySelectedAccount(state.rows));
       });
 
       if (errors.length) {
@@ -1705,7 +1705,8 @@ function renderCalendar() {
   }
 
   function renderKPIs(rows) {
-    const selectedRows = filterRowsBySelectedAccount(rows);
+    // All callers pass rows filtered for the currently selected accounts.
+    const selectedRows = rows;
 
     const spend = groupByCurrency(selectedRows);
     const spendEl = $("spendKpis");
@@ -1784,7 +1785,8 @@ function renderCalendar() {
   }
 
   function drawCharts(rows) {
-    const selectedRows = filterRowsBySelectedAccount(rows);
+    // renderDashboard passes the already-filtered rows.
+    const selectedRows = rows;
 
     destroyCharts();
 
