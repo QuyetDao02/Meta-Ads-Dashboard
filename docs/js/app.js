@@ -2229,7 +2229,7 @@ function renderCalendar() {
     $("columnEditorSelectedCount").textContent="Đã chọn "+selected.length+" cột";
     $("columnEditorSelected").innerHTML=selected.map((x,i)=>'<div class="column-selected-item" draggable="true" data-key="'+safeText(x.key)+'"><span class="column-grip">⠿</span><span>'+safeText(x.label)+'</span><button type="button" data-remove-column="'+safeText(x.key)+'" aria-label="Bỏ cột">×</button></div>').join("")||'<p class="column-editor-empty">Chưa chọn cột nào.</p>';
     $("columnEditorCategories").innerHTML=categories.map(([name,keys])=>{
-      const items=keys.map(k=>byKey.get(k)).filter(Boolean).filter(x=>!q||x.label.toLocaleLowerCase("vi").includes(q));
+      const items=keys.map(k=>COLUMN_BY_KEY.get(k)).filter(Boolean).filter(x=>!q||x.label.toLocaleLowerCase("vi").includes(q));
       if(!items.length)return "";
       return '<section class="column-category"><h4>'+safeText(name)+'</h4><div class="column-option-grid">'+items.map(x=>'<label class="column-option"><input type="checkbox" data-add-column="'+safeText(x.key)+'" '+(editingColumnKeys.includes(x.key)?"checked":"")+'><span>'+safeText(x.label)+'</span></label>').join("")+'</div></section>';
     }).join("");
