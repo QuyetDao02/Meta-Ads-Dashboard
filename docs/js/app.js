@@ -578,6 +578,22 @@
   // ACCOUNT PICKER
   // =====================================
 
+  // Account metadata is stable after discovery; cache normalized search text
+  // so typing in the picker does not lowercase every account name repeatedly.
+  const accountSearchTextCache = new WeakMap();
+
+  function getAccountSearchText(account) {
+    let cached = accountSearchTextCache.get(account);
+    if (cached !== undefined) return cached;
+
+    cached = (
+      String(account.name || "").toLocaleLowerCase("vi") + " " +
+      String(account.account_id || "").toLowerCase()
+    );
+    accountSearchTextCache.set(account, cached);
+    return cached;
+  }
+
   function renderAccountPicker(keyword = "") {
     const list = $("accountDropdownList");
     if (!list) return;
@@ -585,15 +601,9 @@
     const query = keyword.trim().toLocaleLowerCase("vi");
     const isDashboard = state.viewMode === "dashboard";
 
-    const accounts = state.accounts.filter(account => {
-      const name = String(account.name || "")
-        .toLocaleLowerCase("vi");
-
-      const id = String(account.account_id || "")
-        .toLowerCase();
-
-      return name.includes(query) || id.includes(query);
-    });
+    const accounts = query
+      ? state.accounts.filter(account => getAccountSearchText(account).includes(query))
+      : state.accounts;
 
     let html = "";
 
