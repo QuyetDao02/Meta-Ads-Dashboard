@@ -2189,6 +2189,11 @@ function renderCalendar() {
     [["Ngày bắt đầu","date_start"],["Ngày kết thúc","date_stop"],["Tài khoản","account_name"],["ID tài khoản","account_id"],["Tên chiến dịch","campaign_name"],["ID chiến dịch","campaign_id"],["Tên nhóm quảng cáo","adset_name"],["ID nhóm quảng cáo","adset_id"],["Tên quảng cáo","ad_name"],["ID quảng cáo","ad_id"],["Tiền tệ","account_currency"],["Số tiền đã chi tiêu","spend"],["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Tất cả lượt nhấp","clicks"],["Nhấp liên kết","inline_link_clicks"],["CTR (liên kết)","inline_link_click_ctr"],["CPC (liên kết)","cost_per_inline_link_click"],["Nhấp ra ngoài","outbound_clicks"],["Lượt xem trang đích","action:landing_page_view"],["CTR (tất cả)","ctr"],["CPC (tất cả)","cpc"],["CPM","cpm"],["Lead","lead_results"],["Kết quả","results"],["Phản hồi tin nhắn mới","action:onsite_conversion.messaging_first_reply"],["Mua hàng","action:purchase"],["Thêm vào giỏ hàng","action:add_to_cart"],["Bắt đầu thanh toán","action:initiated_checkout"],["Tương tác bài viết","action:post_engagement"],["Bình luận","action:comment"],["Cảm xúc","action:post_reaction"],["Lượt phát video","video_play_actions"],["Xem video 25%","video_p25_watched_actions"],["Xem video 50%","video_p50_watched_actions"],["Xem video 75%","video_p75_watched_actions"],["Xem video 95%","video_p95_watched_actions"],["Xem video 100%","video_p100_watched_actions"],["Xếp hạng chất lượng","quality_ranking"],["Xếp hạng tương tác","engagement_rate_ranking"],["Xếp hạng chuyển đổi","conversion_rate_ranking"]].forEach(([label,key])=>{if(!unique.has(key))unique.set(key,{label,key});});
     return [...unique.values()];
   })();
+  // The catalog is immutable after initialization; reuse one lookup map
+  // instead of rebuilding it every time the column editor/table renders.
+  const COLUMN_BY_KEY = new Map(
+    COLUMN_CATALOG.map(column => [column.key, column])
+  );
   const COLUMN_PRESET_STORE = "metaAdsCustomColumnPresets:v1";
   const CUSTOM_COLUMN_STORE = "metaAdsActiveCustomColumns:v1";
   let activeCustomColumns = null;
@@ -2220,8 +2225,7 @@ function renderCalendar() {
       ["Ứng dụng và nhóm",["action:mobile_app_install","action:app_custom_event","action:onsite_conversion.group_join"]],
       ["Thiết lập và thông tin đối tượng",["quality_ranking","engagement_rate_ranking","conversion_rate_ranking","date_start","date_stop","account_name","account_id","campaign_name","campaign_id","adset_name","adset_id","ad_name","ad_id","account_currency"]]
     ];
-    const byKey=new Map(COLUMN_CATALOG.map(x=>[x.key,x]));
-    const selected=editingColumnKeys.map(k=>byKey.get(k)).filter(Boolean);
+    const selected=editingColumnKeys.map(k=>COLUMN_BY_KEY.get(k)).filter(Boolean);
     $("columnEditorSelectedCount").textContent="Đã chọn "+selected.length+" cột";
     $("columnEditorSelected").innerHTML=selected.map((x,i)=>'<div class="column-selected-item" draggable="true" data-key="'+safeText(x.key)+'"><span class="column-grip">⠿</span><span>'+safeText(x.label)+'</span><button type="button" data-remove-column="'+safeText(x.key)+'" aria-label="Bỏ cột">×</button></div>').join("")||'<p class="column-editor-empty">Chưa chọn cột nào.</p>';
     $("columnEditorCategories").innerHTML=categories.map(([name,keys])=>{
@@ -2344,7 +2348,12 @@ function renderCalendar() {
     const activePreset = $("columnPreset")?.value || "performance";
     const customPreset = readCustomPresets().find(x=>x.id===activePreset);
     const customKeys = customPreset?.columns || (activeCustomColumns && activePreset.startsWith("custom_") ? activeCustomColumns : null);
-    const presetMetrics = customKeys ? customKeys.map(key=>{const found=COLUMN_CATALOG.find(x=>x.key===key);return found?[found.label,key]:null;}).filter(Boolean) : (TABLE_PRESETS[activePreset] || TABLE_PRESETS.performance);
+    const presetMetrics = customKeys
+      ? customKeys.map(key => {
+          const column = COLUMN_BY_KEY.get(key);
+          return column ? [column.label, key] : null;
+        }).filter(Boolean)
+      : (TABLE_PRESETS[activePreset] || TABLE_PRESETS.performance);
     const identityHeaders = state.level === "campaign" ? ["Tài khoản","Chiến dịch"] : state.level === "adset" ? ["Nhóm quảng cáo"] : ["Quảng cáo"];
     const headers = [...identityHeaders,...(customKeys?[]:["Tiền tệ"]),...presetMetrics.map(item=>item[0])];
 
