@@ -571,10 +571,13 @@ def _load_month_payload(
         month,
     )
 
-    result = copy.deepcopy(payload)
-    result["data"] = rows
+    # payload was just loaded from disk and is locally owned here.
+    # Validation does not mutate rows, so copying the entire monthly
+    # history only to replace result["data"] with the original list
+    # is unnecessary.
+    payload["data"] = rows
 
-    return result
+    return payload
 
 
 # =====================================
