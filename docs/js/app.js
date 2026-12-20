@@ -2215,8 +2215,9 @@ function renderCalendar() {
       .trim()
       .toLocaleLowerCase("vi");
 
-    const selectedRows = filterRowsBySelectedAccount(state.rows);
-    const sourceRows = aggregateByObject(selectedRows);
+    // aggregateByObject already applies the selected-account filter.
+    // Pass the source rows directly to avoid filtering the same rows twice.
+    const sourceRows = aggregateByObject(state.rows);
 
     const rows = sourceRows.filter(row => {
       if (!query) return true;
