@@ -2365,6 +2365,28 @@ function renderCalendar() {
   // TABLE
   // =====================================
 
+  // Cache normalized search fields on stable aggregated rows. Table search
+  // changes frequently, while the underlying row identity and metadata usually
+  // remain unchanged between keystrokes.
+  const tableSearchCache = new WeakMap();
+
+  function getTableSearchValues(row, level) {
+    const cached = tableSearchCache.get(row);
+    if (cached && cached.level === level) return cached.values;
+
+    const fields = level === "campaign"
+      ? [row.campaign_name, row.account_name, row.account_id, row.campaign_id]
+      : level === "adset"
+        ? [row.adset_name, row.adset_id]
+        : [row.ad_name, row.ad_id];
+
+    const values = fields.map(value =>
+      String(value || "").toLocaleLowerCase("vi")
+    );
+    tableSearchCache.set(row, { level, values });
+    return values;
+  }
+
   function renderTable(filteredRows = null) {
     const query = $("tableSearch")
       .value
@@ -2378,32 +2400,12 @@ function renderCalendar() {
       filteredRows !== null
     );
 
-    const rows = sourceRows.filter(row => {
-      if (!query) return true;
-
-      const searchable = state.level === "campaign"
-        ? [
-            row.campaign_name,
-            row.account_name,
-            row.account_id,
-            row.campaign_id
-          ]
-        : state.level === "adset"
-          ? [
-              row.adset_name,
-              row.adset_id
-            ]
-          : [
-              row.ad_name,
-              row.ad_id
-            ];
-
-      return searchable.some(value =>
-        String(value || "")
-          .toLocaleLowerCase("vi")
-          .includes(query)
-      );
-    });
+    const rows = sourceRows.filter(row =>
+      !query ||
+      getTableSearchValues(row, state.level).some(value =>
+        value.includes(query)
+      )
+    );
 
     state.filteredRows = rows;
 
