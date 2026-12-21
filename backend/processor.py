@@ -20,6 +20,12 @@ VALID_LEVELS = {
     "ad",
 }
 
+OBJECT_ID_FIELD_BY_LEVEL = {
+    "campaign": "campaign_id",
+    "adset": "adset_id",
+    "ad": "ad_id",
+}
+
 # Action types are ordered by preference. These are alternative Meta
 # representations of a metric, not additive components of one metric.
 MESSAGE_ACTION_TYPES = (
@@ -294,13 +300,7 @@ def get_object_id(
     if not isinstance(row, dict):
         return None
 
-    field_map = {
-        "campaign": "campaign_id",
-        "adset": "adset_id",
-        "ad": "ad_id",
-    }
-
-    field = field_map.get(level)
+    field = OBJECT_ID_FIELD_BY_LEVEL.get(level)
 
     if not field:
         return None
