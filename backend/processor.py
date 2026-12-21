@@ -36,9 +36,6 @@ LEAD_ACTION_TYPES = (
     "offsite_conversion.fb_pixel_lead",
 )
 
-MESSAGE_ACTION_TYPE_SET = frozenset(MESSAGE_ACTION_TYPES)
-LEAD_ACTION_TYPE_SET = frozenset(LEAD_ACTION_TYPES)
-
 # Các trường số liệu chuẩn hóa.
 # Chỉ chuẩn hóa khi Meta thực sự trả về trường đó.
 NUMERIC_FIELDS = (
