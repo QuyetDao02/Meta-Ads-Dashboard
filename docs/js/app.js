@@ -220,19 +220,23 @@
   function getPreferredActionValue(actions, priorities) {
     if (!Array.isArray(actions)) return null;
 
+    const prioritySet = new Set(priorities);
+    const totals = new Map();
+
+    for (const item of actions) {
+      if (!item || !prioritySet.has(item.action_type)) continue;
+
+      const actionType = item.action_type;
+      totals.set(
+        actionType,
+        (totals.get(actionType) || 0) + (Number(item.value) || 0)
+      );
+    }
+
     for (const actionType of priorities) {
-      const matches = actions.filter(item =>
-        item && item.action_type === actionType
-      );
-
-      if (!matches.length) continue;
-
-      const total = matches.reduce(
-        (sum, item) => sum + (Number(item.value) || 0),
-        0
-      );
-
-      return total;
+      if (totals.has(actionType)) {
+        return totals.get(actionType);
+      }
     }
 
     return null;
