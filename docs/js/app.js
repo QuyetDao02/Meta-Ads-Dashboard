@@ -1641,7 +1641,12 @@ function renderCalendar() {
         }))
       );
 
-      const loaded = [];
+      const activeIds = new Set(
+        activeAccounts.map(account =>
+          normalizeAccountId(account.account_id)
+        )
+      );
+      const dedupe = new Map();
       const errors = [];
 
       let completed = 0;
@@ -1653,10 +1658,24 @@ function renderCalendar() {
             job.month
           );
 
-          // Avoid spreading large monthly arrays into a single function call;
-          // this keeps loading safe for accounts with very large history files.
+          // Filter and deduplicate while consuming each monthly file.
+          // This avoids retaining a second full-size array of all loaded rows.
           for (const row of data) {
-            loaded.push(row);
+            if (!row || typeof row !== "object") continue;
+            if (!activeIds.has(normalizeAccountId(row.account_id))) continue;
+            if (!row.date_start) continue;
+
+            if (row.date_start < start || row.date_start > end) {
+              continue;
+            }
+
+            if (row.level !== state.level) continue;
+            if (!matchesHierarchy(row)) continue;
+
+            const key = recordKey(row);
+            if (!key) continue;
+
+            dedupe.set(key, row);
           }
         } catch (error) {
           errors.push(
@@ -1677,34 +1696,6 @@ function renderCalendar() {
       });
 
       if (version !== state.loadVersion) return;
-
-      const activeIds = new Set(
-        activeAccounts.map(account =>
-          normalizeAccountId(account.account_id)
-        )
-      );
-
-      const dedupe = new Map();
-
-      // Apply account/date/level/hierarchy filters directly while building
-      // the dedupe map, avoiding a full-size intermediate accountRows array.
-      for (const row of loaded) {
-        if (!row || typeof row !== "object") continue;
-        if (!activeIds.has(normalizeAccountId(row.account_id))) continue;
-        if (!row.date_start) continue;
-
-        if (row.date_start < start || row.date_start > end) {
-          continue;
-        }
-
-        if (row.level !== state.level) continue;
-        if (!matchesHierarchy(row)) continue;
-
-        const key = recordKey(row);
-        if (!key) continue;
-
-        dedupe.set(key, row);
-      }
 
       state.rows = [...dedupe.values()];
 
