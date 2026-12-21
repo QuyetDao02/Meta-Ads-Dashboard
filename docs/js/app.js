@@ -2127,11 +2127,28 @@ function renderCalendar() {
     return sources.reduce((sum,x)=>sum+(Number(x[key])||0),0);
   }
 
-  function formatTableMetric(value,key,currency) {
-    if(value===null||value===undefined||value==="") return "—";
-    if(["spend","cpc","cpm","cost_per_inline_link_click","cost_per_outbound_click","cost_per_thruplay"].includes(key)) return fmtMoney(value,currency);
-    if(["ctr","inline_link_click_ctr","outbound_clicks_ctr"].includes(key)) return Number(value).toLocaleString("vi-VN",{maximumFractionDigits:2})+"%";
-    if(["frequency","purchase_roas"].includes(key)) return Number(value).toLocaleString("vi-VN",{maximumFractionDigits:2});
+  const MONEY_METRIC_KEYS = new Set([
+    "spend", "cpc", "cpm", "cost_per_inline_link_click",
+    "cost_per_outbound_click", "cost_per_thruplay"
+  ]);
+  const PERCENT_METRIC_KEYS = new Set([
+    "ctr", "inline_link_click_ctr", "outbound_clicks_ctr"
+  ]);
+  const DECIMAL_METRIC_KEYS = new Set(["frequency", "purchase_roas"]);
+
+  function formatTableMetric(value, key, currency) {
+    if (value === null || value === undefined || value === "") return "—";
+    if (MONEY_METRIC_KEYS.has(key)) return fmtMoney(value, currency);
+    if (PERCENT_METRIC_KEYS.has(key)) {
+      return Number(value).toLocaleString("vi-VN", {
+        maximumFractionDigits: 2
+      }) + "%";
+    }
+    if (DECIMAL_METRIC_KEYS.has(key)) {
+      return Number(value).toLocaleString("vi-VN", {
+        maximumFractionDigits: 2
+      });
+    }
     return fmtNumber(value);
   }
 
