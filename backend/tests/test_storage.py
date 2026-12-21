@@ -221,5 +221,40 @@ class StorageNoOpWriteTests(unittest.TestCase):
                 self.assertEqual(json.load(file), original_payload)
 
 
+    def test_atomic_write_many_rolls_back_after_replace_failure(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            existing_path = os.path.join(temp_dir, "existing.json")
+            new_path = os.path.join(temp_dir, "new.json")
+            original_bytes = b'{"original":true}'
+            with open(existing_path, "wb") as file:
+                file.write(original_bytes)
+
+            real_replace = os.replace
+            replace_calls = 0
+
+            def fail_second_replace(source, destination):
+                nonlocal replace_calls
+                replace_calls += 1
+                if replace_calls == 2:
+                    raise OSError("simulated replace failure")
+                return real_replace(source, destination)
+
+            with patch.object(storage.os, "replace", side_effect=fail_second_replace):
+                with self.assertRaisesRegex(OSError, "simulated replace failure"):
+                    storage._atomic_write_many([
+                        (existing_path, {"updated": True}),
+                        (new_path, {"created": True}),
+                    ])
+
+            with open(existing_path, "rb") as file:
+                self.assertEqual(file.read(), original_bytes)
+
+            self.assertFalse(os.path.exists(new_path))
+            self.assertEqual(
+                sorted(os.listdir(temp_dir)),
+                ["existing.json"],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
