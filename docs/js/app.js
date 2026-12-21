@@ -168,6 +168,10 @@
   const integerFormatter = new Intl.NumberFormat("vi-VN", {
     maximumFractionDigits: 0
   });
+  const compactNumberFormatter = new Intl.NumberFormat("vi-VN", {
+    notation: "compact",
+    maximumFractionDigits: 1
+  });
   const moneyFormatters = new Map();
 
   function fmtNumber(value) {
@@ -961,18 +965,6 @@ function renderCalendar() {
     `;
   }).join("");
 
-  // Gắn sự kiện trực tiếp cho từng nút ngày.
-  host.querySelectorAll("button.calendar-day").forEach(button => {
-    button.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      if (button.disabled) return;
-
-      selectCalendarDate(button.dataset.date);
-    });
-  });
-
   const selectedStart = $("selectedStart");
   const selectedEnd = $("selectedEnd");
 
@@ -1161,6 +1153,18 @@ function renderCalendar() {
       console.error("Không tìm thấy thành phần lịch chọn ngày.");
       return;
     }
+
+    // Delegate day clicks once; the calendar markup is rebuilt on navigation.
+    calendarMonths.addEventListener("click", event => {
+      const button = event.target.closest("button.calendar-day");
+      if (!button || !calendarMonths.contains(button)) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      if (button.disabled) return;
+      selectCalendarDate(button.dataset.date);
+    });
 
     // -------------------------------------
     // MỞ / ĐÓNG LỊCH
@@ -1939,10 +1943,7 @@ function renderCalendar() {
                 ticks: {
                   font: { size: 8 },
                   callback: value =>
-                    new Intl.NumberFormat("vi-VN", {
-                      notation: "compact",
-                      maximumFractionDigits: 1
-                    }).format(value)
+                    compactNumberFormatter.format(value)
                 }
               }
             }
