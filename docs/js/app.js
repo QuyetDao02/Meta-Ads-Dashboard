@@ -1813,22 +1813,17 @@ function renderCalendar() {
 
     destroyCharts();
 
-    const dates = [
-      ...new Set(selectedRows.map(row => row.date_start))
-    ].sort();
-
-    const currencies = [
-      ...new Set(
-        selectedRows.map(row => row.account_currency || "UNKNOWN")
-      )
-    ].sort();
-
-    // Build spend totals in one pass instead of rescanning every row
-    // once per currency and date when preparing chart datasets.
+    // Collect chart dimensions and spend totals together in one row pass.
+    const dateSet = new Set();
+    const currencySet = new Set();
     const spendByCurrencyDate = new Map();
+
     for (const row of selectedRows) {
       const currency = row.account_currency || "UNKNOWN";
       const date = row.date_start;
+
+      dateSet.add(date);
+      currencySet.add(currency);
       if (!date) continue;
 
       let dailyTotals = spendByCurrencyDate.get(currency);
@@ -1841,6 +1836,9 @@ function renderCalendar() {
         (dailyTotals.get(date) || 0) + (Number(row.spend) || 0)
       );
     }
+
+    const dates = [...dateSet].sort();
+    const currencies = [...currencySet].sort();
 
     const spendHost = $("spendCharts");
 
