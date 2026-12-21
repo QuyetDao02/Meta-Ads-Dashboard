@@ -310,10 +310,24 @@
 
   function getMetricValue(row, field) {
     if (field === "results" || field === "message_results") {
-      return getMetricValues(row).results;
+      const actionValue = getPreferredActionValue(
+        row?.raw_insights?.actions,
+        MESSAGE_ACTION_PRIORITY,
+        MESSAGE_ACTION_PRIORITY_SET
+      );
+      return actionValue === null
+        ? (Number(row?.message_results ?? row?.results) || 0)
+        : actionValue;
     }
     if (field === "lead_results") {
-      return getMetricValues(row).lead_results;
+      const actionValue = getPreferredActionValue(
+        row?.raw_insights?.actions,
+        LEAD_ACTION_PRIORITY,
+        LEAD_ACTION_PRIORITY_SET
+      );
+      return actionValue === null
+        ? (Number(row?.lead_results) || 0)
+        : actionValue;
     }
     return Number(row?.[field]) || 0;
   }
