@@ -11,6 +11,44 @@ from meta_api import MetaAPIClient
 
 
 class MetaInsightsMergeTests(unittest.TestCase):
+    def test_insight_row_key_uses_level_specific_object_id_and_dates(self):
+        self.assertEqual(
+            MetaAPIClient._insight_row_key(
+                {
+                    "account_id": "123456",
+                    "campaign_id": "campaign-1",
+                    "date_start": "2026-11-01",
+                    "date_stop": "2026-11-02",
+                },
+                "campaign",
+            ),
+            ("123456", "campaign-1", "2026-11-01", "2026-11-02"),
+        )
+        self.assertEqual(
+            MetaAPIClient._insight_row_key(
+                {
+                    "account_id": "123456",
+                    "adset_id": "adset-1",
+                    "date_start": "2026-11-01",
+                    "date_stop": "2026-11-01",
+                },
+                "adset",
+            ),
+            ("123456", "adset-1", "2026-11-01", "2026-11-01"),
+        )
+        self.assertEqual(
+            MetaAPIClient._insight_row_key(
+                {
+                    "account_id": "123456",
+                    "ad_id": "ad-1",
+                    "date_start": "2026-11-01",
+                    "date_stop": "2026-11-01",
+                },
+                "ad",
+            ),
+            ("123456", "ad-1", "2026-11-01", "2026-11-01"),
+        )
+
     def test_get_insights_merges_duplicate_rows_without_losing_fields(self):
         client = MetaAPIClient(access_token="test-token")
         rows = [
