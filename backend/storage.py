@@ -635,7 +635,10 @@ def save_accounts(
                 f"Duplicate account in accounts.json: {account_id}"
             )
 
-        old_map[account_id] = copy.deepcopy(item)
+        # _read_json returned a fresh local payload. _merge_dict and the
+        # final_map copy below provide the required isolation, so this
+        # intermediate per-account deep copy is redundant.
+        old_map[account_id] = item
 
     current_map = {}
 
