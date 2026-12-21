@@ -164,10 +164,14 @@
     }[char]));
   }
 
+  // Reuse Intl formatters: constructing them for every table cell is costly.
+  const integerFormatter = new Intl.NumberFormat("vi-VN", {
+    maximumFractionDigits: 0
+  });
+  const moneyFormatters = new Map();
+
   function fmtNumber(value) {
-    return new Intl.NumberFormat("vi-VN", {
-      maximumFractionDigits: 0
-    }).format(Number(value) || 0);
+    return integerFormatter.format(Number(value) || 0);
   }
 
   function fmtMoney(value, currency) {
@@ -183,12 +187,17 @@
     const code = currency || "USD";
 
     try {
-      return new Intl.NumberFormat("vi-VN", {
-        style: "currency",
-        currency: code,
-        maximumFractionDigits:
-          ["VND", "JPY", "KRW"].includes(code) ? 0 : 2
-      }).format(number);
+      let formatter = moneyFormatters.get(code);
+      if (!formatter) {
+        formatter = new Intl.NumberFormat("vi-VN", {
+          style: "currency",
+          currency: code,
+          maximumFractionDigits:
+            ["VND", "JPY", "KRW"].includes(code) ? 0 : 2
+        });
+        moneyFormatters.set(code, formatter);
+      }
+      return formatter.format(number);
     } catch (_) {
       return `${number.toLocaleString("vi-VN")} ${code}`;
     }
