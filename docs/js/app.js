@@ -2475,9 +2475,10 @@ function renderCalendar() {
     if (canBatchReorder) {
       const reorderCells = row => {
         if (row.cells.length !== headers.length) return;
+        const cells = [...row.cells];
         const fragment = document.createDocumentFragment();
         for (const index of columnIndexes) {
-          fragment.appendChild(row.cells[index]);
+          fragment.appendChild(cells[index]);
         }
         row.appendChild(fragment);
       };
