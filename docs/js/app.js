@@ -226,10 +226,14 @@
     "offsite_conversion.fb_pixel_lead"
   ];
 
-  function getPreferredActionValue(actions, priorities) {
+  // These action types are fixed; build their lookup sets once rather than
+  // allocating a new Set for every row during KPI and object aggregation.
+  const MESSAGE_ACTION_PRIORITY_SET = new Set(MESSAGE_ACTION_PRIORITY);
+  const LEAD_ACTION_PRIORITY_SET = new Set(LEAD_ACTION_PRIORITY);
+
+  function getPreferredActionValue(actions, priorities, prioritySet) {
     if (!Array.isArray(actions)) return null;
 
-    const prioritySet = new Set(priorities);
     const totals = new Map();
 
     for (const item of actions) {
@@ -257,7 +261,8 @@
     if (field === "results" || field === "message_results") {
       const value = getPreferredActionValue(
         actions,
-        MESSAGE_ACTION_PRIORITY
+        MESSAGE_ACTION_PRIORITY,
+        MESSAGE_ACTION_PRIORITY_SET
       );
 
       return value === null
@@ -268,7 +273,8 @@
     if (field === "lead_results") {
       const value = getPreferredActionValue(
         actions,
-        LEAD_ACTION_PRIORITY
+        LEAD_ACTION_PRIORITY,
+        LEAD_ACTION_PRIORITY_SET
       );
 
       return value === null
