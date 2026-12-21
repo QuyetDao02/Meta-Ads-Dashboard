@@ -2022,13 +2022,13 @@ function renderCalendar() {
       : filterRowsBySelectedAccount(rows);
     const groups = new Map();
 
-    selectedRows.forEach(row => {
-      if (!row || row.level !== state.level) return;
+    for (const row of selectedRows) {
+      if (!row || row.level !== state.level) continue;
 
       const accountId = normalizeAccountId(row.account_id);
       const objectId = getObjectId(row);
 
-      if (!accountId || !objectId) return;
+      if (!accountId || !objectId) continue;
 
       const key = `${accountId}|${state.level}|${objectId}`;
 
@@ -2084,7 +2084,7 @@ function renderCalendar() {
           item[field] = row[field];
         }
       }
-    });
+    }
 
     return [...groups.values()]
       .map(item => {
