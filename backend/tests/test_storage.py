@@ -174,5 +174,52 @@ class StorageNoOpWriteTests(unittest.TestCase):
                 self.assertEqual(json.load(file), original_payload)
 
 
+
+    def test_preflight_validation_prevents_partial_write_when_later_month_is_corrupt(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            account_id = "123456"
+            november = os.path.join(temp_dir, account_id, "2026-11.json")
+            december = os.path.join(temp_dir, account_id, "2026-12.json")
+            os.makedirs(os.path.dirname(november), exist_ok=True)
+
+            old_row = {
+                "account_id": account_id,
+                "level": "campaign",
+                "object_id": "campaign-1",
+                "campaign_id": "campaign-1",
+                "date_start": "2026-11-10",
+                "date_stop": "2026-11-10",
+                "spend": 10,
+            }
+            original_payload = {
+                "account_id": account_id,
+                "month": "2026-11",
+                "updated_at": "2026-11-30T00:00:00+00:00",
+                "data": [old_row],
+            }
+            with open(november, "w", encoding="utf-8") as file:
+                json.dump(original_payload, file)
+            with open(december, "w", encoding="utf-8") as file:
+                file.write("{corrupt json")
+
+            incoming_row = dict(old_row)
+            incoming_row["spend"] = 15
+
+            with patch.object(storage, "ADS_DATA_DIR", temp_dir):
+                with patch.object(storage, "_atomic_write_many") as write_many:
+                    with self.assertRaisesRegex(RuntimeError, "Corrupted JSON file"):
+                        storage.update_ads(
+                            account={"account_id": account_id},
+                            new_rows=[incoming_row],
+                            since="2026-11-01",
+                            until="2026-12-31",
+                            level="campaign",
+                        )
+
+            write_many.assert_not_called()
+            with open(november, "r", encoding="utf-8") as file:
+                self.assertEqual(json.load(file), original_payload)
+
+
 if __name__ == "__main__":
     unittest.main()
