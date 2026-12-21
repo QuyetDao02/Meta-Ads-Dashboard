@@ -989,6 +989,8 @@ def update_ads(
             {},
         )
 
+        month_inserted = 0
+
         for key, new_row in incoming.items():
 
             old_row = merged.get(key)
@@ -997,6 +999,7 @@ def update_ads(
 
                 merged[key] = copy.deepcopy(new_row)
                 inserted += 1
+                month_inserted += 1
 
             else:
 
@@ -1017,14 +1020,30 @@ def update_ads(
         # pass above. Count retained old rows without another full key scan.
         preserved += len(merged) - len(incoming)
 
-        final_rows = sorted(
-            merged.values(),
-            key=lambda row: (
-                row.get("date_start", ""),
-                row.get("level", ""),
-                row.get("object_id", ""),
-            ),
-        )
+        # Updates do not change record identity or sort fields. When
+        # there were no inserts and the stored rows are already ordered,
+        # preserve their order instead of sorting the entire month again.
+        # New inserts or legacy unsorted files still take the full sort path.
+        final_rows = list(merged.values())
+        if month_inserted or any(
+            (
+                previous.get("date_start", ""),
+                previous.get("level", ""),
+                previous.get("object_id", ""),
+            ) > (
+                current.get("date_start", ""),
+                current.get("level", ""),
+                current.get("object_id", ""),
+            )
+            for previous, current in zip(final_rows, final_rows[1:])
+        ):
+            final_rows.sort(
+                key=lambda row: (
+                    row.get("date_start", ""),
+                    row.get("level", ""),
+                    row.get("object_id", ""),
+                )
+            )
 
         final_payload = {
             "account_id": account_id,
