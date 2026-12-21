@@ -227,5 +227,49 @@ class PruneExpiredDataTests(unittest.TestCase):
 
 
 
+
+class SaveAccountsOwnershipTests(unittest.TestCase):
+
+    def test_save_accounts_does_not_mutate_loaded_payload(self):
+        old_payload = {
+            "updated_at": "2026-12-20T00:00:00+00:00",
+            "accounts": [
+                {
+                    "account_id": "123456",
+                    "id": "123456",
+                    "name": "Old account",
+                    "status": "active",
+                    "nested": {"keep": 0},
+                }
+            ],
+        }
+        original_payload = json.loads(json.dumps(old_payload))
+        written = {}
+
+        def capture_write(_path, payload):
+            written["payload"] = payload
+
+        with (
+            patch.object(storage, "_read_json", return_value=old_payload),
+            patch.object(storage, "_atomic_write_json", side_effect=capture_write),
+        ):
+            result = storage.save_accounts([
+                {
+                    "account_id": "654321",
+                    "name": "New account",
+                }
+            ])
+
+        self.assertEqual(old_payload, original_payload)
+        by_id = {
+            account["account_id"]: account
+            for account in result["accounts"]
+        }
+        self.assertEqual(by_id["123456"]["status"], "removed")
+        self.assertEqual(by_id["123456"]["nested"]["keep"], 0)
+        self.assertEqual(by_id["654321"]["status"], "active")
+        self.assertEqual(written["payload"], result)
+
+
 if __name__ == "__main__":
     unittest.main()
