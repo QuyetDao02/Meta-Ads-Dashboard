@@ -1722,12 +1722,24 @@ function renderCalendar() {
   }
 
   function renderKPIs(rows) {
-    // All callers pass rows filtered for the currently selected accounts.
-    const selectedRows = rows;
+    // Aggregate all additive KPI values in one pass over the selected rows.
+    const spend = {};
+    let impressions = 0;
+    let clicks = 0;
+    let results = 0;
+    let leads = 0;
 
-    const spend = groupByCurrency(selectedRows);
+    for (const row of rows) {
+      const currency = row.account_currency || "UNKNOWN";
+      spend[currency] =
+        (spend[currency] || 0) + (Number(row.spend) || 0);
+      impressions += Number(row.impressions) || 0;
+      clicks += Number(row.clicks) || 0;
+      results += getMetricValue(row, "results");
+      leads += getMetricValue(row, "lead_results");
+    }
+
     const spendEl = $("spendKpis");
-
     const currencies = Object.keys(spend).sort();
 
     spendEl.innerHTML = currencies.length
@@ -1741,8 +1753,7 @@ function renderCalendar() {
         `).join("")
       : '<div class="muted">Không có chi tiêu trong kỳ</div>';
 
-    $("impressionsKpi").textContent =
-      fmtNumber(sum(selectedRows, "impressions"));
+    $("impressionsKpi").textContent = fmtNumber(impressions);
 
     $("reachKpi").textContent =
       state.reach === null
@@ -1753,17 +1764,12 @@ function renderCalendar() {
       state.reachError ||
       "Reach lấy trực tiếp từ Meta theo khoảng ngày.";
 
-    $("clicksKpi").textContent =
-      fmtNumber(sum(selectedRows, "clicks"));
-
-    $("resultsKpi").textContent =
-      fmtNumber(sumMetric(selectedRows, "results"));
+    $("clicksKpi").textContent = fmtNumber(clicks);
+    $("resultsKpi").textContent = fmtNumber(results);
 
     const leadEl = $("leadKpi");
-
     if (leadEl) {
-      leadEl.textContent =
-        fmtNumber(sumMetric(selectedRows, "lead_results"));
+      leadEl.textContent = fmtNumber(leads);
     }
   }
 
