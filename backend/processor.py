@@ -26,6 +26,15 @@ OBJECT_ID_FIELD_BY_LEVEL = {
     "ad": "ad_id",
 }
 
+HIERARCHY_FIELDS = (
+    "campaign_id",
+    "campaign_name",
+    "adset_id",
+    "adset_name",
+    "ad_id",
+    "ad_name",
+)
+
 # Action types are ordered by preference. These are alternative Meta
 # representations of a metric, not additive components of one metric.
 MESSAGE_ACTION_TYPES = (
@@ -455,16 +464,7 @@ def normalize_insight(
     # Hierarchy IDs and names
     # ---------------------------------
 
-    hierarchy_fields = (
-        "campaign_id",
-        "campaign_name",
-        "adset_id",
-        "adset_name",
-        "ad_id",
-        "ad_name",
-    )
-
-    for field in hierarchy_fields:
+    for field in HIERARCHY_FIELDS:
 
         if field in row:
             result[field] = row[field]
