@@ -571,10 +571,13 @@ def _load_month_payload(
         month,
     )
 
-    result = copy.deepcopy(payload)
-    result["data"] = rows
+    # payload was just loaded from disk and is locally owned here.
+    # Validation does not mutate rows, so copying the entire monthly
+    # history only to replace result["data"] with the original list
+    # is unnecessary.
+    payload["data"] = rows
 
-    return result
+    return payload
 
 
 # =====================================
@@ -880,12 +883,12 @@ def _prepare_rows(
 
         month = _month_string(row_date)
 
-        grouped.setdefault(
-            month,
-            {},
-        )
+        month_rows = grouped.get(month)
+        if month_rows is None:
+            month_rows = {}
+            grouped[month] = month_rows
 
-        grouped[month][key] = row
+        month_rows[key] = row
 
     return grouped
 
@@ -961,6 +964,11 @@ def update_ads(
 
         old_rows = payload["data"]
 
+        incoming = grouped.get(
+            month,
+            {},
+        )
+
         merged = {}
 
         for old_row in old_rows:
@@ -979,10 +987,12 @@ def update_ads(
 
             merged[key] = old_row
 
-        incoming = grouped.get(
-            month,
-            {},
-        )
+            # Count preserved records during the existing pass,
+            # avoiding a second traversal of the merged dictionary.
+            if key not in incoming:
+                preserved += 1
+
+        month_changed = False
 
         for key, new_row in incoming.items():
 
@@ -992,6 +1002,7 @@ def update_ads(
 
                 merged[key] = copy.deepcopy(new_row)
                 inserted += 1
+                month_changed = True
 
             else:
 
@@ -1005,15 +1016,15 @@ def update_ads(
 
                 else:
                     updated += 1
+                    month_changed = True
 
                 merged[key] = combined
 
-        # Giữ tất cả bản ghi cũ trong tháng,
-        # kể cả những ngày ngoài phạm vi cập nhật.
-        for key in merged:
-
-            if key not in incoming:
-                preserved += 1
+        # Không ghi lại file nếu tháng không có bản ghi mới
+        # hoặc mọi bản ghi sau khi gộp đều không thay đổi.
+        # File vẫn được đọc và xác thực trong bước preflight.
+        if not month_changed:
+            continue
 
         final_rows = sorted(
             merged.values(),

@@ -20,6 +20,21 @@ VALID_LEVELS = {
     "ad",
 }
 
+OBJECT_ID_FIELD_BY_LEVEL = {
+    "campaign": "campaign_id",
+    "adset": "adset_id",
+    "ad": "ad_id",
+}
+
+HIERARCHY_FIELDS = (
+    "campaign_id",
+    "campaign_name",
+    "adset_id",
+    "adset_name",
+    "ad_id",
+    "ad_name",
+)
+
 # Action types are ordered by preference. These are alternative Meta
 # representations of a metric, not additive components of one metric.
 MESSAGE_ACTION_TYPES = (
@@ -243,6 +258,44 @@ def sum_action_values(actions: Any) -> Dict[str, float]:
 
     return result
 
+def summarize_action_data(
+    actions: Any,
+) -> tuple[Optional[float], Optional[float], Dict[str, float]]:
+    """
+    Tổng hợp action totals và hai chỉ số ưu tiên trong một lần duyệt.
+
+    Giữ nguyên semantics của get_action_result: action_type được trim,
+    giá trị không hợp lệ bị bỏ qua, các dòng cùng loại được cộng dồn,
+    sau đó chọn loại đầu tiên theo thứ tự ưu tiên.
+    """
+    if not isinstance(actions, list):
+        return None, None, {}
+
+    totals: Dict[str, float] = {}
+    for item in actions:
+        action_type = _get_action_type(item)
+        if not action_type:
+            continue
+
+        value = to_number(item.get("value"))
+        if value is None:
+            continue
+
+        totals[action_type] = totals.get(action_type, 0.0) + value
+
+    message_result = next(
+        (totals[action_type] for action_type in MESSAGE_ACTION_TYPES
+         if action_type in totals),
+        None,
+    )
+    lead_result = next(
+        (totals[action_type] for action_type in LEAD_ACTION_TYPES
+         if action_type in totals),
+        None,
+    )
+
+    return message_result, lead_result, totals
+
 
 # =====================================
 # OBJECT IDENTIFICATION
@@ -256,13 +309,7 @@ def get_object_id(
     if not isinstance(row, dict):
         return None
 
-    field_map = {
-        "campaign": "campaign_id",
-        "adset": "adset_id",
-        "ad": "ad_id",
-    }
-
-    field = field_map.get(level)
+    field = OBJECT_ID_FIELD_BY_LEVEL.get(level)
 
     if not field:
         return None
@@ -417,16 +464,7 @@ def normalize_insight(
     # Hierarchy IDs and names
     # ---------------------------------
 
-    hierarchy_fields = (
-        "campaign_id",
-        "campaign_name",
-        "adset_id",
-        "adset_name",
-        "ad_id",
-        "ad_name",
-    )
-
-    for field in hierarchy_fields:
+    for field in HIERARCHY_FIELDS:
 
         if field in row:
             result[field] = row[field]
@@ -466,13 +504,11 @@ def normalize_insight(
 
     if isinstance(actions, list):
 
-        message_results = get_message_results(
-            actions
-        )
-
-        lead_results = get_lead_results(
-            actions
-        )
+        (
+            message_results,
+            lead_results,
+            action_totals,
+        ) = summarize_action_data(actions)
 
         result["message_results"] = message_results
         result["lead_results"] = lead_results
@@ -486,10 +522,8 @@ def normalize_insight(
 
         result["action_count"] = len(actions)
 
-        # Bản tổng hợp action theo loại.
-        result["action_totals"] = sum_action_values(
-            actions
-        )
+        # Bản tổng hợp action theo loại, đã tính trong cùng lượt duyệt.
+        result["action_totals"] = action_totals
 
     else:
 
