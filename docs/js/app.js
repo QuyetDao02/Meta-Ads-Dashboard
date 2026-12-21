@@ -1684,28 +1684,27 @@ function renderCalendar() {
         )
       );
 
-      const accountRows = loaded.filter(row =>
-        activeIds.has(normalizeAccountId(row.account_id))
-      );
-
       const dedupe = new Map();
 
-      accountRows.forEach(row => {
-        if (!row || typeof row !== "object") return;
-        if (!row.date_start) return;
+      // Apply account/date/level/hierarchy filters directly while building
+      // the dedupe map, avoiding a full-size intermediate accountRows array.
+      for (const row of loaded) {
+        if (!row || typeof row !== "object") continue;
+        if (!activeIds.has(normalizeAccountId(row.account_id))) continue;
+        if (!row.date_start) continue;
 
         if (row.date_start < start || row.date_start > end) {
-          return;
+          continue;
         }
 
-        if (row.level !== state.level) return;
-        if (!matchesHierarchy(row)) return;
+        if (row.level !== state.level) continue;
+        if (!matchesHierarchy(row)) continue;
 
         const key = recordKey(row);
-        if (!key) return;
+        if (!key) continue;
 
         dedupe.set(key, row);
-      });
+      }
 
       state.rows = [...dedupe.values()];
 
