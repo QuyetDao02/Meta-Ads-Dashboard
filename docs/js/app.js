@@ -2269,14 +2269,15 @@ function renderCalendar() {
       ["Ứng dụng và nhóm",["action:mobile_app_install","action:app_custom_event","action:onsite_conversion.group_join"]],
       ["Thiết lập và thông tin đối tượng",["quality_ranking","engagement_rate_ranking","conversion_rate_ranking","date_start","date_stop","account_name","account_id","campaign_name","campaign_id","adset_name","adset_id","ad_name","ad_id","account_currency"]]
     ];
-    const byKey=new Map(COLUMN_CATALOG.map(x=>[x.key,x]));
+    const byKey=COLUMN_BY_KEY;
+    const selectedKeys=new Set(editingColumnKeys);
     const selected=editingColumnKeys.map(k=>byKey.get(k)).filter(Boolean);
     $("columnEditorSelectedCount").textContent="Đã chọn "+selected.length+" cột";
     $("columnEditorSelected").innerHTML=selected.map((x,i)=>'<div class="column-selected-item" draggable="true" data-key="'+safeText(x.key)+'"><span class="column-grip">⠿</span><span>'+safeText(x.label)+'</span><button type="button" data-remove-column="'+safeText(x.key)+'" aria-label="Bỏ cột">×</button></div>').join("")||'<p class="column-editor-empty">Chưa chọn cột nào.</p>';
     $("columnEditorCategories").innerHTML=categories.map(([name,keys])=>{
       const items=keys.map(k=>byKey.get(k)).filter(Boolean).filter(x=>!q||x.label.toLocaleLowerCase("vi").includes(q));
       if(!items.length)return "";
-      return '<section class="column-category"><h4>'+safeText(name)+'</h4><div class="column-option-grid">'+items.map(x=>'<label class="column-option"><input type="checkbox" data-add-column="'+safeText(x.key)+'" '+(editingColumnKeys.includes(x.key)?"checked":"")+'><span>'+safeText(x.label)+'</span></label>').join("")+'</div></section>';
+      return '<section class="column-category"><h4>'+safeText(name)+'</h4><div class="column-option-grid">'+items.map(x=>'<label class="column-option"><input type="checkbox" data-add-column="'+safeText(x.key)+'" '+(selectedKeys.has(x.key)?"checked":"")+'><span>'+safeText(x.label)+'</span></label>').join("")+'</div></section>';
     }).join("");
     $("columnEditorName").value=editingPresetName;
     $("columnEditorSaved").innerHTML=readCustomPresets().map(x=>'<div class="column-saved-row"><button type="button" data-load-preset="'+safeText(x.id)+'">'+safeText(x.name)+'</button><button type="button" data-delete-preset="'+safeText(x.id)+'" aria-label="Xóa bộ cột">×</button></div>').join("")||'<p class="column-editor-empty">Chưa có bộ cột tự lưu.</p>';
