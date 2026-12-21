@@ -1817,6 +1817,25 @@ function renderCalendar() {
       )
     ].sort();
 
+    // Build spend totals in one pass instead of rescanning every row
+    // once per currency and date when preparing chart datasets.
+    const spendByCurrencyDate = new Map();
+    for (const row of selectedRows) {
+      const currency = row.account_currency || "UNKNOWN";
+      const date = row.date_start;
+      if (!date) continue;
+
+      let dailyTotals = spendByCurrencyDate.get(currency);
+      if (!dailyTotals) {
+        dailyTotals = new Map();
+        spendByCurrencyDate.set(currency, dailyTotals);
+      }
+      dailyTotals.set(
+        date,
+        (dailyTotals.get(date) || 0) + (Number(row.spend) || 0)
+      );
+    }
+
     const spendHost = $("spendCharts");
 
     spendHost.innerHTML = "";
@@ -1842,18 +1861,8 @@ function renderCalendar() {
         card.append(title, canvasWrap);
         spendHost.appendChild(card);
 
-        const values = dates.map(date =>
-          selectedRows
-            .filter(row =>
-              row.date_start === date &&
-              (row.account_currency || "UNKNOWN") === currency
-            )
-            .reduce(
-              (total, row) =>
-                total + (Number(row.spend) || 0),
-              0
-            )
-        );
+        const dailyTotals = spendByCurrencyDate.get(currency);
+        const values = dates.map(date => dailyTotals?.get(date) || 0);
 
         const chart = new Chart(canvas, {
           type: "line",
