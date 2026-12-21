@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -44,7 +45,7 @@ class DeferredTaskIndexTests(unittest.TestCase):
                 state=state,
                 index_key="task_index",
                 phase_name="audit",
-                started_at=0,
+                started_at=time.monotonic(),
                 defer_transient_errors=True,
                 pending_key="pending",
             )
