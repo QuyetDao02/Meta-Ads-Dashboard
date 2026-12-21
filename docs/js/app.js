@@ -28,6 +28,12 @@
     resultsChart: null,
 
     cache: new Map(),
+    aggregateCache: {
+      sourceRows: null,
+      level: null,
+      accountKey: null,
+      value: null
+    },
 
     loading: false,
     reach: null,
@@ -2008,6 +2014,22 @@ function renderCalendar() {
   ];
 
   function aggregateByObject(rows, alreadyFiltered = false) {
+    const activeAccountKey = alreadyFiltered
+      ? ""
+      : getActiveAccounts()
+          .map(account => normalizeAccountId(account.account_id))
+          .join("|");
+    const cached = state.aggregateCache;
+
+    if (
+      cached.sourceRows === rows &&
+      cached.level === state.level &&
+      cached.accountKey === activeAccountKey &&
+      cached.value
+    ) {
+      return cached.value;
+    }
+
     const selectedRows = alreadyFiltered
       ? rows
       : filterRowsBySelectedAccount(rows);
@@ -2077,7 +2099,7 @@ function renderCalendar() {
       }
     }
 
-    return [...groups.values()]
+    const aggregated = [...groups.values()]
       .map(item => {
         item.ctr = item.impressions
           ? (item.clicks / item.impressions) * 100
@@ -2092,6 +2114,15 @@ function renderCalendar() {
         return item;
       })
       .sort((a, b) => b.spend - a.spend);
+
+    state.aggregateCache = {
+      sourceRows: rows,
+      level: state.level,
+      accountKey: activeAccountKey,
+      value: aggregated
+    };
+
+    return aggregated;
   }
 
   const TABLE_PRESETS = {
@@ -2668,7 +2699,9 @@ function renderCalendar() {
         "Hiệu quả cộng dồn theo đối tượng";
 
       destroyCharts();
-      renderTable(rows);
+      // Let aggregateByObject cache by the stable state.rows reference so
+      // pagination, search, preset changes and column reorders reuse it.
+      renderTable();
     } else {
       drawCharts(rows);
     }
