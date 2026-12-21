@@ -243,6 +243,47 @@ def sum_action_values(actions: Any) -> Dict[str, float]:
 
     return result
 
+def summarize_action_data(
+    actions: Any,
+) -> tuple[Optional[float], Optional[float], Dict[str, float]]:
+    """
+    Tổng hợp action totals và hai chỉ số ưu tiên trong một lần duyệt.
+
+    Giữ nguyên semantics của get_action_result: action_type được trim,
+    giá trị không hợp lệ bị bỏ qua, các dòng cùng loại được cộng dồn,
+    sau đó chọn loại đầu tiên theo thứ tự ưu tiên.
+    """
+    if not isinstance(actions, list):
+        return None, None, {}
+
+    totals: Dict[str, float] = {}
+    message_types = set(MESSAGE_ACTION_TYPES)
+    lead_types = set(LEAD_ACTION_TYPES)
+
+    for item in actions:
+        action_type = _get_action_type(item)
+        if not action_type:
+            continue
+
+        value = to_number(item.get("value"))
+        if value is None:
+            continue
+
+        totals[action_type] = totals.get(action_type, 0.0) + value
+
+    message_result = next(
+        (totals[action_type] for action_type in MESSAGE_ACTION_TYPES
+         if action_type in totals),
+        None,
+    )
+    lead_result = next(
+        (totals[action_type] for action_type in LEAD_ACTION_TYPES
+         if action_type in totals),
+        None,
+    )
+
+    return message_result, lead_result, totals
+
 
 # =====================================
 # OBJECT IDENTIFICATION
@@ -466,13 +507,11 @@ def normalize_insight(
 
     if isinstance(actions, list):
 
-        message_results = get_message_results(
-            actions
-        )
-
-        lead_results = get_lead_results(
-            actions
-        )
+        (
+            message_results,
+            lead_results,
+            action_totals,
+        ) = summarize_action_data(actions)
 
         result["message_results"] = message_results
         result["lead_results"] = lead_results
@@ -486,10 +525,8 @@ def normalize_insight(
 
         result["action_count"] = len(actions)
 
-        # Bản tổng hợp action theo loại.
-        result["action_totals"] = sum_action_values(
-            actions
-        )
+        # Bản tổng hợp action theo loại, đã tính trong cùng lượt duyệt.
+        result["action_totals"] = action_totals
 
     else:
 
