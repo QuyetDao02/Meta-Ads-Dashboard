@@ -2455,29 +2455,61 @@ function renderCalendar() {
       ...headers.filter(key => !savedOrder.includes(key))
     ];
 
-    function moveColumn(fromIndex, toIndex) {
-      if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
+    // Reorder all columns in one pass instead of moving every column
+    // repeatedly (which scales poorly for wide custom tables).
+    const originalKeys = [...headerRow.children].map(
+      th => th.dataset.columnKey
+    );
+    const originalIndexByKey = new Map(
+      originalKeys.map((key, index) => [key, index])
+    );
+    const columnIndexes = desiredOrder.map(
+      key => originalIndexByKey.get(key)
+    );
+    const canBatchReorder =
+      columnIndexes.length === headers.length &&
+      new Set(originalKeys).size === originalKeys.length &&
+      columnIndexes.every(index => Number.isInteger(index)) &&
+      new Set(columnIndexes).size === headers.length;
 
-      headerRow.insertBefore(
-        headerRow.children[fromIndex],
-        headerRow.children[toIndex] || null
-      );
-
-      [...$("dataTable").rows].forEach(row => {
+    if (canBatchReorder) {
+      const reorderCells = row => {
         if (row.cells.length !== headers.length) return;
-        row.insertBefore(
-          row.cells[fromIndex],
-          row.cells[toIndex] || null
+        const fragment = document.createDocumentFragment();
+        for (const index of columnIndexes) {
+          fragment.appendChild(row.cells[index]);
+        }
+        row.appendChild(fragment);
+      };
+
+      reorderCells(headerRow);
+      [...$("dataTable").rows].forEach(reorderCells);
+    } else {
+      // Keep the legacy behavior for unusual/legacy saved column orders.
+      function moveColumn(fromIndex, toIndex) {
+        if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
+
+        headerRow.insertBefore(
+          headerRow.children[fromIndex],
+          headerRow.children[toIndex] || null
         );
+
+        [...$("dataTable").rows].forEach(row => {
+          if (row.cells.length !== headers.length) return;
+          row.insertBefore(
+            row.cells[fromIndex],
+            row.cells[toIndex] || null
+          );
+        });
+      }
+
+      desiredOrder.forEach((key, targetIndex) => {
+        const currentIndex = [...headerRow.children].findIndex(
+          th => th.dataset.columnKey === key
+        );
+        moveColumn(currentIndex, targetIndex);
       });
     }
-
-    desiredOrder.forEach((key, targetIndex) => {
-      const currentIndex = [...headerRow.children].findIndex(
-        th => th.dataset.columnKey === key
-      );
-      moveColumn(currentIndex, targetIndex);
-    });
 
     // Kéo tiêu đề cột để đổi vị trí; cấu hình được giữ sau khi tải lại trang.
     headerRow.ondragstart = event => {
