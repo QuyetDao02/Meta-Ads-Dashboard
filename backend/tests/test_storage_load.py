@@ -177,5 +177,55 @@ class UpdateAdsCountingTests(unittest.TestCase):
             self.assertEqual(by_id["new-1"]["spend"], 40)
 
 
+class PruneExpiredDataTests(unittest.TestCase):
+
+    def test_prune_preserves_payload_metadata_and_unexpired_rows(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            month_dir = os.path.join(temp_dir, "123456")
+            os.makedirs(month_dir)
+            path = os.path.join(month_dir, "2026-12.json")
+            payload = {
+                "account_id": "123456",
+                "month": "2026-12",
+                "updated_at": "2026-12-01T00:00:00+00:00",
+                "custom_metadata": {"source": "meta", "zero": 0},
+                "data": [
+                    {
+                        "account_id": "123456",
+                        "level": "campaign",
+                        "object_id": "expired",
+                        "date_start": "2026-12-01",
+                    },
+                    {
+                        "account_id": "123456",
+                        "level": "campaign",
+                        "object_id": "retained",
+                        "date_start": "2026-12-15",
+                        "nested": {"value": 0},
+                    },
+                ],
+            }
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump(payload, file)
+
+            with (
+                patch.object(storage, "ADS_DATA_DIR", temp_dir),
+                patch.object(storage, "RETENTION_DAYS", 1),
+                patch.object(storage, "retention_cutoff", return_value="2026-12-10"),
+            ):
+                stats = storage.prune_expired_data()
+
+            with open(path, "r", encoding="utf-8") as file:
+                saved = json.load(file)
+
+            self.assertEqual(stats["records_deleted"], 1)
+            self.assertEqual(stats["files_updated"], 1)
+            self.assertEqual(saved["custom_metadata"], payload["custom_metadata"])
+            self.assertEqual(len(saved["data"]), 1)
+            self.assertEqual(saved["data"][0]["object_id"], "retained")
+            self.assertEqual(saved["data"][0]["nested"]["value"], 0)
+
+
+
 if __name__ == "__main__":
     unittest.main()
