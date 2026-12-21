@@ -2506,9 +2506,11 @@ function renderCalendar() {
       savedOrder = [];
     }
 
+    const headerKeySet = new Set(headers);
+    const savedOrderSet = new Set(savedOrder);
     const desiredOrder = [
-      ...savedOrder.filter(key => headers.includes(key)),
-      ...headers.filter(key => !savedOrder.includes(key))
+      ...savedOrder.filter(key => headerKeySet.has(key)),
+      ...headers.filter(key => !savedOrderSet.has(key))
     ];
 
     // Reorder all columns in one pass instead of moving every column
@@ -2522,11 +2524,13 @@ function renderCalendar() {
     const columnIndexes = desiredOrder.map(
       key => originalIndexByKey.get(key)
     );
+    const originalKeySet = new Set(originalKeys);
+    const columnIndexSet = new Set(columnIndexes);
     const canBatchReorder =
       columnIndexes.length === headers.length &&
-      new Set(originalKeys).size === originalKeys.length &&
+      originalKeySet.size === originalKeys.length &&
       columnIndexes.every(index => Number.isInteger(index)) &&
-      new Set(columnIndexes).size === headers.length;
+      columnIndexSet.size === headers.length;
 
     if (canBatchReorder) {
       const reorderCells = row => {
