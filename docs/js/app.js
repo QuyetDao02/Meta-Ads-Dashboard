@@ -1964,6 +1964,15 @@ function renderCalendar() {
   // AGGREGATE BY OBJECT ID
   // =====================================
 
+  const AGGREGATE_METADATA_FIELDS = [
+    "account_name",
+    "campaign_name",
+    "adset_name",
+    "ad_name",
+    "account_currency",
+    "result_type"
+  ];
+
   function aggregateByObject(rows) {
     const selectedRows = filterRowsBySelectedAccount(rows);
     const groups = new Map();
@@ -2024,18 +2033,11 @@ function renderCalendar() {
         item._period_end = dateStop;
       }
 
-      [
-        "account_name",
-        "campaign_name",
-        "adset_name",
-        "ad_name",
-        "account_currency",
-        "result_type"
-      ].forEach(field => {
+      for (const field of AGGREGATE_METADATA_FIELDS) {
         if (row[field]) {
           item[field] = row[field];
         }
-      });
+      }
     });
 
     return [...groups.values()]
