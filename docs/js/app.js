@@ -2120,12 +2120,26 @@ function renderCalendar() {
       for (const source of sources) { const values=source.raw_insights?.[key]||source[key]||[]; if(Array.isArray(values)) for(const item of values){total+=Number(item.value)||0;found=true;} }
       return found?total:null;
     }
-    if (["quality_ranking","engagement_rate_ranking","conversion_rate_ranking","purchase_roas"].includes(key)) {
-      const value=sources.map(x=>x[key]??x.raw_insights?.[key]).find(x=>x!==undefined&&x!==null);
-      return Array.isArray(value)?(value[0]?.value??null):value;
+    if (RANKING_METRIC_KEYS.has(key)) {
+      let value;
+      for (const source of sources) {
+        const candidate = source[key] ?? source.raw_insights?.[key];
+        if (candidate !== undefined && candidate !== null) {
+          value = candidate;
+          break;
+        }
+      }
+      return Array.isArray(value) ? (value[0]?.value ?? null) : (value ?? null);
     }
     return sources.reduce((sum,x)=>sum+(Number(x[key])||0),0);
   }
+
+  const RANKING_METRIC_KEYS = new Set([
+    "quality_ranking",
+    "engagement_rate_ranking",
+    "conversion_rate_ranking",
+    "purchase_roas"
+  ]);
 
   const MONEY_METRIC_KEYS = new Set([
     "spend", "cpc", "cpm", "cost_per_inline_link_click",
