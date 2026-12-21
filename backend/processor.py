@@ -36,6 +36,9 @@ LEAD_ACTION_TYPES = (
     "offsite_conversion.fb_pixel_lead",
 )
 
+MESSAGE_ACTION_TYPE_SET = frozenset(MESSAGE_ACTION_TYPES)
+LEAD_ACTION_TYPE_SET = frozenset(LEAD_ACTION_TYPES)
+
 # Các trường số liệu chuẩn hóa.
 # Chỉ chuẩn hóa khi Meta thực sự trả về trường đó.
 NUMERIC_FIELDS = (
@@ -257,9 +260,6 @@ def summarize_action_data(
         return None, None, {}
 
     totals: Dict[str, float] = {}
-    message_types = set(MESSAGE_ACTION_TYPES)
-    lead_types = set(LEAD_ACTION_TYPES)
-
     for item in actions:
         action_type = _get_action_type(item)
         if not action_type:
