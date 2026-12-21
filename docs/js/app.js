@@ -1978,8 +1978,9 @@ function renderCalendar() {
 
       const key = `${accountId}|${state.level}|${objectId}`;
 
-      if (!groups.has(key)) {
-        groups.set(key, {
+      let item = groups.get(key);
+      if (!item) {
+        item = {
           ...row,
           _object_id: objectId,
           _period_start: row.date_start || "",
@@ -1994,10 +1995,9 @@ function renderCalendar() {
           cpc: null,
           _daily_rows: 0,
           _source_rows: []
-        });
+        };
+        groups.set(key, item);
       }
-
-      const item = groups.get(key);
       item._source_rows.push(row);
 
       item.spend += Number(row.spend) || 0;
