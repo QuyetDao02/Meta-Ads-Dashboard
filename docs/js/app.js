@@ -1973,8 +1973,10 @@ function renderCalendar() {
     "result_type"
   ];
 
-  function aggregateByObject(rows) {
-    const selectedRows = filterRowsBySelectedAccount(rows);
+  function aggregateByObject(rows, alreadyFiltered = false) {
+    const selectedRows = alreadyFiltered
+      ? rows
+      : filterRowsBySelectedAccount(rows);
     const groups = new Map();
 
     selectedRows.forEach(row => {
@@ -2262,15 +2264,18 @@ function renderCalendar() {
   // TABLE
   // =====================================
 
-  function renderTable() {
+  function renderTable(filteredRows = null) {
     const query = $("tableSearch")
       .value
       .trim()
       .toLocaleLowerCase("vi");
 
-    // aggregateByObject already applies the selected-account filter.
-    // Pass the source rows directly to avoid filtering the same rows twice.
-    const sourceRows = aggregateByObject(state.rows);
+    // Reuse rows already filtered by renderDashboard when available.
+    // Standalone table refreshes still apply the account filter safely.
+    const sourceRows = aggregateByObject(
+      filteredRows || state.rows,
+      filteredRows !== null
+    );
 
     const rows = sourceRows.filter(row => {
       if (!query) return true;
@@ -2551,7 +2556,7 @@ function renderCalendar() {
         "Hiệu quả cộng dồn theo đối tượng";
 
       destroyCharts();
-      renderTable();
+      renderTable(rows);
     } else {
       drawCharts(rows);
     }
