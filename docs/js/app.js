@@ -255,33 +255,66 @@
     return null;
   }
 
-  function getMetricValue(row, field) {
-    const actions = row?.raw_insights?.actions;
+  function getPreferredActionValues(actions) {
+    if (!Array.isArray(actions)) {
+      return { results: null, lead_results: null };
+    }
 
-    if (field === "results" || field === "message_results") {
-      const value = getPreferredActionValue(
-        actions,
-        MESSAGE_ACTION_PRIORITY,
-        MESSAGE_ACTION_PRIORITY_SET
+    const totals = new Map();
+
+    // One pass over Meta actions supplies both messaging and lead metrics.
+    for (const item of actions) {
+      if (!item) continue;
+      const actionType = item.action_type;
+      if (
+        !MESSAGE_ACTION_PRIORITY_SET.has(actionType) &&
+        !LEAD_ACTION_PRIORITY_SET.has(actionType)
+      ) continue;
+
+      totals.set(
+        actionType,
+        (totals.get(actionType) || 0) + (Number(item.value) || 0)
       );
+    }
 
-      return value === null
+    let results = null;
+    for (const actionType of MESSAGE_ACTION_PRIORITY) {
+      if (totals.has(actionType)) {
+        results = totals.get(actionType);
+        break;
+      }
+    }
+
+    let lead_results = null;
+    for (const actionType of LEAD_ACTION_PRIORITY) {
+      if (totals.has(actionType)) {
+        lead_results = totals.get(actionType);
+        break;
+      }
+    }
+
+    return { results, lead_results };
+  }
+
+  function getMetricValues(row) {
+    const values = getPreferredActionValues(row?.raw_insights?.actions);
+    return {
+      results: values.results === null
         ? (Number(row?.message_results ?? row?.results) || 0)
-        : value;
-    }
-
-    if (field === "lead_results") {
-      const value = getPreferredActionValue(
-        actions,
-        LEAD_ACTION_PRIORITY,
-        LEAD_ACTION_PRIORITY_SET
-      );
-
-      return value === null
+        : values.results,
+      lead_results: values.lead_results === null
         ? (Number(row?.lead_results) || 0)
-        : value;
-    }
+        : values.lead_results
+    };
+  }
 
+  function getMetricValue(row, field) {
+    if (field === "results" || field === "message_results") {
+      return getMetricValues(row).results;
+    }
+    if (field === "lead_results") {
+      return getMetricValues(row).lead_results;
+    }
     return Number(row?.[field]) || 0;
   }
 
@@ -1741,8 +1774,9 @@ function renderCalendar() {
         (spend[currency] || 0) + (Number(row.spend) || 0);
       impressions += Number(row.impressions) || 0;
       clicks += Number(row.clicks) || 0;
-      results += getMetricValue(row, "results");
-      leads += getMetricValue(row, "lead_results");
+      const actionMetrics = getMetricValues(row);
+      results += actionMetrics.results;
+      leads += actionMetrics.lead_results;
     }
 
     const spendEl = $("spendKpis");
@@ -2009,8 +2043,9 @@ function renderCalendar() {
       item.spend += Number(row.spend) || 0;
       item.impressions += Number(row.impressions) || 0;
       item.clicks += Number(row.clicks) || 0;
-      item.results += getMetricValue(row, "results");
-      item.lead_results += getMetricValue(row, "lead_results");
+      const actionMetrics = getMetricValues(row);
+      item.results += actionMetrics.results;
+      item.lead_results += actionMetrics.lead_results;
       item._daily_rows++;
 
       const dateStart = row.date_start || "";
