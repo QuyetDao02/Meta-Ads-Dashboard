@@ -2063,7 +2063,24 @@ function renderCalendar() {
     all: [["Chi tiêu","spend"],["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Nhấp","clicks"],["Nhấp duy nhất","unique_clicks"],["Nhấp liên kết","inline_link_clicks"],["Nhấp ra ngoài","outbound_clicks"],["CTR","ctr"],["CPC","cpc"],["CPM","cpm"],["Lead","lead_results"],["Tin nhắn","results"],["Phát video","video_play_actions"],["Mua hàng","action:purchase"],["ROAS","purchase_roas"]]
   };
 
+  // Cache derived table metrics per aggregated row. A row is rebuilt when data or
+  // hierarchy changes, so the WeakMap cannot retain stale values across renders.
+  const tableMetricCache = new WeakMap();
+
   function tableMetricValue(row, key) {
+    if (!row || typeof row !== "object") return null;
+    let cached = tableMetricCache.get(row);
+    if (!cached) {
+      cached = new Map();
+      tableMetricCache.set(row, cached);
+    }
+    if (cached.has(key)) return cached.get(key);
+    const value = computeTableMetricValue(row, key);
+    cached.set(key, value);
+    return value;
+  }
+
+  function computeTableMetricValue(row, key) {
     const sources = row._source_rows || [row];
     // Tính CTR/CPC liên kết trên tổng dữ liệu gốc để đúng khi cộng dồn nhiều ngày.
     if (key === "inline_link_click_ctr") {
