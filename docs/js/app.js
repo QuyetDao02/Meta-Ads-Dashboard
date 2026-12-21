@@ -1600,7 +1600,11 @@ function renderCalendar() {
             job.month
           );
 
-          loaded.push(...data);
+          // Avoid spreading large monthly arrays into a single function call;
+          // this keeps loading safe for accounts with very large history files.
+          for (const row of data) {
+            loaded.push(row);
+          }
         } catch (error) {
           errors.push(
             `${job.account.name || job.account.account_id}/` +
