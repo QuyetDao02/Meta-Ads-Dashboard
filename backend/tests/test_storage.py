@@ -13,6 +13,45 @@ import storage
 
 
 class StorageNoOpWriteTests(unittest.TestCase):
+    def test_prepare_rows_groups_by_month_without_changing_duplicate_key_behavior(self):
+        rows = [
+            {
+                "account_id": "123456",
+                "level": "campaign",
+                "object_id": "campaign-1",
+                "date_start": "2026-11-01",
+                "spend": 10,
+            },
+            {
+                "account_id": "123456",
+                "level": "campaign",
+                "object_id": "campaign-1",
+                "date_start": "2026-11-01",
+                "spend": 12,
+            },
+            {
+                "account_id": "123456",
+                "level": "campaign",
+                "object_id": "campaign-2",
+                "date_start": "2026-12-01",
+                "spend": 5,
+            },
+        ]
+
+        grouped = storage._prepare_rows(
+            account_id="123456",
+            new_rows=rows,
+            level="campaign",
+            since="2026-11-01",
+            until="2026-12-31",
+        )
+
+        self.assertEqual(set(grouped), {"2026-11", "2026-12"})
+        self.assertEqual(len(grouped["2026-11"]), 1)
+        november_row = next(iter(grouped["2026-11"].values()))
+        self.assertEqual(november_row["spend"], 12)
+        self.assertEqual(len(grouped["2026-12"]), 1)
+
     def test_update_ads_skips_write_when_month_has_no_incoming_rows(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             account_id = "123456"
