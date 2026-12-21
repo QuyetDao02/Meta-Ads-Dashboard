@@ -177,6 +177,100 @@ class UpdateAdsCountingTests(unittest.TestCase):
             self.assertEqual(by_id["new-1"]["spend"], 40)
 
 
+
+class UpdateAdsOrderingTests(unittest.TestCase):
+
+    def test_updates_keep_existing_sorted_order(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            month_dir = os.path.join(temp_dir, "123456")
+            os.makedirs(month_dir)
+            path = os.path.join(month_dir, "2026-12.json")
+            rows = [
+                {
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "object_id": object_id,
+                    "date_start": day,
+                    "date_stop": day,
+                    "spend": 1,
+                }
+                for object_id, day in [
+                    ("first", "2026-12-01"),
+                    ("second", "2026-12-02"),
+                    ("third", "2026-12-03"),
+                ]
+            ]
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump({
+                    "account_id": "123456",
+                    "month": "2026-12",
+                    "updated_at": None,
+                    "data": rows,
+                }, file)
+
+            incoming = [dict(rows[1], spend=9)]
+            with patch.object(storage, "ADS_DATA_DIR", temp_dir):
+                storage.update_ads(
+                    account={"account_id": "123456"},
+                    new_rows=incoming,
+                    since="2026-12-01",
+                    until="2026-12-03",
+                    level="campaign",
+                )
+                saved = storage.load_month_data("123456", "2026-12")
+
+            self.assertEqual(
+                [row["object_id"] for row in saved],
+                ["first", "second", "third"],
+            )
+            self.assertEqual(saved[1]["spend"], 9)
+
+    def test_updates_sort_legacy_unsorted_rows(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            month_dir = os.path.join(temp_dir, "123456")
+            os.makedirs(month_dir)
+            path = os.path.join(month_dir, "2026-12.json")
+            rows = [
+                {
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "object_id": object_id,
+                    "date_start": day,
+                    "date_stop": day,
+                    "spend": 1,
+                }
+                for object_id, day in [
+                    ("later", "2026-12-03"),
+                    ("earlier", "2026-12-01"),
+                    ("middle", "2026-12-02"),
+                ]
+            ]
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump({
+                    "account_id": "123456",
+                    "month": "2026-12",
+                    "updated_at": None,
+                    "data": rows,
+                }, file)
+
+            incoming = [dict(rows[0], spend=9)]
+            with patch.object(storage, "ADS_DATA_DIR", temp_dir):
+                storage.update_ads(
+                    account={"account_id": "123456"},
+                    new_rows=incoming,
+                    since="2026-12-01",
+                    until="2026-12-03",
+                    level="campaign",
+                )
+                saved = storage.load_month_data("123456", "2026-12")
+
+            self.assertEqual(
+                [row["object_id"] for row in saved],
+                ["earlier", "middle", "later"],
+            )
+            self.assertEqual(saved[-1]["spend"], 9)
+
+
 class PruneExpiredDataTests(unittest.TestCase):
 
     def test_prune_preserves_payload_metadata_and_unexpired_rows(self):
