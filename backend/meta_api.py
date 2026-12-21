@@ -32,6 +32,12 @@ VALID_LEVELS = {
     "ad",
 }
 
+INSIGHT_OBJECT_FIELD_BY_LEVEL = {
+    "campaign": "campaign_id",
+    "adset": "adset_id",
+    "ad": "ad_id",
+}
+
 RETRYABLE_GRAPH_CODES = {
     1,
     2,
@@ -832,11 +838,7 @@ class MetaAPIClient:
         những bản ghi có khoảng thời gian khác nhau.
         """
 
-        object_field = {
-            "campaign": "campaign_id",
-            "adset": "adset_id",
-            "ad": "ad_id",
-        }[level]
+        object_field = INSIGHT_OBJECT_FIELD_BY_LEVEL[level]
 
         return (
             str(row.get("account_id", "")),
