@@ -1010,12 +1010,9 @@ def update_ads(
 
                 merged[key] = combined
 
-        # Giữ tất cả bản ghi cũ trong tháng,
-        # kể cả những ngày ngoài phạm vi cập nhật.
-        for key in merged:
-
-            if key not in incoming:
-                preserved += 1
+        # Every incoming key is present in merged after the insert/update
+        # pass above. Count retained old rows without another full key scan.
+        preserved += len(merged) - len(incoming)
 
         final_rows = sorted(
             merged.values(),
