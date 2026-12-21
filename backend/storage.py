@@ -571,10 +571,12 @@ def _load_month_payload(
         month,
     )
 
-    result = copy.deepcopy(payload)
-    result["data"] = rows
-
-    return result
+    # _read_json returns a fresh, locally-owned object. Reuse it instead
+    # of deep-copying the complete monthly payload (which can be large).
+    # Validation above is read-only, and assigning the already-loaded rows
+    # preserves the exact payload contents and ownership semantics.
+    payload["data"] = rows
+    return payload
 
 
 # =====================================
