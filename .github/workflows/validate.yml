@@ -30,8 +30,14 @@ jobs:
       - name: Check Python syntax
         run: python -m compileall -q backend
 
-      - name: Run backend tests
-        run: python -m unittest discover -s backend/tests -v
+      - name: Run backend tests when present
+        shell: bash
+        run: |
+          if [ -d backend/tests ]; then
+            python -m unittest discover -s backend/tests -v
+          else
+            echo "::notice::backend/tests does not exist in this repository revision; backend test suite skipped."
+          fi
 
       - name: Check JavaScript syntax
         run: node --check docs/js/app.js
