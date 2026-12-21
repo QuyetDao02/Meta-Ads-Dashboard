@@ -883,12 +883,12 @@ def _prepare_rows(
 
         month = _month_string(row_date)
 
-        grouped.setdefault(
-            month,
-            {},
-        )
+        month_rows = grouped.get(month)
+        if month_rows is None:
+            month_rows = {}
+            grouped[month] = month_rows
 
-        grouped[month][key] = row
+        month_rows[key] = row
 
     return grouped
 
