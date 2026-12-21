@@ -2144,6 +2144,12 @@ function renderCalendar() {
 
 
   // Tùy chỉnh và lưu bộ cột riêng như Meta Ads Manager.
+  const IDENTITY_METRIC_KEYS = new Set([
+    "date_start", "date_stop", "account_name", "account_id",
+    "campaign_name", "campaign_id", "adset_name", "adset_id",
+    "ad_name", "ad_id", "account_currency"
+  ]);
+
   const COLUMN_CATALOG = (() => {
     const unique = new Map();
     Object.values(TABLE_PRESETS).flat().forEach(([label,key]) => { if(!unique.has(key)) unique.set(key,{label,key}); });
@@ -2331,8 +2337,9 @@ function renderCalendar() {
     const commonMetrics = row => `
       ${customKeys ? "" : '<td><span class="currency-tag">'+safeText(row.account_currency || "—")+"</td>"}
       ${presetMetrics.map(([label,key]) => {
-        const value = ["date_start","date_stop","account_name","account_id","campaign_name","campaign_id","adset_name","adset_id","ad_name","ad_id","account_currency"].includes(key) ? (row[key] ?? null) : tableMetricValue(row,key);
-        return `<td class="numeric" title="${value == null ? "Meta không trả dữ liệu cho chỉ số này" : ""}">${safeText(["date_start","date_stop","account_name","account_id","campaign_name","campaign_id","adset_name","adset_id","ad_name","ad_id","account_currency"].includes(key) ? (value ?? "—") : formatTableMetric(value,key,row.account_currency))}</td>`;
+        const isIdentity = IDENTITY_METRIC_KEYS.has(key);
+        const value = isIdentity ? (row[key] ?? null) : tableMetricValue(row,key);
+        return `<td class="numeric" title="${value == null ? "Meta không trả dữ liệu cho chỉ số này" : ""}">${safeText(isIdentity ? (value ?? "—") : formatTableMetric(value,key,row.account_currency))}</td>`;
       }).join("")}
     `;
 
