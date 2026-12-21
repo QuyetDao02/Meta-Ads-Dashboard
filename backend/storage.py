@@ -1226,13 +1226,14 @@ def prune_expired_data() -> Dict[str, Any]:
 
             else:
 
-                new_payload = copy.deepcopy(payload)
-
-                new_payload["data"] = kept_rows
-
-                new_payload["updated_at"] = datetime.now(
+                # The JSON payload is freshly loaded and locally owned.
+                # Reuse it instead of deep-copying every retained insight row.
+                payload["data"] = kept_rows
+                payload["updated_at"] = datetime.now(
                     timezone.utc
                 ).isoformat()
+
+                new_payload = payload
 
                 staged_updates.append((
                     path,
