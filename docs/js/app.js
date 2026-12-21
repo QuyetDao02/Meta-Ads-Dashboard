@@ -1817,6 +1817,7 @@ function renderCalendar() {
     const dateSet = new Set();
     const currencySet = new Set();
     const spendByCurrencyDate = new Map();
+    const resultsByDate = new Map();
 
     for (const row of selectedRows) {
       const currency = row.account_currency || "UNKNOWN";
@@ -1824,6 +1825,10 @@ function renderCalendar() {
 
       dateSet.add(date);
       currencySet.add(currency);
+      resultsByDate.set(
+        date,
+        (resultsByDate.get(date) || 0) + getMetricValue(row, "results")
+      );
       if (!date) continue;
 
       let dailyTotals = spendByCurrencyDate.get(currency);
@@ -1924,7 +1929,7 @@ function renderCalendar() {
       });
     }
 
-    const resultsMap = aggregateDaily(selectedRows, "results");
+    const resultsMap = resultsByDate;
 
     state.resultsChart = new Chart(
       $("resultsChart"),
