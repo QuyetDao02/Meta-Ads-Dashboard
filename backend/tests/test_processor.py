@@ -9,6 +9,7 @@ if BACKEND_DIR not in sys.path:
 from processor import (
     get_lead_results,
     get_message_results,
+    get_object_id,
     normalize_insight,
     summarize_action_data,
     sum_action_values,
@@ -16,6 +17,13 @@ from processor import (
 
 
 class ActionSummaryTests(unittest.TestCase):
+    def test_get_object_id_uses_level_mapping_without_changing_behavior(self):
+        self.assertEqual(get_object_id({"campaign_id": " c1 "}, "campaign"), "c1")
+        self.assertEqual(get_object_id({"adset_id": "s1"}, "adset"), "s1")
+        self.assertEqual(get_object_id({"ad_id": 123}, "ad"), "123")
+        self.assertIsNone(get_object_id({"campaign_id": "c1"}, "unknown"))
+        self.assertIsNone(get_object_id(None, "campaign"))
+
     def test_one_pass_summary_matches_existing_helpers(self):
         actions = [
             {"action_type": "messaging_conversation_started_7d", "value": "2"},
