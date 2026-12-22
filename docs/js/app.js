@@ -370,18 +370,6 @@
     );
   }
 
-  function filterRowsBySelectedAccount(rows) {
-    const activeIds = new Set(
-      getActiveAccounts().map(account =>
-        normalizeAccountId(account.account_id)
-      )
-    );
-
-    return rows.filter(row =>
-      activeIds.has(normalizeAccountId(row.account_id))
-    );
-  }
-
   function updateAccountPickerLabel() {
     const input = $("accountSearch");
     if (!input) return;
@@ -1704,7 +1692,7 @@ function renderCalendar() {
       ).then(() => {
         if (version !== state.loadVersion) return;
 
-        renderKPIs(filterRowsBySelectedAccount(state.rows));
+        renderKPIs(state.rows);
       });
 
       if (errors.length) {
@@ -2434,10 +2422,9 @@ function renderCalendar() {
 
     // Reuse rows already filtered by renderDashboard when available.
     // Standalone table refreshes still apply the account filter safely.
-    const sourceRows = aggregateByObject(
-      filteredRows || state.rows,
-      filteredRows !== null
-    );
+    // state.rows is account-scoped in loadRows(); avoid rebuilding the
+    // active-account Set and scanning every source row a second time.
+    const sourceRows = aggregateByObject(state.rows, true);
 
     const rows = sourceRows.filter(row =>
       !query ||
@@ -2702,7 +2689,8 @@ function renderCalendar() {
   // =====================================
 
   function renderDashboard() {
-    const rows = filterRowsBySelectedAccount(state.rows);
+    // loadRows() has already scoped state.rows to the active accounts.
+    const rows = state.rows;
     const isManager = state.viewMode === "manager";
     const activeAccounts = getActiveAccounts();
 
