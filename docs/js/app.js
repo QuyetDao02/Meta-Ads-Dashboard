@@ -1585,32 +1585,56 @@ function renderCalendar() {
   // FILTER HIERARCHY
   // =====================================
 
+  // Loaded insight rows are immutable; cache hierarchy IDs because
+  // the same rows are checked repeatedly during account/month loading.
+  const rowCampaignIdCache = new WeakMap();
+  const rowAdsetIdCache = new WeakMap();
+
+  function getRowCampaignId(row) {
+    if (!row || typeof row !== "object") return "";
+    let value = rowCampaignIdCache.get(row);
+    if (value !== undefined) return value;
+    value = String(row.campaign_id || "");
+    rowCampaignIdCache.set(row, value);
+    return value;
+  }
+
+  function getRowAdsetId(row) {
+    if (!row || typeof row !== "object") return "";
+    let value = rowAdsetIdCache.get(row);
+    if (value !== undefined) return value;
+    value = String(row.adset_id || "");
+    rowAdsetIdCache.set(row, value);
+    return value;
+  }
+
   function matchesHierarchy(row) {
     if (state.level === "campaign") {
       return true;
     }
 
-    if (
-      state.level === "adset" &&
-      state.selectedCampaignId
-    ) {
-      return String(row.campaign_id || "") ===
-        String(state.selectedCampaignId);
+    const selectedCampaignId = state.selectedCampaignId
+      ? String(state.selectedCampaignId)
+      : "";
+    const selectedAdsetId = state.selectedAdsetId
+      ? String(state.selectedAdsetId)
+      : "";
+
+    if (state.level === "adset" && selectedCampaignId) {
+      return getRowCampaignId(row) === selectedCampaignId;
     }
 
     if (state.level === "ad") {
       if (
-        state.selectedCampaignId &&
-        String(row.campaign_id || "") !==
-          String(state.selectedCampaignId)
+        selectedCampaignId &&
+        getRowCampaignId(row) !== selectedCampaignId
       ) {
         return false;
       }
 
       if (
-        state.selectedAdsetId &&
-        String(row.adset_id || "") !==
-          String(state.selectedAdsetId)
+        selectedAdsetId &&
+        getRowAdsetId(row) !== selectedAdsetId
       ) {
         return false;
       }
