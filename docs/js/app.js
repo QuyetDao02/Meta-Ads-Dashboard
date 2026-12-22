@@ -2396,6 +2396,7 @@ function renderCalendar() {
   // changes frequently, while the underlying row identity and metadata usually
   // remain unchanged between keystrokes.
   const tableSearchCache = new WeakMap();
+  let renderedHeaderSignature = "";
 
   function getTableSearchValues(row, level) {
     const cached = tableSearchCache.get(row);
@@ -2464,15 +2465,19 @@ function renderCalendar() {
     const columnStorageKey = `metaAdsTableColumnOrder:${state.level}:${activePreset}`;
 
     if (headerRow) {
-      headerRow.innerHTML = headers
-        .map(header => `
-          <th draggable="true" data-column-key="${safeText(header)}"
-              title="Kéo để thay đổi thứ tự cột">
-            <span class="column-drag-handle" aria-hidden="true">⠿</span>
-            ${safeText(header)}
-          </th>
-        `)
-        .join("");
+      const headerSignature = headers.join("\u001f");
+      if (headerSignature !== renderedHeaderSignature) {
+        headerRow.innerHTML = headers
+          .map(header => `
+            <th draggable="true" data-column-key="${safeText(header)}"
+                title="Kéo để thay đổi thứ tự cột">
+              <span class="column-drag-handle" aria-hidden="true">⠿</span>
+              ${safeText(header)}
+            </th>
+          `)
+          .join("");
+        renderedHeaderSignature = headerSignature;
+      }
     }
 
     const commonMetrics = row => `
