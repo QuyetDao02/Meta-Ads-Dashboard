@@ -28,6 +28,12 @@
     resultsChart: null,
 
     cache: new Map(),
+    aggregateCache: {
+      sourceRows: null,
+      level: null,
+      accountKey: null,
+      value: null
+    },
 
     loading: false,
     reach: null,
@@ -154,20 +160,39 @@
   // FORMAT
   // =====================================
 
+  const HTML_ESCAPE_MAP = Object.freeze({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  });
+
   function safeText(value) {
-    return String(value ?? "").replace(/[&<>"']/g, char => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;"
-    }[char]));
+    return String(value ?? "").replace(
+      /[&<>"']/g,
+      char => HTML_ESCAPE_MAP[char]
+    );
   }
 
+  // Reuse Intl formatters: constructing them for every table cell is costly.
+  const integerFormatter = new Intl.NumberFormat("vi-VN", {
+    maximumFractionDigits: 0
+  });
+  const compactNumberFormatter = new Intl.NumberFormat("vi-VN", {
+    notation: "compact",
+    maximumFractionDigits: 1
+  });
+  const percentFormatter = new Intl.NumberFormat("vi-VN", {
+    maximumFractionDigits: 2
+  });
+  const decimalFormatter = new Intl.NumberFormat("vi-VN", {
+    maximumFractionDigits: 2
+  });
+  const moneyFormatters = new Map();
+
   function fmtNumber(value) {
-    return new Intl.NumberFormat("vi-VN", {
-      maximumFractionDigits: 0
-    }).format(Number(value) || 0);
+    return integerFormatter.format(Number(value) || 0);
   }
 
   function fmtMoney(value, currency) {
@@ -183,12 +208,17 @@
     const code = currency || "USD";
 
     try {
-      return new Intl.NumberFormat("vi-VN", {
-        style: "currency",
-        currency: code,
-        maximumFractionDigits:
-          ["VND", "JPY", "KRW"].includes(code) ? 0 : 2
-      }).format(number);
+      let formatter = moneyFormatters.get(code);
+      if (!formatter) {
+        formatter = new Intl.NumberFormat("vi-VN", {
+          style: "currency",
+          currency: code,
+          maximumFractionDigits:
+            ["VND", "JPY", "KRW"].includes(code) ? 0 : 2
+        });
+        moneyFormatters.set(code, formatter);
+      }
+      return formatter.format(number);
     } catch (_) {
       return `${number.toLocaleString("vi-VN")} ${code}`;
     }
@@ -217,52 +247,100 @@
     "offsite_conversion.fb_pixel_lead"
   ];
 
-  function getPreferredActionValue(actions, priorities) {
-    if (!Array.isArray(actions)) return null;
+  // These action types are fixed; build their lookup sets once rather than
+  // allocating a new Set for every row during KPI and object aggregation.
+  const MESSAGE_ACTION_PRIORITY_SET = new Set(MESSAGE_ACTION_PRIORITY);
+  const LEAD_ACTION_PRIORITY_SET = new Set(LEAD_ACTION_PRIORITY);
 
-    for (const actionType of priorities) {
-      const matches = actions.filter(item =>
-        item && item.action_type === actionType
-      );
-
-      if (!matches.length) continue;
-
-      const total = matches.reduce(
-        (sum, item) => sum + (Number(item.value) || 0),
-        0
-      );
-
-      return total;
+  function getPreferredActionValues(actions) {
+    if (!Array.isArray(actions)) {
+      return { results: null, lead_results: null };
     }
 
-    return null;
+    const totals = new Map();
+
+    // One pass over Meta actions supplies both messaging and lead metrics.
+    for (const item of actions) {
+      if (!item) continue;
+      const actionType = item.action_type;
+      if (
+        !MESSAGE_ACTION_PRIORITY_SET.has(actionType) &&
+        !LEAD_ACTION_PRIORITY_SET.has(actionType)
+      ) continue;
+
+      totals.set(
+        actionType,
+        (totals.get(actionType) || 0) + (Number(item.value) || 0)
+      );
+    }
+
+    let results = null;
+    for (const actionType of MESSAGE_ACTION_PRIORITY) {
+      if (totals.has(actionType)) {
+        results = totals.get(actionType);
+        break;
+      }
+    }
+
+    let lead_results = null;
+    for (const actionType of LEAD_ACTION_PRIORITY) {
+      if (totals.has(actionType)) {
+        lead_results = totals.get(actionType);
+        break;
+      }
+    }
+
+    return { results, lead_results };
+  }
+
+  // Source rows are immutable after loading. Reuse the preferred action
+  // totals when the same row is visited by KPI rendering and object grouping.
+  const rowAccountIdCache = new WeakMap();
+
+  // Loaded insight rows are immutable. Cache their normalized account ID
+  // because loading, deduplication and aggregation revisit each row.
+  function getRowAccountId(row) {
+    if (!row || typeof row !== "object") return "";
+    let accountId = rowAccountIdCache.get(row);
+    if (accountId === undefined) {
+      accountId = normalizeAccountId(row.account_id);
+      rowAccountIdCache.set(row, accountId);
+    }
+    return accountId;
+  }
+
+  const metricValuesCache = new WeakMap();
+
+  function getMetricValues(row) {
+    if (row && typeof row === "object") {
+      const cached = metricValuesCache.get(row);
+      if (cached) return cached;
+    }
+
+    const values = getPreferredActionValues(row?.raw_insights?.actions);
+    const result = {
+      results: values.results === null
+        ? (Number(row?.message_results ?? row?.results) || 0)
+        : values.results,
+      lead_results: values.lead_results === null
+        ? (Number(row?.lead_results) || 0)
+        : values.lead_results
+    };
+
+    if (row && typeof row === "object") {
+      metricValuesCache.set(row, result);
+    }
+
+    return result;
   }
 
   function getMetricValue(row, field) {
-    const actions = row?.raw_insights?.actions;
-
     if (field === "results" || field === "message_results") {
-      const value = getPreferredActionValue(
-        actions,
-        MESSAGE_ACTION_PRIORITY
-      );
-
-      return value === null
-        ? (Number(row?.message_results ?? row?.results) || 0)
-        : value;
+      return getMetricValues(row).results;
     }
-
     if (field === "lead_results") {
-      const value = getPreferredActionValue(
-        actions,
-        LEAD_ACTION_PRIORITY
-      );
-
-      return value === null
-        ? (Number(row?.lead_results) || 0)
-        : value;
+      return getMetricValues(row).lead_results;
     }
-
     return Number(row?.[field]) || 0;
   }
 
@@ -314,18 +392,6 @@
       state.selectedAccountIds.has(
         normalizeAccountId(account.account_id)
       )
-    );
-  }
-
-  function filterRowsBySelectedAccount(rows) {
-    const activeIds = new Set(
-      getActiveAccounts().map(account =>
-        normalizeAccountId(account.account_id)
-      )
-    );
-
-    return rows.filter(row =>
-      activeIds.has(normalizeAccountId(row.account_id))
     );
   }
 
@@ -548,6 +614,23 @@
   // ACCOUNT PICKER
   // =====================================
 
+  // Account objects remain stable between picker searches. Cache normalized
+  // search fields so each keystroke only performs substring checks.
+  const accountSearchValuesCache = new WeakMap();
+
+  function getAccountSearchValues(account) {
+    let cached = accountSearchValuesCache.get(account);
+    if (cached) return cached;
+
+    cached = {
+      id: normalizeAccountId(account.account_id),
+      name: String(account.name || "").toLocaleLowerCase("vi"),
+      idSearch: String(account.account_id || "").toLowerCase()
+    };
+    accountSearchValuesCache.set(account, cached);
+    return cached;
+  }
+
   function renderAccountPicker(keyword = "") {
     const list = $("accountDropdownList");
     if (!list) return;
@@ -556,13 +639,9 @@
     const isDashboard = state.viewMode === "dashboard";
 
     const accounts = state.accounts.filter(account => {
-      const name = String(account.name || "")
-        .toLocaleLowerCase("vi");
-
-      const id = String(account.account_id || "")
-        .toLowerCase();
-
-      return name.includes(query) || id.includes(query);
+      const search = getAccountSearchValues(account);
+      return search.name.includes(query) ||
+        search.idSearch.includes(query);
     });
 
     let html = "";
@@ -589,15 +668,16 @@
         </div>
       `;
     } else {
+      const selectedManagerId = normalizeAccountId(
+        state.selectedManagerAccountId
+      );
       html += accounts.map(account => {
-        const id = normalizeAccountId(account.account_id);
+        const id = getAccountSearchValues(account).id;
 
         const active = isDashboard
           ? state.accountScope === "all" ||
             state.selectedAccountIds.has(id)
-          : id === normalizeAccountId(
-              state.selectedManagerAccountId
-            );
+          : id === selectedManagerId;
 
         return `
           <button
@@ -895,18 +975,6 @@ function renderCalendar() {
     `;
   }).join("");
 
-  // Gắn sự kiện trực tiếp cho từng nút ngày.
-  host.querySelectorAll("button.calendar-day").forEach(button => {
-    button.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      if (button.disabled) return;
-
-      selectCalendarDate(button.dataset.date);
-    });
-  });
-
   const selectedStart = $("selectedStart");
   const selectedEnd = $("selectedEnd");
 
@@ -1095,6 +1163,18 @@ function renderCalendar() {
       console.error("Không tìm thấy thành phần lịch chọn ngày.");
       return;
     }
+
+    // Delegate day clicks once; the calendar markup is rebuilt on navigation.
+    calendarMonths.addEventListener("click", event => {
+      const button = event.target.closest("button.calendar-day");
+      if (!button || !calendarMonths.contains(button)) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      if (button.disabled) return;
+      selectCalendarDate(button.dataset.date);
+    });
 
     // -------------------------------------
     // MỞ / ĐÓNG LỊCH
@@ -1460,26 +1540,32 @@ function renderCalendar() {
   // OBJECT ID
   // =====================================
 
+  // Insight rows are immutable after loading. Cache the object ID because
+  // record-key creation and object aggregation both resolve it repeatedly.
+  const rowObjectIdCache = new WeakMap();
+
   function getObjectId(row) {
-    if (!row) return "";
+    if (!row || typeof row !== "object") return "";
+
+    let objectId = rowObjectIdCache.get(row);
+    if (objectId !== undefined) return objectId;
 
     if (row.level === "campaign") {
-      return String(row.campaign_id || "").trim();
+      objectId = String(row.campaign_id || "").trim();
+    } else if (row.level === "adset") {
+      objectId = String(row.adset_id || "").trim();
+    } else if (row.level === "ad") {
+      objectId = String(row.ad_id || "").trim();
+    } else {
+      objectId = "";
     }
 
-    if (row.level === "adset") {
-      return String(row.adset_id || "").trim();
-    }
-
-    if (row.level === "ad") {
-      return String(row.ad_id || "").trim();
-    }
-
-    return "";
+    rowObjectIdCache.set(row, objectId);
+    return objectId;
   }
 
   function recordKey(row) {
-    const accountId = normalizeAccountId(row.account_id);
+    const accountId = getRowAccountId(row);
     const objectId = getObjectId(row);
     const dateStart = String(row.date_start || "").trim();
 
@@ -1575,7 +1661,12 @@ function renderCalendar() {
         }))
       );
 
-      const loaded = [];
+      const activeIds = new Set(
+        activeAccounts.map(account =>
+          normalizeAccountId(account.account_id)
+        )
+      );
+      const dedupe = new Map();
       const errors = [];
 
       let completed = 0;
@@ -1587,7 +1678,25 @@ function renderCalendar() {
             job.month
           );
 
-          loaded.push(...data);
+          // Filter and deduplicate while consuming each monthly file.
+          // This avoids retaining a second full-size array of all loaded rows.
+          for (const row of data) {
+            if (!row || typeof row !== "object") continue;
+            if (!activeIds.has(getRowAccountId(row))) continue;
+            if (!row.date_start) continue;
+
+            if (row.date_start < start || row.date_start > end) {
+              continue;
+            }
+
+            if (row.level !== state.level) continue;
+            if (!matchesHierarchy(row)) continue;
+
+            const key = recordKey(row);
+            if (!key) continue;
+
+            dedupe.set(key, row);
+          }
         } catch (error) {
           errors.push(
             `${job.account.name || job.account.account_id}/` +
@@ -1608,40 +1717,16 @@ function renderCalendar() {
 
       if (version !== state.loadVersion) return;
 
-      const activeIds = new Set(
-        activeAccounts.map(account =>
-          normalizeAccountId(account.account_id)
-        )
-      );
-
-      const accountRows = loaded.filter(row =>
-        activeIds.has(normalizeAccountId(row.account_id))
-      );
-
-      const dedupe = new Map();
-
-      accountRows.forEach(row => {
-        if (!row || typeof row !== "object") return;
-        if (!row.date_start) return;
-
-        if (row.date_start < start || row.date_start > end) {
-          return;
-        }
-
-        if (row.level !== state.level) return;
-        if (!matchesHierarchy(row)) return;
-
-        const key = recordKey(row);
-        if (!key) return;
-
-        dedupe.set(key, row);
-      });
-
       state.rows = [...dedupe.values()];
 
-      state.rows.sort((a, b) =>
-        (b.date_start || "").localeCompare(a.date_start || "")
-      );
+      // ISO dates are fixed-width YYYY-MM-DD strings, so direct
+      // lexical comparison preserves chronological ordering without
+      // invoking locale collation for every comparison.
+      state.rows.sort((a, b) => {
+        const left = a.date_start || "";
+        const right = b.date_start || "";
+        return left < right ? 1 : left > right ? -1 : 0;
+      });
 
       state.page = 1;
       state.reach = null;
@@ -1705,11 +1790,25 @@ function renderCalendar() {
   }
 
   function renderKPIs(rows) {
-    const selectedRows = filterRowsBySelectedAccount(rows);
+    // Aggregate all additive KPI values in one pass over the selected rows.
+    const spend = {};
+    let impressions = 0;
+    let clicks = 0;
+    let results = 0;
+    let leads = 0;
 
-    const spend = groupByCurrency(selectedRows);
+    for (const row of rows) {
+      const currency = row.account_currency || "UNKNOWN";
+      spend[currency] =
+        (spend[currency] || 0) + (Number(row.spend) || 0);
+      impressions += Number(row.impressions) || 0;
+      clicks += Number(row.clicks) || 0;
+      const actionMetrics = getMetricValues(row);
+      results += actionMetrics.results;
+      leads += actionMetrics.lead_results;
+    }
+
     const spendEl = $("spendKpis");
-
     const currencies = Object.keys(spend).sort();
 
     spendEl.innerHTML = currencies.length
@@ -1723,8 +1822,7 @@ function renderCalendar() {
         `).join("")
       : '<div class="muted">Không có chi tiêu trong kỳ</div>';
 
-    $("impressionsKpi").textContent =
-      fmtNumber(sum(selectedRows, "impressions"));
+    $("impressionsKpi").textContent = fmtNumber(impressions);
 
     $("reachKpi").textContent =
       state.reach === null
@@ -1735,38 +1833,13 @@ function renderCalendar() {
       state.reachError ||
       "Reach lấy trực tiếp từ Meta theo khoảng ngày.";
 
-    $("clicksKpi").textContent =
-      fmtNumber(sum(selectedRows, "clicks"));
-
-    $("resultsKpi").textContent =
-      fmtNumber(sumMetric(selectedRows, "results"));
+    $("clicksKpi").textContent = fmtNumber(clicks);
+    $("resultsKpi").textContent = fmtNumber(results);
 
     const leadEl = $("leadKpi");
-
     if (leadEl) {
-      leadEl.textContent =
-        fmtNumber(sumMetric(selectedRows, "lead_results"));
+      leadEl.textContent = fmtNumber(leads);
     }
-  }
-
-  // =====================================
-  // DAILY CHART DATA
-  // =====================================
-
-  function aggregateDaily(rows, field) {
-    const map = new Map();
-
-    rows.forEach(row => {
-      const key = row.date_start;
-
-      map.set(
-        key,
-        (map.get(key) || 0) +
-        getMetricValue(row, field)
-      );
-    });
-
-    return map;
   }
 
   // =====================================
@@ -1784,19 +1857,42 @@ function renderCalendar() {
   }
 
   function drawCharts(rows) {
-    const selectedRows = filterRowsBySelectedAccount(rows);
+    // renderDashboard passes the already-filtered rows.
+    const selectedRows = rows;
 
     destroyCharts();
 
-    const dates = [
-      ...new Set(selectedRows.map(row => row.date_start))
-    ].sort();
+    // Collect chart dimensions and spend totals together in one row pass.
+    const dateSet = new Set();
+    const currencySet = new Set();
+    const spendByCurrencyDate = new Map();
+    const resultsByDate = new Map();
 
-    const currencies = [
-      ...new Set(
-        selectedRows.map(row => row.account_currency || "UNKNOWN")
-      )
-    ].sort();
+    for (const row of selectedRows) {
+      const currency = row.account_currency || "UNKNOWN";
+      const date = row.date_start;
+
+      dateSet.add(date);
+      currencySet.add(currency);
+      resultsByDate.set(
+        date,
+        (resultsByDate.get(date) || 0) + getMetricValue(row, "results")
+      );
+      if (!date) continue;
+
+      let dailyTotals = spendByCurrencyDate.get(currency);
+      if (!dailyTotals) {
+        dailyTotals = new Map();
+        spendByCurrencyDate.set(currency, dailyTotals);
+      }
+      dailyTotals.set(
+        date,
+        (dailyTotals.get(date) || 0) + (Number(row.spend) || 0)
+      );
+    }
+
+    const dates = [...dateSet].sort();
+    const currencies = [...currencySet].sort();
 
     const spendHost = $("spendCharts");
 
@@ -1823,18 +1919,8 @@ function renderCalendar() {
         card.append(title, canvasWrap);
         spendHost.appendChild(card);
 
-        const values = dates.map(date =>
-          selectedRows
-            .filter(row =>
-              row.date_start === date &&
-              (row.account_currency || "UNKNOWN") === currency
-            )
-            .reduce(
-              (total, row) =>
-                total + (Number(row.spend) || 0),
-              0
-            )
-        );
+        const dailyTotals = spendByCurrencyDate.get(currency);
+        const values = dates.map(date => dailyTotals?.get(date) || 0);
 
         const chart = new Chart(canvas, {
           type: "line",
@@ -1878,10 +1964,7 @@ function renderCalendar() {
                 ticks: {
                   font: { size: 8 },
                   callback: value =>
-                    new Intl.NumberFormat("vi-VN", {
-                      notation: "compact",
-                      maximumFractionDigits: 1
-                    }).format(value)
+                    compactNumberFormatter.format(value)
                 }
               }
             }
@@ -1892,7 +1975,7 @@ function renderCalendar() {
       });
     }
 
-    const resultsMap = aggregateDaily(selectedRows, "results");
+    const resultsMap = resultsByDate;
 
     state.resultsChart = new Chart(
       $("resultsChart"),
@@ -1936,22 +2019,60 @@ function renderCalendar() {
   // AGGREGATE BY OBJECT ID
   // =====================================
 
-  function aggregateByObject(rows) {
-    const selectedRows = filterRowsBySelectedAccount(rows);
+  const AGGREGATE_METADATA_FIELDS = [
+    "account_name",
+    "campaign_name",
+    "adset_name",
+    "ad_name",
+    "account_currency",
+    "result_type"
+  ];
+
+  function aggregateByObject(rows, alreadyFiltered = false) {
+    const activeAccounts = alreadyFiltered ? null : getActiveAccounts();
+    const activeAccountIds = alreadyFiltered
+      ? null
+      : new Set(
+          activeAccounts.map(account =>
+            normalizeAccountId(account.account_id)
+          )
+        );
+    const activeAccountKey = alreadyFiltered
+      ? ""
+      : [...activeAccountIds].join("|");
+    const cached = state.aggregateCache;
+
+    if (
+      cached.sourceRows === rows &&
+      cached.level === state.level &&
+      cached.accountKey === activeAccountKey &&
+      cached.value
+    ) {
+      return cached.value;
+    }
+
     const groups = new Map();
 
-    selectedRows.forEach(row => {
-      if (!row || row.level !== state.level) return;
+    // Filter account scope during grouping to avoid allocating a second
+    // array containing every selected row.
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      if (
+        !alreadyFiltered &&
+        !activeAccountIds.has(getRowAccountId(row))
+      ) continue;
+      if (row.level !== state.level) continue;
 
-      const accountId = normalizeAccountId(row.account_id);
+      const accountId = getRowAccountId(row);
       const objectId = getObjectId(row);
 
-      if (!accountId || !objectId) return;
+      if (!accountId || !objectId) continue;
 
       const key = `${accountId}|${state.level}|${objectId}`;
 
-      if (!groups.has(key)) {
-        groups.set(key, {
+      let item = groups.get(key);
+      if (!item) {
+        item = {
           ...row,
           _object_id: objectId,
           _period_start: row.date_start || "",
@@ -1966,17 +2087,17 @@ function renderCalendar() {
           cpc: null,
           _daily_rows: 0,
           _source_rows: []
-        });
+        };
+        groups.set(key, item);
       }
-
-      const item = groups.get(key);
       item._source_rows.push(row);
 
       item.spend += Number(row.spend) || 0;
       item.impressions += Number(row.impressions) || 0;
       item.clicks += Number(row.clicks) || 0;
-      item.results += getMetricValue(row, "results");
-      item.lead_results += getMetricValue(row, "lead_results");
+      const actionMetrics = getMetricValues(row);
+      item.results += actionMetrics.results;
+      item.lead_results += actionMetrics.lead_results;
       item._daily_rows++;
 
       const dateStart = row.date_start || "";
@@ -1996,21 +2117,14 @@ function renderCalendar() {
         item._period_end = dateStop;
       }
 
-      [
-        "account_name",
-        "campaign_name",
-        "adset_name",
-        "ad_name",
-        "account_currency",
-        "result_type"
-      ].forEach(field => {
+      for (const field of AGGREGATE_METADATA_FIELDS) {
         if (row[field]) {
           item[field] = row[field];
         }
-      });
-    });
+      }
+    }
 
-    return [...groups.values()]
+    const aggregated = [...groups.values()]
       .map(item => {
         item.ctr = item.impressions
           ? (item.clicks / item.impressions) * 100
@@ -2025,6 +2139,15 @@ function renderCalendar() {
         return item;
       })
       .sort((a, b) => b.spend - a.spend);
+
+    state.aggregateCache = {
+      sourceRows: rows,
+      level: state.level,
+      accountKey: activeAccountKey,
+      value: aggregated
+    };
+
+    return aggregated;
   }
 
   const TABLE_PRESETS = {
@@ -2048,70 +2171,255 @@ function renderCalendar() {
     all: [["Chi tiêu","spend"],["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Nhấp","clicks"],["Nhấp duy nhất","unique_clicks"],["Nhấp liên kết","inline_link_clicks"],["Nhấp ra ngoài","outbound_clicks"],["CTR","ctr"],["CPC","cpc"],["CPM","cpm"],["Lead","lead_results"],["Tin nhắn","results"],["Phát video","video_play_actions"],["Mua hàng","action:purchase"],["ROAS","purchase_roas"]]
   };
 
+  // Cache derived table metrics per aggregated row. A row is rebuilt when data or
+  // hierarchy changes, so the WeakMap cannot retain stale values across renders.
+  const tableMetricCache = new WeakMap();
+  const sourceMetricSummaryCache = new WeakMap();
+
+  // Several derived columns need the same totals from the underlying daily rows.
+  // Build those totals once per aggregated row instead of rescanning _source_rows
+  // independently for every column.
+  function getSourceMetricSummary(row) {
+    let summary = sourceMetricSummaryCache.get(row);
+    if (summary) return summary;
+
+    const sources = row._source_rows || [row];
+    summary = {
+      inlineLinkClicks: 0,
+      impressions: 0,
+      spend: 0,
+      outboundClicks: 0,
+      actionTotals: new Map(),
+      actionFound: new Set()
+    };
+
+    for (const source of sources) {
+      summary.inlineLinkClicks += Number(source.inline_link_clicks) || 0;
+      summary.impressions += Number(source.impressions) || 0;
+      summary.spend += Number(source.spend) || 0;
+      summary.outboundClicks += Number(source.outbound_clicks) || 0;
+
+      const actions = source.raw_insights?.actions || source.actions || [];
+      for (const action of actions) {
+        if (!action || action.action_type == null) continue;
+        const type = action.action_type;
+        summary.actionFound.add(type);
+        summary.actionTotals.set(
+          type,
+          (summary.actionTotals.get(type) || 0) + (Number(action.value) || 0)
+        );
+      }
+    }
+
+    sourceMetricSummaryCache.set(row, summary);
+    return summary;
+  }
+
+  const VIDEO_METRIC_KEYS = new Set([
+    "video_play_actions",
+    "video_30_sec_watched_actions",
+    "video_p25_watched_actions",
+    "video_p50_watched_actions",
+    "video_p75_watched_actions",
+    "video_p95_watched_actions",
+    "video_p100_watched_actions"
+  ]);
+
+  const videoMetricSummaryCache = new WeakMap();
+
+  function getVideoMetricSummary(row, requestedKey) {
+    let summary = videoMetricSummaryCache.get(row);
+    if (!summary) {
+      summary = {
+        totals: new Map(),
+        found: new Set(),
+        processed: new Set()
+      };
+      videoMetricSummaryCache.set(row, summary);
+    }
+
+    const keys = new Set([...VIDEO_METRIC_KEYS, requestedKey]);
+    const sources = row._source_rows || [row];
+
+    for (const key of keys) {
+      if (summary.processed.has(key)) continue;
+
+      let total = 0;
+      let found = false;
+      for (const source of sources) {
+        const values = source.raw_insights?.[key] || source[key] || [];
+        if (!Array.isArray(values)) continue;
+
+        found = true;
+        for (const item of values) {
+          total += Number(item.value) || 0;
+        }
+      }
+
+      if (found) {
+        summary.found.add(key);
+        summary.totals.set(key, total);
+      }
+      summary.processed.add(key);
+    }
+
+    return summary;
+  }
+
   function tableMetricValue(row, key) {
+    if (!row || typeof row !== "object") return null;
+    let cached = tableMetricCache.get(row);
+    if (!cached) {
+      cached = new Map();
+      tableMetricCache.set(row, cached);
+    }
+    if (cached.has(key)) return cached.get(key);
+    const value = computeTableMetricValue(row, key);
+    cached.set(key, value);
+    return value;
+  }
+
+  function computeTableMetricValue(row, key) {
     const sources = row._source_rows || [row];
     // Tính CTR/CPC liên kết trên tổng dữ liệu gốc để đúng khi cộng dồn nhiều ngày.
-    if (key === "inline_link_click_ctr") {
-      const clicks = sources.reduce((sum,x)=>sum+(Number(x.inline_link_clicks)||0),0);
-      const impressions = sources.reduce((sum,x)=>sum+(Number(x.impressions)||0),0);
-      return impressions > 0 ? clicks / impressions * 100 : null;
-    }
-    if (key === "cost_per_inline_link_click") {
-      const spend = sources.reduce((sum,x)=>sum+(Number(x.spend)||0),0);
-      const clicks = sources.reduce((sum,x)=>sum+(Number(x.inline_link_clicks)||0),0);
-      return clicks > 0 ? spend / clicks : null;
-    }
-    if (key.startsWith("action:")) {
-      const type = key.slice(7);
-      let total = 0, found = false;
-      for (const source of sources) {
-        const actions = source.raw_insights?.actions || source.actions || [];
-        for (const action of actions) if (action.action_type === type) { total += Number(action.value) || 0; found = true; }
+    if (
+      key === "inline_link_click_ctr" ||
+      key === "cost_per_inline_link_click" ||
+      key.startsWith("action:") ||
+      key === "outbound_clicks_ctr" ||
+      key === "cost_per_outbound_click"
+    ) {
+      const summary = getSourceMetricSummary(row);
+      if (key === "inline_link_click_ctr") {
+        return summary.impressions > 0
+          ? summary.inlineLinkClicks / summary.impressions * 100
+          : null;
       }
-      return found ? total : null;
+      if (key === "cost_per_inline_link_click") {
+        return summary.inlineLinkClicks > 0
+          ? summary.spend / summary.inlineLinkClicks
+          : null;
+      }
+      if (key.startsWith("action:")) {
+        const type = key.slice(7);
+        return summary.actionFound.has(type)
+          ? summary.actionTotals.get(type) || 0
+          : null;
+      }
+      if (key === "outbound_clicks_ctr") {
+        return row.impressions
+          ? summary.outboundClicks / row.impressions * 100
+          : null;
+      }
+      return summary.outboundClicks
+        ? row.spend / summary.outboundClicks
+        : null;
     }
     if (key === "results" || key === "lead_results" || key === "reach" || key === "frequency") return row[key] ?? null;
     if (key === "ctr") return row.impressions ? row.clicks / row.impressions * 100 : null;
     if (key === "cpc") return row.clicks ? row.spend / row.clicks : null;
     if (key === "cpm") return row.impressions ? row.spend / row.impressions * 1000 : null;
-    if (key === "outbound_clicks_ctr") { const n=sources.reduce((s,x)=>s+(Number(x.outbound_clicks)||0),0); return row.impressions ? n/row.impressions*100 : null; }
-    if (key === "cost_per_outbound_click") { const n=sources.reduce((s,x)=>s+(Number(x.outbound_clicks)||0),0); return n ? row.spend/n : null; }
     if (key === "cost_per_thruplay") return row.cost_per_thruplay ?? null;
     if (key.startsWith("video_")) {
-      let total=0,found=false;
-      for (const source of sources) { const values=source.raw_insights?.[key]||source[key]||[]; if(Array.isArray(values)) for(const item of values){total+=Number(item.value)||0;found=true;} }
-      return found?total:null;
+      const summary = getVideoMetricSummary(row, key);
+      return summary.found.has(key)
+        ? (summary.totals.get(key) || 0)
+        : null;
     }
-    if (["quality_ranking","engagement_rate_ranking","conversion_rate_ranking","purchase_roas"].includes(key)) {
-      const value=sources.map(x=>x[key]??x.raw_insights?.[key]).find(x=>x!==undefined&&x!==null);
-      return Array.isArray(value)?(value[0]?.value??null):value;
+    if (RANKING_METRIC_KEYS.has(key)) {
+      let value;
+      for (const source of sources) {
+        const candidate = source[key] ?? source.raw_insights?.[key];
+        if (candidate !== undefined && candidate !== null) {
+          value = candidate;
+          break;
+        }
+      }
+      return Array.isArray(value) ? (value[0]?.value ?? null) : (value ?? null);
     }
     return sources.reduce((sum,x)=>sum+(Number(x[key])||0),0);
   }
 
-  function formatTableMetric(value,key,currency) {
-    if(value===null||value===undefined||value==="") return "—";
-    if(["spend","cpc","cpm","cost_per_inline_link_click","cost_per_outbound_click","cost_per_thruplay"].includes(key)) return fmtMoney(value,currency);
-    if(["ctr","inline_link_click_ctr","outbound_clicks_ctr"].includes(key)) return Number(value).toLocaleString("vi-VN",{maximumFractionDigits:2})+"%";
-    if(["frequency","purchase_roas"].includes(key)) return Number(value).toLocaleString("vi-VN",{maximumFractionDigits:2});
+  const RANKING_METRIC_KEYS = new Set([
+    "quality_ranking",
+    "engagement_rate_ranking",
+    "conversion_rate_ranking",
+    "purchase_roas"
+  ]);
+
+  const MONEY_METRIC_KEYS = new Set([
+    "spend", "cpc", "cpm", "cost_per_inline_link_click",
+    "cost_per_outbound_click", "cost_per_thruplay"
+  ]);
+  const PERCENT_METRIC_KEYS = new Set([
+    "ctr", "inline_link_click_ctr", "outbound_clicks_ctr"
+  ]);
+  const DECIMAL_METRIC_KEYS = new Set(["frequency", "purchase_roas"]);
+
+  function formatTableMetric(value, key, currency) {
+    if (value === null || value === undefined || value === "") return "—";
+    if (MONEY_METRIC_KEYS.has(key)) return fmtMoney(value, currency);
+    if (PERCENT_METRIC_KEYS.has(key)) {
+      return percentFormatter.format(Number(value)) + "%";
+    }
+    if (DECIMAL_METRIC_KEYS.has(key)) {
+      return decimalFormatter.format(Number(value));
+    }
     return fmtNumber(value);
   }
 
 
   // Tùy chỉnh và lưu bộ cột riêng như Meta Ads Manager.
+  const IDENTITY_METRIC_KEYS = new Set([
+    "date_start", "date_stop", "account_name", "account_id",
+    "campaign_name", "campaign_id", "adset_name", "adset_id",
+    "ad_name", "ad_id", "account_currency"
+  ]);
+
   const COLUMN_CATALOG = (() => {
     const unique = new Map();
     Object.values(TABLE_PRESETS).flat().forEach(([label,key]) => { if(!unique.has(key)) unique.set(key,{label,key}); });
     [["Ngày bắt đầu","date_start"],["Ngày kết thúc","date_stop"],["Tài khoản","account_name"],["ID tài khoản","account_id"],["Tên chiến dịch","campaign_name"],["ID chiến dịch","campaign_id"],["Tên nhóm quảng cáo","adset_name"],["ID nhóm quảng cáo","adset_id"],["Tên quảng cáo","ad_name"],["ID quảng cáo","ad_id"],["Tiền tệ","account_currency"],["Số tiền đã chi tiêu","spend"],["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Tất cả lượt nhấp","clicks"],["Nhấp liên kết","inline_link_clicks"],["CTR (liên kết)","inline_link_click_ctr"],["CPC (liên kết)","cost_per_inline_link_click"],["Nhấp ra ngoài","outbound_clicks"],["Lượt xem trang đích","action:landing_page_view"],["CTR (tất cả)","ctr"],["CPC (tất cả)","cpc"],["CPM","cpm"],["Lead","lead_results"],["Kết quả","results"],["Phản hồi tin nhắn mới","action:onsite_conversion.messaging_first_reply"],["Mua hàng","action:purchase"],["Thêm vào giỏ hàng","action:add_to_cart"],["Bắt đầu thanh toán","action:initiated_checkout"],["Tương tác bài viết","action:post_engagement"],["Bình luận","action:comment"],["Cảm xúc","action:post_reaction"],["Lượt phát video","video_play_actions"],["Xem video 25%","video_p25_watched_actions"],["Xem video 50%","video_p50_watched_actions"],["Xem video 75%","video_p75_watched_actions"],["Xem video 95%","video_p95_watched_actions"],["Xem video 100%","video_p100_watched_actions"],["Xếp hạng chất lượng","quality_ranking"],["Xếp hạng tương tác","engagement_rate_ranking"],["Xếp hạng chuyển đổi","conversion_rate_ranking"]].forEach(([label,key])=>{if(!unique.has(key))unique.set(key,{label,key});});
     return [...unique.values()];
   })();
+  const COLUMN_BY_KEY = new Map(
+    COLUMN_CATALOG.map(column => [column.key, column])
+  );
   const COLUMN_PRESET_STORE = "metaAdsCustomColumnPresets:v1";
   const CUSTOM_COLUMN_STORE = "metaAdsActiveCustomColumns:v1";
   let activeCustomColumns = null;
   let editingColumnKeys = [];
   let editingPresetName = "";
-  function readCustomPresets(){try{return JSON.parse(localStorage.getItem(COLUMN_PRESET_STORE)||"[]").filter(x=>x&&x.name&&Array.isArray(x.columns));}catch(_){return [];}}
-  function writeCustomPresets(items){localStorage.setItem(COLUMN_PRESET_STORE,JSON.stringify(items));}
+  let customPresetsCache = null;
+
+  function readCustomPresets() {
+    if (customPresetsCache !== null) return customPresetsCache;
+    try {
+      const parsed = JSON.parse(
+        localStorage.getItem(COLUMN_PRESET_STORE) || "[]"
+      );
+      customPresetsCache = Array.isArray(parsed)
+        ? parsed.filter(item =>
+            item && item.name && Array.isArray(item.columns)
+          )
+        : [];
+    } catch (_) {
+      customPresetsCache = [];
+    }
+    return customPresetsCache;
+  }
+
+  function writeCustomPresets(items) {
+    const next = Array.isArray(items) ? items : [];
+    localStorage.setItem(COLUMN_PRESET_STORE, JSON.stringify(next));
+    customPresetsCache = next;
+  }
+
+  window.addEventListener("storage", event => {
+    if (event.key === COLUMN_PRESET_STORE) {
+      customPresetsCache = null;
+    }
+  });
   function openColumnEditor(){
     const presets=readCustomPresets();
     const activeName=$("columnPreset").value;
@@ -2136,14 +2444,15 @@ function renderCalendar() {
       ["Ứng dụng và nhóm",["action:mobile_app_install","action:app_custom_event","action:onsite_conversion.group_join"]],
       ["Thiết lập và thông tin đối tượng",["quality_ranking","engagement_rate_ranking","conversion_rate_ranking","date_start","date_stop","account_name","account_id","campaign_name","campaign_id","adset_name","adset_id","ad_name","ad_id","account_currency"]]
     ];
-    const byKey=new Map(COLUMN_CATALOG.map(x=>[x.key,x]));
+    const byKey=COLUMN_BY_KEY;
+    const selectedKeys=new Set(editingColumnKeys);
     const selected=editingColumnKeys.map(k=>byKey.get(k)).filter(Boolean);
     $("columnEditorSelectedCount").textContent="Đã chọn "+selected.length+" cột";
     $("columnEditorSelected").innerHTML=selected.map((x,i)=>'<div class="column-selected-item" draggable="true" data-key="'+safeText(x.key)+'"><span class="column-grip">⠿</span><span>'+safeText(x.label)+'</span><button type="button" data-remove-column="'+safeText(x.key)+'" aria-label="Bỏ cột">×</button></div>').join("")||'<p class="column-editor-empty">Chưa chọn cột nào.</p>';
     $("columnEditorCategories").innerHTML=categories.map(([name,keys])=>{
       const items=keys.map(k=>byKey.get(k)).filter(Boolean).filter(x=>!q||x.label.toLocaleLowerCase("vi").includes(q));
       if(!items.length)return "";
-      return '<section class="column-category"><h4>'+safeText(name)+'</h4><div class="column-option-grid">'+items.map(x=>'<label class="column-option"><input type="checkbox" data-add-column="'+safeText(x.key)+'" '+(editingColumnKeys.includes(x.key)?"checked":"")+'><span>'+safeText(x.label)+'</span></label>').join("")+'</div></section>';
+      return '<section class="column-category"><h4>'+safeText(name)+'</h4><div class="column-option-grid">'+items.map(x=>'<label class="column-option"><input type="checkbox" data-add-column="'+safeText(x.key)+'" '+(selectedKeys.has(x.key)?"checked":"")+'><span>'+safeText(x.label)+'</span></label>').join("")+'</div></section>';
     }).join("");
     $("columnEditorName").value=editingPresetName;
     $("columnEditorSaved").innerHTML=readCustomPresets().map(x=>'<div class="column-saved-row"><button type="button" data-load-preset="'+safeText(x.id)+'">'+safeText(x.name)+'</button><button type="button" data-delete-preset="'+safeText(x.id)+'" aria-label="Xóa bộ cột">×</button></div>').join("")||'<p class="column-editor-empty">Chưa có bộ cột tự lưu.</p>';
@@ -2209,41 +2518,49 @@ function renderCalendar() {
   // TABLE
   // =====================================
 
-  function renderTable() {
+  // Cache normalized search fields on stable aggregated rows. Table search
+  // changes frequently, while the underlying row identity and metadata usually
+  // remain unchanged between keystrokes.
+  const tableSearchCache = new WeakMap();
+
+  function getTableSearchValues(row, level) {
+    const cached = tableSearchCache.get(row);
+    if (cached && cached.level === level) return cached.values;
+
+    const fields = level === "campaign"
+      ? [row.campaign_name, row.account_name, row.account_id, row.campaign_id]
+      : level === "adset"
+        ? [row.adset_name, row.adset_id]
+        : [row.ad_name, row.ad_id];
+
+    const values = fields.map(value =>
+      String(value || "").toLocaleLowerCase("vi")
+    );
+    tableSearchCache.set(row, { level, values });
+    return values;
+  }
+
+  function renderTable(filteredRows = null) {
     const query = $("tableSearch")
       .value
       .trim()
       .toLocaleLowerCase("vi");
 
-    const selectedRows = filterRowsBySelectedAccount(state.rows);
-    const sourceRows = aggregateByObject(selectedRows);
+    // Reuse rows already filtered by renderDashboard when available.
+    // Standalone table refreshes still apply the account filter safely.
+    // state.rows is account-scoped in loadRows(); avoid rebuilding the
+    // active-account Set and scanning every source row a second time.
+    const sourceRows = aggregateByObject(state.rows, true);
 
-    const rows = sourceRows.filter(row => {
-      if (!query) return true;
-
-      const searchable = state.level === "campaign"
-        ? [
-            row.campaign_name,
-            row.account_name,
-            row.account_id,
-            row.campaign_id
-          ]
-        : state.level === "adset"
-          ? [
-              row.adset_name,
-              row.adset_id
-            ]
-          : [
-              row.ad_name,
-              row.ad_id
-            ];
-
-      return searchable.some(value =>
-        String(value || "")
-          .toLocaleLowerCase("vi")
-          .includes(query)
-      );
-    });
+    // When search is empty, use the cached aggregate array directly instead
+    // of allocating a same-size filtered copy on every table render.
+    const rows = query
+      ? sourceRows.filter(row =>
+          getTableSearchValues(row, state.level).some(value =>
+            value.includes(query)
+          )
+        )
+      : sourceRows;
 
     state.filteredRows = rows;
 
@@ -2260,7 +2577,12 @@ function renderCalendar() {
     const activePreset = $("columnPreset")?.value || "performance";
     const customPreset = readCustomPresets().find(x=>x.id===activePreset);
     const customKeys = customPreset?.columns || (activeCustomColumns && activePreset.startsWith("custom_") ? activeCustomColumns : null);
-    const presetMetrics = customKeys ? customKeys.map(key=>{const found=COLUMN_CATALOG.find(x=>x.key===key);return found?[found.label,key]:null;}).filter(Boolean) : (TABLE_PRESETS[activePreset] || TABLE_PRESETS.performance);
+    const presetMetrics = customKeys
+      ? customKeys.map(key => {
+          const found = COLUMN_BY_KEY.get(key);
+          return found ? [found.label, key] : null;
+        }).filter(Boolean)
+      : (TABLE_PRESETS[activePreset] || TABLE_PRESETS.performance);
     const identityHeaders = state.level === "campaign" ? ["Tài khoản","Chiến dịch"] : state.level === "adset" ? ["Nhóm quảng cáo"] : ["Quảng cáo"];
     const headers = [...identityHeaders,...(customKeys?[]:["Tiền tệ"]),...presetMetrics.map(item=>item[0])];
 
@@ -2285,8 +2607,9 @@ function renderCalendar() {
     const commonMetrics = row => `
       ${customKeys ? "" : '<td><span class="currency-tag">'+safeText(row.account_currency || "—")+"</td>"}
       ${presetMetrics.map(([label,key]) => {
-        const value = ["date_start","date_stop","account_name","account_id","campaign_name","campaign_id","adset_name","adset_id","ad_name","ad_id","account_currency"].includes(key) ? (row[key] ?? null) : tableMetricValue(row,key);
-        return `<td class="numeric" title="${value == null ? "Meta không trả dữ liệu cho chỉ số này" : ""}">${safeText(["date_start","date_stop","account_name","account_id","campaign_name","campaign_id","adset_name","adset_id","ad_name","ad_id","account_currency"].includes(key) ? (value ?? "—") : formatTableMetric(value,key,row.account_currency))}</td>`;
+        const isIdentity = IDENTITY_METRIC_KEYS.has(key);
+        const value = isIdentity ? (row[key] ?? null) : tableMetricValue(row,key);
+        return `<td class="numeric" title="${value == null ? "Meta không trả dữ liệu cho chỉ số này" : ""}">${safeText(isIdentity ? (value ?? "—") : formatTableMetric(value,key,row.account_currency))}</td>`;
       }).join("")}
     `;
 
@@ -2362,34 +2685,75 @@ function renderCalendar() {
       savedOrder = [];
     }
 
+    const headerKeySet = new Set(headers);
+    const savedOrderSet = new Set(savedOrder);
     const desiredOrder = [
-      ...savedOrder.filter(key => headers.includes(key)),
-      ...headers.filter(key => !savedOrder.includes(key))
+      ...savedOrder.filter(key => headerKeySet.has(key)),
+      ...headers.filter(key => !savedOrderSet.has(key))
     ];
 
-    function moveColumn(fromIndex, toIndex) {
-      if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
+    // Reorder all columns in one pass instead of moving every column
+    // repeatedly (which scales poorly for wide custom tables).
+    const originalKeys = [...headerRow.children].map(
+      th => th.dataset.columnKey
+    );
+    const originalIndexByKey = new Map(
+      originalKeys.map((key, index) => [key, index])
+    );
+    const columnIndexes = desiredOrder.map(
+      key => originalIndexByKey.get(key)
+    );
+    const originalKeySet = new Set(originalKeys);
+    const columnIndexSet = new Set(columnIndexes);
+    const canBatchReorder =
+      columnIndexes.length === headers.length &&
+      originalKeySet.size === originalKeys.length &&
+      columnIndexes.every(index => Number.isInteger(index)) &&
+      columnIndexSet.size === headers.length;
 
-      headerRow.insertBefore(
-        headerRow.children[fromIndex],
-        headerRow.children[toIndex] || null
-      );
+    const alreadyInDesiredOrder =
+      canBatchReorder &&
+      columnIndexes.every((index, position) => index === position);
 
-      [...$("dataTable").rows].forEach(row => {
+    if (canBatchReorder && !alreadyInDesiredOrder) {
+      const reorderCells = row => {
         if (row.cells.length !== headers.length) return;
-        row.insertBefore(
-          row.cells[fromIndex],
-          row.cells[toIndex] || null
+        const cells = [...row.cells];
+        const fragment = document.createDocumentFragment();
+        for (const index of columnIndexes) {
+          fragment.appendChild(cells[index]);
+        }
+        row.appendChild(fragment);
+      };
+
+      reorderCells(headerRow);
+      [...$("dataTable").rows].forEach(reorderCells);
+    } else if (!canBatchReorder) {
+      // Keep the legacy behavior for unusual/legacy saved column orders.
+      function moveColumn(fromIndex, toIndex) {
+        if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
+
+        headerRow.insertBefore(
+          headerRow.children[fromIndex],
+          headerRow.children[toIndex] || null
         );
+
+        [...$("dataTable").rows].forEach(row => {
+          if (row.cells.length !== headers.length) return;
+          row.insertBefore(
+            row.cells[fromIndex],
+            row.cells[toIndex] || null
+          );
+        });
+      }
+
+      desiredOrder.forEach((key, targetIndex) => {
+        const currentIndex = [...headerRow.children].findIndex(
+          th => th.dataset.columnKey === key
+        );
+        moveColumn(currentIndex, targetIndex);
       });
     }
-
-    desiredOrder.forEach((key, targetIndex) => {
-      const currentIndex = [...headerRow.children].findIndex(
-        th => th.dataset.columnKey === key
-      );
-      moveColumn(currentIndex, targetIndex);
-    });
 
     // Kéo tiêu đề cột để đổi vị trí; cấu hình được giữ sau khi tải lại trang.
     headerRow.ondragstart = event => {
@@ -2454,7 +2818,8 @@ function renderCalendar() {
   // =====================================
 
   function renderDashboard() {
-    const rows = filterRowsBySelectedAccount(state.rows);
+    // loadRows() has already scoped state.rows to the active accounts.
+    const rows = state.rows;
     const isManager = state.viewMode === "manager";
     const activeAccounts = getActiveAccounts();
 
@@ -2496,6 +2861,8 @@ function renderCalendar() {
         "Hiệu quả cộng dồn theo đối tượng";
 
       destroyCharts();
+      // Let aggregateByObject cache by the stable state.rows reference so
+      // pagination, search, preset changes and column reorders reuse it.
       renderTable();
     } else {
       drawCharts(rows);

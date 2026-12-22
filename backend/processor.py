@@ -159,28 +159,12 @@ def get_action_result(
     if not isinstance(actions, list):
         return None
 
-    for preferred_type in action_types:
-        total = 0.0
-        found = False
-
-        for item in actions:
-            if not isinstance(item, dict):
-                continue
-
-            if _get_action_type(item) != preferred_type:
-                continue
-
-            value = to_number(item.get("value"))
-            if value is None:
-                continue
-
-            total += value
-            found = True
-
-        if found:
-            return total
-
-    return None
+    # Aggregate each action type once, then apply the same preference
+    # order. This avoids rescanning the full actions list per candidate.
+    return get_action_result_from_totals(
+        sum_action_values(actions),
+        action_types,
+    )
 
 
 def get_message_results(actions: Any) -> Optional[float]:
@@ -242,6 +226,20 @@ def sum_action_values(actions: Any) -> Dict[str, float]:
         )
 
     return result
+
+
+def get_action_result_from_totals(
+    totals: Dict[str, float],
+    action_types: tuple,
+) -> Optional[float]:
+    """
+    Chọn biến thể action ưu tiên từ bảng tổng hợp đã tính sẵn.
+    Tránh quét lại danh sách actions nhiều lần trong normalize_insight.
+    """
+    for preferred_type in action_types:
+        if preferred_type in totals:
+            return totals[preferred_type]
+    return None
 
 
 # =====================================
@@ -466,12 +464,16 @@ def normalize_insight(
 
     if isinstance(actions, list):
 
-        message_results = get_message_results(
-            actions
+        # One pass over Meta actions supplies action_totals and both
+        # preferred result metrics; avoid three independent list scans.
+        action_totals = sum_action_values(actions)
+        message_results = get_action_result_from_totals(
+            action_totals,
+            MESSAGE_ACTION_TYPES,
         )
-
-        lead_results = get_lead_results(
-            actions
+        lead_results = get_action_result_from_totals(
+            action_totals,
+            LEAD_ACTION_TYPES,
         )
 
         result["message_results"] = message_results
@@ -485,11 +487,7 @@ def normalize_insight(
         )
 
         result["action_count"] = len(actions)
-
-        # Bản tổng hợp action theo loại.
-        result["action_totals"] = sum_action_values(
-            actions
-        )
+        result["action_totals"] = action_totals
 
     else:
 

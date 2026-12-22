@@ -571,10 +571,12 @@ def _load_month_payload(
         month,
     )
 
-    result = copy.deepcopy(payload)
-    result["data"] = rows
-
-    return result
+    # _read_json returns a fresh, locally-owned object. Reuse it instead
+    # of deep-copying the complete monthly payload (which can be large).
+    # Validation above is read-only, and assigning the already-loaded rows
+    # preserves the exact payload contents and ownership semantics.
+    payload["data"] = rows
+    return payload
 
 
 # =====================================
@@ -633,7 +635,10 @@ def save_accounts(
                 f"Duplicate account in accounts.json: {account_id}"
             )
 
-        old_map[account_id] = copy.deepcopy(item)
+        # _read_json returned a fresh local payload. _merge_dict and the
+        # final_map copy below provide the required isolation, so this
+        # intermediate per-account deep copy is redundant.
+        old_map[account_id] = item
 
     current_map = {}
 
@@ -984,6 +989,8 @@ def update_ads(
             {},
         )
 
+        month_inserted = 0
+
         for key, new_row in incoming.items():
 
             old_row = merged.get(key)
@@ -992,6 +999,7 @@ def update_ads(
 
                 merged[key] = copy.deepcopy(new_row)
                 inserted += 1
+                month_inserted += 1
 
             else:
 
@@ -1008,21 +1016,34 @@ def update_ads(
 
                 merged[key] = combined
 
-        # Giữ tất cả bản ghi cũ trong tháng,
-        # kể cả những ngày ngoài phạm vi cập nhật.
-        for key in merged:
+        # Every incoming key is present in merged after the insert/update
+        # pass above. Count retained old rows without another full key scan.
+        preserved += len(merged) - len(incoming)
 
-            if key not in incoming:
-                preserved += 1
-
-        final_rows = sorted(
-            merged.values(),
-            key=lambda row: (
-                row.get("date_start", ""),
-                row.get("level", ""),
-                row.get("object_id", ""),
-            ),
-        )
+        # Updates do not change record identity or sort fields. When
+        # there were no inserts and the stored rows are already ordered,
+        # preserve their order instead of sorting the entire month again.
+        # New inserts or legacy unsorted files still take the full sort path.
+        final_rows = list(merged.values())
+        if month_inserted or any(
+            (
+                previous.get("date_start", ""),
+                previous.get("level", ""),
+                previous.get("object_id", ""),
+            ) > (
+                current.get("date_start", ""),
+                current.get("level", ""),
+                current.get("object_id", ""),
+            )
+            for previous, current in zip(final_rows, final_rows[1:])
+        ):
+            final_rows.sort(
+                key=lambda row: (
+                    row.get("date_start", ""),
+                    row.get("level", ""),
+                    row.get("object_id", ""),
+                )
+            )
 
         final_payload = {
             "account_id": account_id,
@@ -1227,13 +1248,14 @@ def prune_expired_data() -> Dict[str, Any]:
 
             else:
 
-                new_payload = copy.deepcopy(payload)
-
-                new_payload["data"] = kept_rows
-
-                new_payload["updated_at"] = datetime.now(
+                # The JSON payload is freshly loaded and locally owned.
+                # Reuse it instead of deep-copying every retained insight row.
+                payload["data"] = kept_rows
+                payload["updated_at"] = datetime.now(
                     timezone.utc
                 ).isoformat()
+
+                new_payload = payload
 
                 staged_updates.append((
                     path,
