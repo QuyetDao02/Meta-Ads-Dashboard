@@ -306,9 +306,18 @@
     return { results, lead_results };
   }
 
+  // Source rows are immutable after loading. Reuse the preferred action
+  // totals when the same row is visited by KPI rendering and object grouping.
+  const metricValuesCache = new WeakMap();
+
   function getMetricValues(row) {
+    if (row && typeof row === "object") {
+      const cached = metricValuesCache.get(row);
+      if (cached) return cached;
+    }
+
     const values = getPreferredActionValues(row?.raw_insights?.actions);
-    return {
+    const result = {
       results: values.results === null
         ? (Number(row?.message_results ?? row?.results) || 0)
         : values.results,
@@ -316,6 +325,12 @@
         ? (Number(row?.lead_results) || 0)
         : values.lead_results
     };
+
+    if (row && typeof row === "object") {
+      metricValuesCache.set(row, result);
+    }
+
+    return result;
   }
 
   function getMetricValue(row, field) {
