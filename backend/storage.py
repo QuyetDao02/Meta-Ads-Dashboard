@@ -404,6 +404,15 @@ def _merge_dict(
     new: Dict[str, Any],
 ) -> Dict[str, Any]:
 
+    # Fast path for first-time nested merges: preserve the same None-skipping
+    # semantics while avoiding an empty deepcopy target and per-field copies.
+    if not old:
+        return {
+            key: copy.deepcopy(value)
+            for key, value in new.items()
+            if value is not None
+        }
+
     result = copy.deepcopy(old)
 
     for key, value in new.items():
