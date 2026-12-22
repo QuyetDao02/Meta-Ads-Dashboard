@@ -2140,10 +2140,7 @@ function renderCalendar() {
       spend: 0,
       outboundClicks: 0,
       actionTotals: new Map(),
-      actionFound: new Set(),
-      videoTotals: new Map(),
-      videoFound: new Set(),
-      videoKeysProcessed: new Set()
+      actionFound: new Set()
     };
 
     for (const source of sources) {
@@ -2178,12 +2175,24 @@ function renderCalendar() {
     "video_p100_watched_actions"
   ]);
 
-  function ensureVideoMetricSummary(row, summary, requestedKey) {
+  const videoMetricSummaryCache = new WeakMap();
+
+  function getVideoMetricSummary(row, requestedKey) {
+    let summary = videoMetricSummaryCache.get(row);
+    if (!summary) {
+      summary = {
+        totals: new Map(),
+        found: new Set(),
+        processed: new Set()
+      };
+      videoMetricSummaryCache.set(row, summary);
+    }
+
     const keys = new Set([...VIDEO_METRIC_KEYS, requestedKey]);
     const sources = row._source_rows || [row];
 
     for (const key of keys) {
-      if (summary.videoKeysProcessed.has(key)) continue;
+      if (summary.processed.has(key)) continue;
 
       let total = 0;
       let found = false;
@@ -2198,10 +2207,10 @@ function renderCalendar() {
       }
 
       if (found) {
-        summary.videoFound.add(key);
-        summary.videoTotals.set(key, total);
+        summary.found.add(key);
+        summary.totals.set(key, total);
       }
-      summary.videoKeysProcessed.add(key);
+      summary.processed.add(key);
     }
 
     return summary;
@@ -2262,13 +2271,9 @@ function renderCalendar() {
     if (key === "cpm") return row.impressions ? row.spend / row.impressions * 1000 : null;
     if (key === "cost_per_thruplay") return row.cost_per_thruplay ?? null;
     if (key.startsWith("video_")) {
-      const summary = ensureVideoMetricSummary(
-        row,
-        getSourceMetricSummary(row),
-        key
-      );
-      return summary.videoFound.has(key)
-        ? (summary.videoTotals.get(key) || 0)
+      const summary = getVideoMetricSummary(row, key);
+      return summary.found.has(key)
+        ? (summary.totals.get(key) || 0)
         : null;
     }
     if (RANKING_METRIC_KEYS.has(key)) {
