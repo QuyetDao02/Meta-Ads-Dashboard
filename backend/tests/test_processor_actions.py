@@ -68,6 +68,33 @@ class ActionAggregationTests(unittest.TestCase):
             get_action_result_from_totals({}, ("lead",))
         )
 
+
+    def test_get_action_result_aggregates_once_and_preserves_priority(self):
+        from processor import get_action_result
+
+        actions = [
+            {"action_type": "secondary", "value": "8"},
+            {"action_type": "preferred", "value": "2"},
+            {"action_type": "preferred", "value": "3"},
+            {"action_type": "preferred", "value": "invalid"},
+            {"action_type": "secondary", "value": "4"},
+        ]
+
+        self.assertEqual(
+            get_action_result(actions, ("preferred", "secondary")),
+            5.0,
+        )
+        self.assertEqual(
+            get_action_result(actions, ("secondary", "preferred")),
+            12.0,
+        )
+        self.assertIsNone(
+            get_action_result(
+                [{"action_type": "preferred", "value": "nan"}],
+                ("preferred",),
+            )
+        )
+
     def test_normalize_insight_aggregates_actions_without_mutating_raw_input(self):
         row = {
             "account_id": "123456",

@@ -159,28 +159,12 @@ def get_action_result(
     if not isinstance(actions, list):
         return None
 
-    for preferred_type in action_types:
-        total = 0.0
-        found = False
-
-        for item in actions:
-            if not isinstance(item, dict):
-                continue
-
-            if _get_action_type(item) != preferred_type:
-                continue
-
-            value = to_number(item.get("value"))
-            if value is None:
-                continue
-
-            total += value
-            found = True
-
-        if found:
-            return total
-
-    return None
+    # Aggregate each action type once, then apply the same preference
+    # order. This avoids rescanning the full actions list per candidate.
+    return get_action_result_from_totals(
+        sum_action_values(actions),
+        action_types,
+    )
 
 
 def get_message_results(actions: Any) -> Optional[float]:
