@@ -355,6 +355,10 @@ def run_tasks(
     total = len(tasks)
     completed = start_index
     processed_since_commit = 0
+    # Build the deferred-task lookup only if a transient failure occurs.
+    # Keep the first existing entry for duplicate keys, matching the
+    # previous linear-search behavior while avoiding repeated full scans.
+    pending_index = None
 
     for index in range(start_index, total):
         elapsed = time.monotonic() - started_at
@@ -410,23 +414,8 @@ def run_tasks(
                     task.get("since"),
                     task.get("until"),
                 )
-                existing = {
-                    (
-                        item.get("account_id"),
-                        item.get("level"),
-                        item.get("since"),
-                        item.get("until"),
-                    )
-                    for item in pending
-                }
-                if task_key not in existing:
-                    pending.append({
-                        **task,
-                        "attempts": 1,
-                        "last_error": str(exc)[:500],
-                        "deferred_at": datetime.now().astimezone().isoformat(),
-                    })
-                else:
+                if pending_index is None:
+                    pending_index = {}
                     for item in pending:
                         item_key = (
                             item.get("account_id"),
@@ -434,11 +423,22 @@ def run_tasks(
                             item.get("since"),
                             item.get("until"),
                         )
-                        if item_key == task_key:
-                            item["attempts"] = int(item.get("attempts", 0)) + 1
-                            item["last_error"] = str(exc)[:500]
-                            item["deferred_at"] = datetime.now().astimezone().isoformat()
-                            break
+                        pending_index.setdefault(item_key, item)
+
+                pending_item = pending_index.get(task_key)
+                if pending_item is None:
+                    pending_item = {
+                        **task,
+                        "attempts": 1,
+                        "last_error": str(exc)[:500],
+                        "deferred_at": datetime.now().astimezone().isoformat(),
+                    }
+                    pending.append(pending_item)
+                    pending_index[task_key] = pending_item
+                else:
+                    pending_item["attempts"] = int(pending_item.get("attempts", 0)) + 1
+                    pending_item["last_error"] = str(exc)[:500]
+                    pending_item["deferred_at"] = datetime.now().astimezone().isoformat()
 
                 LOGGER.warning(
                     "%s task deferred for a later retry; checkpoint will "
