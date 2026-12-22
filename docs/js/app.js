@@ -2262,11 +2262,10 @@ function renderCalendar() {
       videoMetricSummaryCache.set(row, summary);
     }
 
-    const keys = new Set([...VIDEO_METRIC_KEYS, requestedKey]);
     const sources = row._source_rows || [row];
 
-    for (const key of keys) {
-      if (summary.processed.has(key)) continue;
+    const processKey = key => {
+      if (!key || summary.processed.has(key)) return;
 
       let total = 0;
       let found = false;
@@ -2285,6 +2284,15 @@ function renderCalendar() {
         summary.totals.set(key, total);
       }
       summary.processed.add(key);
+    };
+
+    // Iterate the shared fixed key set directly; avoid allocating a new Set
+    // for every metric lookup. Process custom video keys separately.
+    for (const key of VIDEO_METRIC_KEYS) {
+      processKey(key);
+    }
+    if (!VIDEO_METRIC_KEYS.has(requestedKey)) {
+      processKey(requestedKey);
     }
 
     return summary;
