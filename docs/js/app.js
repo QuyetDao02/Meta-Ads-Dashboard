@@ -2143,7 +2143,7 @@ function renderCalendar() {
       actionFound: new Set(),
       videoTotals: new Map(),
       videoFound: new Set(),
-      videoSummaryReady: false
+      videoKeysProcessed: new Set()
     };
 
     for (const source of sources) {
@@ -2179,30 +2179,31 @@ function renderCalendar() {
   ]);
 
   function ensureVideoMetricSummary(row, summary, requestedKey) {
-    const keys = summary.videoSummaryReady
-      ? new Set([requestedKey])
-      : new Set([...VIDEO_METRIC_KEYS, requestedKey]);
-
+    const keys = new Set([...VIDEO_METRIC_KEYS, requestedKey]);
     const sources = row._source_rows || [row];
-    for (const source of sources) {
-      for (const key of keys) {
-        if (summary.videoFound.has(key) || summary.videoTotals.has(key)) {
-          continue;
-        }
 
+    for (const key of keys) {
+      if (summary.videoKeysProcessed.has(key)) continue;
+
+      let total = 0;
+      let found = false;
+      for (const source of sources) {
         const values = source.raw_insights?.[key] || source[key] || [];
         if (!Array.isArray(values)) continue;
 
-        summary.videoFound.add(key);
-        let total = summary.videoTotals.get(key) || 0;
+        found = true;
         for (const item of values) {
           total += Number(item.value) || 0;
         }
+      }
+
+      if (found) {
+        summary.videoFound.add(key);
         summary.videoTotals.set(key, total);
       }
+      summary.videoKeysProcessed.add(key);
     }
 
-    summary.videoSummaryReady = true;
     return summary;
   }
 
