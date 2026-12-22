@@ -2,6 +2,7 @@ import copy
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 
 BACKEND_DIR = os.path.abspath(
@@ -80,10 +81,15 @@ class ActionAggregationTests(unittest.TestCase):
             {"action_type": "secondary", "value": "4"},
         ]
 
-        self.assertEqual(
-            get_action_result(actions, ("preferred", "secondary")),
-            5.0,
-        )
+        with patch(
+            "processor.sum_action_values",
+            wraps=sum_action_values,
+        ) as aggregate_actions:
+            self.assertEqual(
+                get_action_result(actions, ("preferred", "secondary")),
+                5.0,
+            )
+            aggregate_actions.assert_called_once_with(actions)
         self.assertEqual(
             get_action_result(actions, ("secondary", "preferred")),
             12.0,
