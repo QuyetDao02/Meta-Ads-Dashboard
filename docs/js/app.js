@@ -2595,7 +2595,11 @@ function renderCalendar() {
       columnIndexes.every(index => Number.isInteger(index)) &&
       columnIndexSet.size === headers.length;
 
-    if (canBatchReorder) {
+    const alreadyInDesiredOrder =
+      canBatchReorder &&
+      columnIndexes.every((index, position) => index === position);
+
+    if (canBatchReorder && !alreadyInDesiredOrder) {
       const reorderCells = row => {
         if (row.cells.length !== headers.length) return;
         const cells = [...row.cells];
@@ -2608,7 +2612,7 @@ function renderCalendar() {
 
       reorderCells(headerRow);
       [...$("dataTable").rows].forEach(reorderCells);
-    } else {
+    } else if (!canBatchReorder) {
       // Keep the legacy behavior for unusual/legacy saved column orders.
       function moveColumn(fromIndex, toIndex) {
         if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
