@@ -295,6 +295,20 @@
 
   // Source rows are immutable after loading. Reuse the preferred action
   // totals when the same row is visited by KPI rendering and object grouping.
+  const rowAccountIdCache = new WeakMap();
+
+  // Loaded insight rows are immutable. Cache their normalized account ID
+  // because loading, deduplication and aggregation revisit each row.
+  function getRowAccountId(row) {
+    if (!row || typeof row !== "object") return "";
+    let accountId = rowAccountIdCache.get(row);
+    if (accountId === undefined) {
+      accountId = normalizeAccountId(row.account_id);
+      rowAccountIdCache.set(row, accountId);
+    }
+    return accountId;
+  }
+
   const metricValuesCache = new WeakMap();
 
   function getMetricValues(row) {
@@ -1545,7 +1559,7 @@ function renderCalendar() {
   }
 
   function recordKey(row) {
-    const accountId = normalizeAccountId(row.account_id);
+    const accountId = getRowAccountId(row);
     const objectId = getObjectId(row);
     const dateStart = String(row.date_start || "").trim();
 
@@ -1662,7 +1676,7 @@ function renderCalendar() {
           // This avoids retaining a second full-size array of all loaded rows.
           for (const row of data) {
             if (!row || typeof row !== "object") continue;
-            if (!activeIds.has(normalizeAccountId(row.account_id))) continue;
+            if (!activeIds.has(getRowAccountId(row))) continue;
             if (!row.date_start) continue;
 
             if (row.date_start < start || row.date_start > end) {
@@ -2043,7 +2057,7 @@ function renderCalendar() {
       ) continue;
       if (!row || row.level !== state.level) continue;
 
-      const accountId = normalizeAccountId(row.account_id);
+      const accountId = getRowAccountId(row);
       const objectId = getObjectId(row);
 
       if (!accountId || !objectId) continue;
