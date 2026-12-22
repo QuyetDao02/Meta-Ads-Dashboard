@@ -1699,9 +1699,14 @@ function renderCalendar() {
 
       state.rows = [...dedupe.values()];
 
-      state.rows.sort((a, b) =>
-        (b.date_start || "").localeCompare(a.date_start || "")
-      );
+      // ISO dates are fixed-width YYYY-MM-DD strings, so direct
+      // lexical comparison preserves chronological ordering without
+      // invoking locale collation for every comparison.
+      state.rows.sort((a, b) => {
+        const left = a.date_start || "";
+        const right = b.date_start || "";
+        return left < right ? 1 : left > right ? -1 : 0;
+      });
 
       state.page = 1;
       state.reach = null;
