@@ -160,14 +160,19 @@
   // FORMAT
   // =====================================
 
+  const HTML_ESCAPE_MAP = Object.freeze({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  });
+
   function safeText(value) {
-    return String(value ?? "").replace(/[&<>"']/g, char => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;"
-    }[char]));
+    return String(value ?? "").replace(
+      /[&<>"']/g,
+      char => HTML_ESCAPE_MAP[char]
+    );
   }
 
   // Reuse Intl formatters: constructing them for every table cell is costly.
@@ -177,6 +182,12 @@
   const compactNumberFormatter = new Intl.NumberFormat("vi-VN", {
     notation: "compact",
     maximumFractionDigits: 1
+  });
+  const percentFormatter = new Intl.NumberFormat("vi-VN", {
+    maximumFractionDigits: 2
+  });
+  const decimalFormatter = new Intl.NumberFormat("vi-VN", {
+    maximumFractionDigits: 2
   });
   const moneyFormatters = new Map();
 
@@ -2310,14 +2321,10 @@ function renderCalendar() {
     if (value === null || value === undefined || value === "") return "—";
     if (MONEY_METRIC_KEYS.has(key)) return fmtMoney(value, currency);
     if (PERCENT_METRIC_KEYS.has(key)) {
-      return Number(value).toLocaleString("vi-VN", {
-        maximumFractionDigits: 2
-      }) + "%";
+      return percentFormatter.format(Number(value)) + "%";
     }
     if (DECIMAL_METRIC_KEYS.has(key)) {
-      return Number(value).toLocaleString("vi-VN", {
-        maximumFractionDigits: 2
-      });
+      return decimalFormatter.format(Number(value));
     }
     return fmtNumber(value);
   }
