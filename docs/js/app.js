@@ -600,6 +600,23 @@
   // ACCOUNT PICKER
   // =====================================
 
+  // Account objects remain stable between picker searches. Cache normalized
+  // search fields so each keystroke only performs substring checks.
+  const accountSearchValuesCache = new WeakMap();
+
+  function getAccountSearchValues(account) {
+    let cached = accountSearchValuesCache.get(account);
+    if (cached) return cached;
+
+    cached = {
+      id: normalizeAccountId(account.account_id),
+      name: String(account.name || "").toLocaleLowerCase("vi"),
+      idSearch: String(account.account_id || "").toLowerCase()
+    };
+    accountSearchValuesCache.set(account, cached);
+    return cached;
+  }
+
   function renderAccountPicker(keyword = "") {
     const list = $("accountDropdownList");
     if (!list) return;
@@ -608,13 +625,9 @@
     const isDashboard = state.viewMode === "dashboard";
 
     const accounts = state.accounts.filter(account => {
-      const name = String(account.name || "")
-        .toLocaleLowerCase("vi");
-
-      const id = String(account.account_id || "")
-        .toLowerCase();
-
-      return name.includes(query) || id.includes(query);
+      const search = getAccountSearchValues(account);
+      return search.name.includes(query) ||
+        search.idSearch.includes(query);
     });
 
     let html = "";
@@ -641,15 +654,16 @@
         </div>
       `;
     } else {
+      const selectedManagerId = normalizeAccountId(
+        state.selectedManagerAccountId
+      );
       html += accounts.map(account => {
-        const id = normalizeAccountId(account.account_id);
+        const id = getAccountSearchValues(account).id;
 
         const active = isDashboard
           ? state.accountScope === "all" ||
             state.selectedAccountIds.has(id)
-          : id === normalizeAccountId(
-              state.selectedManagerAccountId
-            );
+          : id === selectedManagerId;
 
         return `
           <button
