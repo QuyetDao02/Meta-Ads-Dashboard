@@ -2178,12 +2178,18 @@ function renderCalendar() {
     "video_p100_watched_actions"
   ]);
 
-  function ensureVideoMetricSummary(row, summary) {
-    if (summary.videoSummaryReady) return summary;
+  function ensureVideoMetricSummary(row, summary, requestedKey) {
+    const keys = summary.videoSummaryReady
+      ? new Set([requestedKey])
+      : new Set([...VIDEO_METRIC_KEYS, requestedKey]);
 
     const sources = row._source_rows || [row];
     for (const source of sources) {
-      for (const key of VIDEO_METRIC_KEYS) {
+      for (const key of keys) {
+        if (summary.videoFound.has(key) || summary.videoTotals.has(key)) {
+          continue;
+        }
+
         const values = source.raw_insights?.[key] || source[key] || [];
         if (!Array.isArray(values)) continue;
 
@@ -2255,10 +2261,10 @@ function renderCalendar() {
     if (key === "cpm") return row.impressions ? row.spend / row.impressions * 1000 : null;
     if (key === "cost_per_thruplay") return row.cost_per_thruplay ?? null;
     if (key.startsWith("video_")) {
-      if (!VIDEO_METRIC_KEYS.has(key)) return null;
       const summary = ensureVideoMetricSummary(
         row,
-        getSourceMetricSummary(row)
+        getSourceMetricSummary(row),
+        key
       );
       return summary.videoFound.has(key)
         ? (summary.videoTotals.get(key) || 0)
