@@ -2014,11 +2014,17 @@ function renderCalendar() {
   ];
 
   function aggregateByObject(rows, alreadyFiltered = false) {
+    const activeAccounts = alreadyFiltered ? null : getActiveAccounts();
+    const activeAccountIds = alreadyFiltered
+      ? null
+      : new Set(
+          activeAccounts.map(account =>
+            normalizeAccountId(account.account_id)
+          )
+        );
     const activeAccountKey = alreadyFiltered
       ? ""
-      : getActiveAccounts()
-          .map(account => normalizeAccountId(account.account_id))
-          .join("|");
+      : [...activeAccountIds].join("|");
     const cached = state.aggregateCache;
 
     if (
@@ -2030,12 +2036,16 @@ function renderCalendar() {
       return cached.value;
     }
 
-    const selectedRows = alreadyFiltered
-      ? rows
-      : filterRowsBySelectedAccount(rows);
     const groups = new Map();
 
-    for (const row of selectedRows) {
+    // Filter account scope during grouping to avoid allocating a second
+    // array containing every selected row.
+    for (const row of rows) {
+      if (
+        !row ||
+        (!alreadyFiltered &&
+          !activeAccountIds.has(normalizeAccountId(row.account_id)))
+      ) continue;
       if (!row || row.level !== state.level) continue;
 
       const accountId = normalizeAccountId(row.account_id);
