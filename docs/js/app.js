@@ -2140,7 +2140,10 @@ function renderCalendar() {
       spend: 0,
       outboundClicks: 0,
       actionTotals: new Map(),
-      actionFound: new Set()
+      actionFound: new Set(),
+      videoTotals: new Map(),
+      videoFound: new Set(),
+      videoSummaryReady: false
     };
 
     for (const source of sources) {
@@ -2162,6 +2165,38 @@ function renderCalendar() {
     }
 
     sourceMetricSummaryCache.set(row, summary);
+    return summary;
+  }
+
+  const VIDEO_METRIC_KEYS = new Set([
+    "video_play_actions",
+    "video_30_sec_watched_actions",
+    "video_p25_watched_actions",
+    "video_p50_watched_actions",
+    "video_p75_watched_actions",
+    "video_p95_watched_actions",
+    "video_p100_watched_actions"
+  ]);
+
+  function ensureVideoMetricSummary(row, summary) {
+    if (summary.videoSummaryReady) return summary;
+
+    const sources = row._source_rows || [row];
+    for (const source of sources) {
+      for (const key of VIDEO_METRIC_KEYS) {
+        const values = source.raw_insights?.[key] || source[key] || [];
+        if (!Array.isArray(values)) continue;
+
+        summary.videoFound.add(key);
+        let total = summary.videoTotals.get(key) || 0;
+        for (const item of values) {
+          total += Number(item.value) || 0;
+        }
+        summary.videoTotals.set(key, total);
+      }
+    }
+
+    summary.videoSummaryReady = true;
     return summary;
   }
 
@@ -2220,9 +2255,14 @@ function renderCalendar() {
     if (key === "cpm") return row.impressions ? row.spend / row.impressions * 1000 : null;
     if (key === "cost_per_thruplay") return row.cost_per_thruplay ?? null;
     if (key.startsWith("video_")) {
-      let total=0,found=false;
-      for (const source of sources) { const values=source.raw_insights?.[key]||source[key]||[]; if(Array.isArray(values)) for(const item of values){total+=Number(item.value)||0;found=true;} }
-      return found?total:null;
+      if (!VIDEO_METRIC_KEYS.has(key)) return null;
+      const summary = ensureVideoMetricSummary(
+        row,
+        getSourceMetricSummary(row)
+      );
+      return summary.videoFound.has(key)
+        ? (summary.videoTotals.get(key) || 0)
+        : null;
     }
     if (RANKING_METRIC_KEYS.has(key)) {
       let value;
