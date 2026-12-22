@@ -2292,8 +2292,36 @@ function renderCalendar() {
   let activeCustomColumns = null;
   let editingColumnKeys = [];
   let editingPresetName = "";
-  function readCustomPresets(){try{return JSON.parse(localStorage.getItem(COLUMN_PRESET_STORE)||"[]").filter(x=>x&&x.name&&Array.isArray(x.columns));}catch(_){return [];}}
-  function writeCustomPresets(items){localStorage.setItem(COLUMN_PRESET_STORE,JSON.stringify(items));}
+  let customPresetsCache = null;
+
+  function readCustomPresets() {
+    if (customPresetsCache !== null) return customPresetsCache;
+    try {
+      const parsed = JSON.parse(
+        localStorage.getItem(COLUMN_PRESET_STORE) || "[]"
+      );
+      customPresetsCache = Array.isArray(parsed)
+        ? parsed.filter(item =>
+            item && item.name && Array.isArray(item.columns)
+          )
+        : [];
+    } catch (_) {
+      customPresetsCache = [];
+    }
+    return customPresetsCache;
+  }
+
+  function writeCustomPresets(items) {
+    const next = Array.isArray(items) ? items : [];
+    localStorage.setItem(COLUMN_PRESET_STORE, JSON.stringify(next));
+    customPresetsCache = next;
+  }
+
+  window.addEventListener("storage", event => {
+    if (event.key === COLUMN_PRESET_STORE) {
+      customPresetsCache = null;
+    }
+  });
   function openColumnEditor(){
     const presets=readCustomPresets();
     const activeName=$("columnPreset").value;
