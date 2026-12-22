@@ -92,6 +92,24 @@ class LoadMonthPayloadTests(unittest.TestCase):
 
 
 
+class MergeDictFastPathTests(unittest.TestCase):
+
+    def test_empty_old_dict_skips_top_level_none_and_copies_nested_values(self):
+        incoming = {
+            "keep": {"value": 0, "nested_none": None},
+            "skip": None,
+        }
+
+        merged = storage._merge_dict({}, incoming)
+        merged["keep"]["value"] = 99
+
+        self.assertEqual(merged, {
+            "keep": {"value": 99, "nested_none": None},
+        })
+        self.assertEqual(incoming["keep"]["value"], 0)
+        self.assertIn("skip", incoming)
+
+
 class UpdateAdsCountingTests(unittest.TestCase):
 
     def test_preserved_count_excludes_updated_and_inserted_rows(self):
