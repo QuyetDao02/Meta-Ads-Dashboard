@@ -2454,12 +2454,15 @@ function renderCalendar() {
     // active-account Set and scanning every source row a second time.
     const sourceRows = aggregateByObject(state.rows, true);
 
-    const rows = sourceRows.filter(row =>
-      !query ||
-      getTableSearchValues(row, state.level).some(value =>
-        value.includes(query)
-      )
-    );
+    // When search is empty, use the cached aggregate array directly instead
+    // of allocating a same-size filtered copy on every table render.
+    const rows = query
+      ? sourceRows.filter(row =>
+          getTableSearchValues(row, state.level).some(value =>
+            value.includes(query)
+          )
+        )
+      : sourceRows;
 
     state.filteredRows = rows;
 
