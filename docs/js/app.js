@@ -241,30 +241,6 @@
   const MESSAGE_ACTION_PRIORITY_SET = new Set(MESSAGE_ACTION_PRIORITY);
   const LEAD_ACTION_PRIORITY_SET = new Set(LEAD_ACTION_PRIORITY);
 
-  function getPreferredActionValue(actions, priorities, prioritySet) {
-    if (!Array.isArray(actions)) return null;
-
-    const totals = new Map();
-
-    for (const item of actions) {
-      if (!item || !prioritySet.has(item.action_type)) continue;
-
-      const actionType = item.action_type;
-      totals.set(
-        actionType,
-        (totals.get(actionType) || 0) + (Number(item.value) || 0)
-      );
-    }
-
-    for (const actionType of priorities) {
-      if (totals.has(actionType)) {
-        return totals.get(actionType);
-      }
-    }
-
-    return null;
-  }
-
   function getPreferredActionValues(actions) {
     if (!Array.isArray(actions)) {
       return { results: null, lead_results: null };
@@ -335,24 +311,10 @@
 
   function getMetricValue(row, field) {
     if (field === "results" || field === "message_results") {
-      const actionValue = getPreferredActionValue(
-        row?.raw_insights?.actions,
-        MESSAGE_ACTION_PRIORITY,
-        MESSAGE_ACTION_PRIORITY_SET
-      );
-      return actionValue === null
-        ? (Number(row?.message_results ?? row?.results) || 0)
-        : actionValue;
+      return getMetricValues(row).results;
     }
     if (field === "lead_results") {
-      const actionValue = getPreferredActionValue(
-        row?.raw_insights?.actions,
-        LEAD_ACTION_PRIORITY,
-        LEAD_ACTION_PRIORITY_SET
-      );
-      return actionValue === null
-        ? (Number(row?.lead_results) || 0)
-        : actionValue;
+      return getMetricValues(row).lead_results;
     }
     return Number(row?.[field]) || 0;
   }
