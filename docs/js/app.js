@@ -2149,6 +2149,46 @@ function renderCalendar() {
   // Cache derived table metrics per aggregated row. A row is rebuilt when data or
   // hierarchy changes, so the WeakMap cannot retain stale values across renders.
   const tableMetricCache = new WeakMap();
+  const sourceMetricSummaryCache = new WeakMap();
+
+  // Several derived columns need the same totals from the underlying daily rows.
+  // Build those totals once per aggregated row instead of rescanning _source_rows
+  // independently for every column.
+  function getSourceMetricSummary(row) {
+    let summary = sourceMetricSummaryCache.get(row);
+    if (summary) return summary;
+
+    const sources = row._source_rows || [row];
+    summary = {
+      inlineLinkClicks: 0,
+      impressions: 0,
+      spend: 0,
+      outboundClicks: 0,
+      actionTotals: new Map(),
+      actionFound: new Set()
+    };
+
+    for (const source of sources) {
+      summary.inlineLinkClicks += Number(source.inline_link_clicks) || 0;
+      summary.impressions += Number(source.impressions) || 0;
+      summary.spend += Number(source.spend) || 0;
+      summary.outboundClicks += Number(source.outbound_clicks) || 0;
+
+      const actions = source.raw_insights?.actions || source.actions || [];
+      for (const action of actions) {
+        if (!action || action.action_type == null) continue;
+        const type = action.action_type;
+        summary.actionFound.add(type);
+        summary.actionTotals.set(
+          type,
+          (summary.actionTotals.get(type) || 0) + (Number(action.value) || 0)
+        );
+      }
+    }
+
+    sourceMetricSummaryCache.set(row, summary);
+    return summary;
+  }
 
   function tableMetricValue(row, key) {
     if (!row || typeof row !== "object") return null;
@@ -2166,31 +2206,43 @@ function renderCalendar() {
   function computeTableMetricValue(row, key) {
     const sources = row._source_rows || [row];
     // Tính CTR/CPC liên kết trên tổng dữ liệu gốc để đúng khi cộng dồn nhiều ngày.
-    if (key === "inline_link_click_ctr") {
-      const clicks = sources.reduce((sum,x)=>sum+(Number(x.inline_link_clicks)||0),0);
-      const impressions = sources.reduce((sum,x)=>sum+(Number(x.impressions)||0),0);
-      return impressions > 0 ? clicks / impressions * 100 : null;
-    }
-    if (key === "cost_per_inline_link_click") {
-      const spend = sources.reduce((sum,x)=>sum+(Number(x.spend)||0),0);
-      const clicks = sources.reduce((sum,x)=>sum+(Number(x.inline_link_clicks)||0),0);
-      return clicks > 0 ? spend / clicks : null;
-    }
-    if (key.startsWith("action:")) {
-      const type = key.slice(7);
-      let total = 0, found = false;
-      for (const source of sources) {
-        const actions = source.raw_insights?.actions || source.actions || [];
-        for (const action of actions) if (action.action_type === type) { total += Number(action.value) || 0; found = true; }
+    if (
+      key === "inline_link_click_ctr" ||
+      key === "cost_per_inline_link_click" ||
+      key.startsWith("action:") ||
+      key === "outbound_clicks_ctr" ||
+      key === "cost_per_outbound_click"
+    ) {
+      const summary = getSourceMetricSummary(row);
+      if (key === "inline_link_click_ctr") {
+        return summary.impressions > 0
+          ? summary.inlineLinkClicks / summary.impressions * 100
+          : null;
       }
-      return found ? total : null;
+      if (key === "cost_per_inline_link_click") {
+        return summary.inlineLinkClicks > 0
+          ? summary.spend / summary.inlineLinkClicks
+          : null;
+      }
+      if (key.startsWith("action:")) {
+        const type = key.slice(7);
+        return summary.actionFound.has(type)
+          ? summary.actionTotals.get(type) || 0
+          : null;
+      }
+      if (key === "outbound_clicks_ctr") {
+        return row.impressions
+          ? summary.outboundClicks / row.impressions * 100
+          : null;
+      }
+      return summary.outboundClicks
+        ? row.spend / summary.outboundClicks
+        : null;
     }
     if (key === "results" || key === "lead_results" || key === "reach" || key === "frequency") return row[key] ?? null;
     if (key === "ctr") return row.impressions ? row.clicks / row.impressions * 100 : null;
     if (key === "cpc") return row.clicks ? row.spend / row.clicks : null;
     if (key === "cpm") return row.impressions ? row.spend / row.impressions * 1000 : null;
-    if (key === "outbound_clicks_ctr") { const n=sources.reduce((s,x)=>s+(Number(x.outbound_clicks)||0),0); return row.impressions ? n/row.impressions*100 : null; }
-    if (key === "cost_per_outbound_click") { const n=sources.reduce((s,x)=>s+(Number(x.outbound_clicks)||0),0); return n ? row.spend/n : null; }
     if (key === "cost_per_thruplay") return row.cost_per_thruplay ?? null;
     if (key.startsWith("video_")) {
       let total=0,found=false;
