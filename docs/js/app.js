@@ -1540,22 +1540,28 @@ function renderCalendar() {
   // OBJECT ID
   // =====================================
 
+  // Insight rows are immutable after loading. Cache the object ID because
+  // record-key creation and object aggregation both resolve it repeatedly.
+  const rowObjectIdCache = new WeakMap();
+
   function getObjectId(row) {
-    if (!row) return "";
+    if (!row || typeof row !== "object") return "";
+
+    let objectId = rowObjectIdCache.get(row);
+    if (objectId !== undefined) return objectId;
 
     if (row.level === "campaign") {
-      return String(row.campaign_id || "").trim();
+      objectId = String(row.campaign_id || "").trim();
+    } else if (row.level === "adset") {
+      objectId = String(row.adset_id || "").trim();
+    } else if (row.level === "ad") {
+      objectId = String(row.ad_id || "").trim();
+    } else {
+      objectId = "";
     }
 
-    if (row.level === "adset") {
-      return String(row.adset_id || "").trim();
-    }
-
-    if (row.level === "ad") {
-      return String(row.ad_id || "").trim();
-    }
-
-    return "";
+    rowObjectIdCache.set(row, objectId);
+    return objectId;
   }
 
   function recordKey(row) {
@@ -2050,12 +2056,12 @@ function renderCalendar() {
     // Filter account scope during grouping to avoid allocating a second
     // array containing every selected row.
     for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
       if (
-        !row ||
-        (!alreadyFiltered &&
-          !activeAccountIds.has(normalizeAccountId(row.account_id)))
+        !alreadyFiltered &&
+        !activeAccountIds.has(getRowAccountId(row))
       ) continue;
-      if (!row || row.level !== state.level) continue;
+      if (row.level !== state.level) continue;
 
       const accountId = getRowAccountId(row);
       const objectId = getObjectId(row);
