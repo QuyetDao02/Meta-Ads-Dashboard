@@ -196,6 +196,44 @@ class UpdateAdsCountingTests(unittest.TestCase):
 
 
 
+class UpdateAdsEmptyResponseTests(unittest.TestCase):
+
+    def test_empty_meta_response_does_not_rewrite_existing_month(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            month_dir = os.path.join(temp_dir, "123456")
+            os.makedirs(month_dir)
+            path = os.path.join(month_dir, "2026-12.json")
+            original = (
+                b'{"account_id":"123456","month":"2026-12",'
+                b'"updated_at":"keep-this-value","data":['
+                b'{"account_id":"123456","level":"campaign",'
+                b'"object_id":"campaign-1","date_start":"2026-12-02",'
+                b'"date_stop":"2026-12-02","spend":0}]}'
+            )
+            with open(path, "wb") as file:
+                file.write(original)
+
+            with (
+                patch.object(storage, "ADS_DATA_DIR", temp_dir),
+                patch.object(storage, "_atomic_write_many") as write_many,
+            ):
+                stats = storage.update_ads(
+                    account={"account_id": "123456"},
+                    new_rows=[],
+                    since="2026-12-01",
+                    until="2026-12-07",
+                    level="campaign",
+                )
+
+            write_many.assert_not_called()
+            with open(path, "rb") as file:
+                self.assertEqual(file.read(), original)
+
+            self.assertEqual(stats["months_written"], 0)
+            self.assertEqual(stats["received"], 0)
+            self.assertEqual(stats["preserved"], 1)
+
+
 class UpdateAdsOrderingTests(unittest.TestCase):
 
     def test_updates_keep_existing_sorted_order(self):
