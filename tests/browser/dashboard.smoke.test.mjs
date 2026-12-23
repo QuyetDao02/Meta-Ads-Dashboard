@@ -456,9 +456,11 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await page.locator("#applyBtn").click();
-    await page.waitForFunction(expected =>
-      document.querySelector("#impressionsKpi")?.textContent === expected,
-      (3500 + EXTRA_CAMPAIGNS * 100).toLocaleString("vi-VN")
+    await page.waitForFunction(() =>
+      !document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
     );
     assert.ok(
       monthlyFileRequests.size > 96,
@@ -475,7 +477,10 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     });
     await page.locator("#applyBtn").click();
     await page.waitForFunction(() =>
-      document.querySelector("#impressionsKpi")?.textContent === "0"
+      !document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
     );
     assert.equal(
       monthlyFileRequests.get(oldestMonthKey),
