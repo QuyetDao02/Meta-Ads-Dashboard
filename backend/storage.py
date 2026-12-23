@@ -283,6 +283,14 @@ def _atomic_write_many(
     khôi phục các file đã thay thế trước đó.
     """
 
+    # A single os.replace is already atomic: if staging or replacement
+    # fails, the previous destination remains intact. Avoid copying the
+    # entire existing monthly JSON to a rollback file for this common path.
+    if len(items) == 1:
+        path, data = items[0]
+        _atomic_write_json(path, data)
+        return
+
     staged = []
     replaced = []
 
