@@ -6,14 +6,13 @@
  * monthly cache evicts older payload files. The candidate keeps only small
  * per-file KPI/chart summaries and the same bounded monthly cache.
  *
- * Node must run with --expose-gc. The benchmark uses 134 accounts,
- * 50 campaigns/account, and 90 days (603,000 daily rows).
+ * Node must run with --expose-gc. This script starts isolated child processes
+ * for each scenario so the V8 heap from the first measurement cannot distort
+ * the second measurement.
  */
 import assert from "node:assert/strict";
-
-if (typeof global.gc !== "function") {
-  throw new Error("Run this benchmark with node --expose-gc");
-}
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const ACCOUNTS = 134;
 const CAMPAIGNS_PER_ACCOUNT = 50;
@@ -270,57 +269,110 @@ function collectGarbage() {
   for (let i = 0; i < 3; i++) global.gc();
 }
 
-collectGarbage();
-const referenceBaseline = process.memoryUsage().heapUsed;
-let reference = runReferenceRetention();
-collectGarbage();
-const referenceHeap = process.memoryUsage().heapUsed;
-const referenceRetainedBytes = referenceHeap - referenceBaseline;
-const referenceSummary = summarizeRows(reference.stateRows);
-const referenceSnapshot = summarySnapshot(referenceSummary);
-const referenceRows = reference.stateRows.length;
-const referenceCacheRows = reference.cacheRowCount;
+function runChild(mode) {
+  collectGarbage();
+  const baseline = process.memoryUsage().heapUsed;
 
-reference = null;
-collectGarbage();
+  if (mode === "reference") {
+    const retained = runReferenceRetention();
+    collectGarbage();
+    const retainedHeapBytes = process.memoryUsage().heapUsed - baseline;
+    const snapshot = summarySnapshot(summarizeRows(retained.stateRows));
+    return {
+      mode,
+      retainedHeapBytes,
+      sourceRows: retained.sourceRows,
+      retainedStateRows: retained.stateRows.length,
+      cacheFiles: retained.cache.size,
+      cacheRows: retained.cacheRowCount,
+      snapshot
+    };
+  }
 
-const summaryBaseline = process.memoryUsage().heapUsed;
-let summarized = runSummaryRetention();
-collectGarbage();
-const summaryHeap = process.memoryUsage().heapUsed;
-const summarizedRetainedBytes = summaryHeap - summaryBaseline;
-const summarizedSnapshot = summarySnapshot(summarized.summary);
+  const retained = runSummaryRetention();
+  collectGarbage();
+  const retainedHeapBytes = process.memoryUsage().heapUsed - baseline;
+  return {
+    mode: "summary",
+    retainedHeapBytes,
+    sourceRows: retained.sourceRows,
+    retainedStateRows: 0,
+    cacheFiles: retained.cache.size,
+    cacheRows: retained.cacheRowCount,
+    snapshot: summarySnapshot(retained.summary)
+  };
+}
 
-assert.deepEqual(
-  summarizedSnapshot,
-  referenceSnapshot,
-  "summary-only path must match source-row KPI and daily chart results"
-);
-assert.equal(summarized.sourceRows, referenceRows);
-assert.equal(summarized.cacheRowCount, referenceCacheRows);
+function runIsolatedChild(mode) {
+  const child = spawnSync(
+    process.execPath,
+    ["--expose-gc", fileURLToPath(import.meta.url), "--measure=" + mode],
+    {
+      encoding: "utf8",
+      maxBuffer: 8 * 1024 * 1024
+    }
+  );
+  if (child.error) throw child.error;
+  if (child.status !== 0) {
+    throw new Error(
+      "Retention benchmark child failed (" + mode + "):\n" +
+      (child.stderr || child.stdout || "no child output")
+    );
+  }
+  return JSON.parse(child.stdout);
+}
 
-const reduction = referenceRetainedBytes > 0
-  ? (1 - summarizedRetainedBytes / referenceRetainedBytes) * 100
-  : 0;
+const measureArg = process.argv.find(arg => arg.startsWith("--measure="));
+if (measureArg) {
+  if (typeof global.gc !== "function") {
+    throw new Error("Run this benchmark with --expose-gc");
+  }
+  const mode = measureArg.slice("--measure=".length);
+  if (mode !== "reference" && mode !== "summary") {
+    throw new Error("Unknown benchmark mode: " + mode);
+  }
+  console.log(JSON.stringify(runChild(mode)));
+} else {
+  const reference = runIsolatedChild("reference");
+  const summarized = runIsolatedChild("summary");
 
-console.log(JSON.stringify({
-  benchmark: "dashboard_daily_row_retention",
-  source_rows: referenceRows,
-  accounts: ACCOUNTS,
-  campaigns_per_account: CAMPAIGNS_PER_ACCOUNT,
-  days: DAYS,
-  monthly_files: ACCOUNTS * MONTHS,
-  cached_files_after_load: summarized.cache.size,
-  cached_rows_after_load: summarized.cacheRowCount,
-  retained_state_rows: {
-    reference: referenceRows,
-    summarized: 0
-  },
-  retained_heap_bytes_after_gc: {
-    reference_state_rows: referenceRetainedBytes,
-    summarized_metrics_only: summarizedRetainedBytes
-  },
-  retained_heap_reduction_percent: Number(reduction.toFixed(1)),
-  equality: "Exact KPI totals, currencies, dates, daily spend series, and daily result series.",
-  scope_note: "Synthetic Node heap-retention model using --expose-gc. Models the same 96-file/100,000-row LRU cache in both paths; excludes browser DOM/Chart.js objects, network buffers, and live production data."
-}, null, 2));
+  assert.deepEqual(
+    summarized.snapshot,
+    reference.snapshot,
+    "summary-only path must match source-row KPI and daily chart results"
+  );
+  assert.equal(summarized.sourceRows, reference.sourceRows);
+  assert.equal(summarized.cacheRows, reference.cacheRows);
+  assert.equal(summarized.cacheFiles, reference.cacheFiles);
+  assert.equal(reference.sourceRows, ACCOUNTS * CAMPAIGNS_PER_ACCOUNT * DAYS);
+  assert.equal(reference.retainedStateRows, reference.sourceRows);
+  assert.equal(summarized.retainedStateRows, 0);
+  assert.ok(reference.retainedHeapBytes > 0);
+  assert.ok(summarized.retainedHeapBytes > 0);
+
+  const reduction = (
+    1 - summarized.retainedHeapBytes / reference.retainedHeapBytes
+  ) * 100;
+
+  console.log(JSON.stringify({
+    benchmark: "dashboard_daily_row_retention",
+    source_rows: reference.sourceRows,
+    accounts: ACCOUNTS,
+    campaigns_per_account: CAMPAIGNS_PER_ACCOUNT,
+    days: DAYS,
+    monthly_files: ACCOUNTS * MONTHS,
+    cached_files_after_load: summarized.cacheFiles,
+    cached_rows_after_load: summarized.cacheRows,
+    retained_state_rows: {
+      reference: reference.retainedStateRows,
+      summarized: summarized.retainedStateRows
+    },
+    retained_heap_bytes_after_gc: {
+      reference_state_rows: reference.retainedHeapBytes,
+      summarized_metrics_only: summarized.retainedHeapBytes
+    },
+    retained_heap_reduction_percent: Number(reduction.toFixed(1)),
+    equality: "Exact KPI totals, currencies, dates, daily spend series, and daily result series.",
+    scope_note: "Synthetic Node heap-retention comparison in isolated --expose-gc processes. Both paths use the same 96-file/100,000-row LRU cache. Excludes browser DOM/Chart.js objects, network buffers, and live production data."
+  }, null, 2));
+}
