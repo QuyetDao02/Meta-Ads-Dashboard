@@ -71,6 +71,9 @@ jobs:
       - name: Benchmark dashboard loading deduplication (134 accounts, 90 days)
         run: node tests/benchmarks/load_rows_dedupe.mjs
 
+      - name: Benchmark dashboard KPI and chart aggregation (134 accounts, 90 days)
+        run: node tests/benchmarks/dashboard_metrics.mjs
+
       - name: Check JavaScript syntax
         run: node --check docs/js/app.js
 

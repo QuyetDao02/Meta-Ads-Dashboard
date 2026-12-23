@@ -416,6 +416,17 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       ["2026-12-01", "2026-12-02"],
       "dashboard charts must keep chronological date labels"
     );
+    const dailyResultValues = await page.evaluate(() =>
+      window.__chartConfigs
+        .filter(config => config.type === "bar")
+        .at(-1)
+        .data.datasets[0].data
+    );
+    assert.deepEqual(
+      dailyResultValues,
+      [21, 3],
+      "the combined KPI/chart pass must preserve per-day result totals"
+    );
     await page.waitForFunction(() =>
       document.querySelector("#reachKpi")?.textContent === "555"
     );

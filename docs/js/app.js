@@ -1897,23 +1897,95 @@ function renderCalendar() {
     return groups;
   }
 
-  function renderKPIs(rows) {
-    // Aggregate all additive KPI values in one pass over the selected rows.
+  // Dashboard KPIs and charts consume the same daily source rows. Collect
+  // both summaries together so a full-range dashboard refresh scans each row
+  // once instead of doing one pass for KPIs and another for chart series.
+  function collectDashboardMetrics(rows) {
     const spend = {};
     let impressions = 0;
     let clicks = 0;
     let results = 0;
     let leads = 0;
 
+    const dateSet = new Set();
+    const currencySet = new Set();
+    const spendByCurrencyDate = new Map();
+    const resultsByDate = new Map();
+
     for (const row of rows) {
       const currency = row.account_currency || "UNKNOWN";
+      const date = row.date_start;
+      const spendValue = Number(row.spend) || 0;
+      const actionMetrics = getMetricValues(row);
+
       spend[currency] =
-        (spend[currency] || 0) + (Number(row.spend) || 0);
+        (spend[currency] || 0) + spendValue;
       impressions += Number(row.impressions) || 0;
       clicks += Number(row.clicks) || 0;
-      const actionMetrics = getMetricValues(row);
       results += actionMetrics.results;
       leads += actionMetrics.lead_results;
+
+      dateSet.add(date);
+      currencySet.add(currency);
+      resultsByDate.set(
+        date,
+        (resultsByDate.get(date) || 0) + actionMetrics.results
+      );
+
+      if (!date) continue;
+
+      let dailyTotals = spendByCurrencyDate.get(currency);
+      if (!dailyTotals) {
+        dailyTotals = new Map();
+        spendByCurrencyDate.set(currency, dailyTotals);
+      }
+      dailyTotals.set(
+        date,
+        (dailyTotals.get(date) || 0) + spendValue
+      );
+    }
+
+    return {
+      spend,
+      impressions,
+      clicks,
+      results,
+      leads,
+      dateSet,
+      currencySet,
+      spendByCurrencyDate,
+      resultsByDate
+    };
+  }
+
+  function renderKPIs(rows, summary = null) {
+    let spend;
+    let impressions;
+    let clicks;
+    let results;
+    let leads;
+
+    if (summary) {
+      ({ spend, impressions, clicks, results, leads } = summary);
+    } else {
+      // Reach may finish after the dashboard is first rendered. Keep this
+      // standalone KPI path for that lightweight follow-up refresh.
+      spend = {};
+      impressions = 0;
+      clicks = 0;
+      results = 0;
+      leads = 0;
+
+      for (const row of rows) {
+        const currency = row.account_currency || "UNKNOWN";
+        spend[currency] =
+          (spend[currency] || 0) + (Number(row.spend) || 0);
+        impressions += Number(row.impressions) || 0;
+        clicks += Number(row.clicks) || 0;
+        const actionMetrics = getMetricValues(row);
+        results += actionMetrics.results;
+        leads += actionMetrics.lead_results;
+      }
     }
 
     const spendEl = $("spendKpis");
@@ -1964,40 +2036,18 @@ function renderCalendar() {
     }
   }
 
-  function drawCharts(rows) {
-    // renderDashboard passes the already-filtered rows.
-    const selectedRows = rows;
+  function drawCharts(rows, summary = null) {
+    // renderDashboard supplies the KPI+chart summary from the shared row pass.
+    // Keep a fallback for any standalone chart refresh.
+    const metrics = summary || collectDashboardMetrics(rows);
+    const {
+      dateSet,
+      currencySet,
+      spendByCurrencyDate,
+      resultsByDate
+    } = metrics;
 
     destroyCharts();
-
-    // Collect chart dimensions and spend totals together in one row pass.
-    const dateSet = new Set();
-    const currencySet = new Set();
-    const spendByCurrencyDate = new Map();
-    const resultsByDate = new Map();
-
-    for (const row of selectedRows) {
-      const currency = row.account_currency || "UNKNOWN";
-      const date = row.date_start;
-
-      dateSet.add(date);
-      currencySet.add(currency);
-      resultsByDate.set(
-        date,
-        (resultsByDate.get(date) || 0) + getMetricValue(row, "results")
-      );
-      if (!date) continue;
-
-      let dailyTotals = spendByCurrencyDate.get(currency);
-      if (!dailyTotals) {
-        dailyTotals = new Map();
-        spendByCurrencyDate.set(currency, dailyTotals);
-      }
-      dailyTotals.set(
-        date,
-        (dailyTotals.get(date) || 0) + (Number(row.spend) || 0)
-      );
-    }
 
     const dates = [...dateSet].sort();
     const currencies = [...currencySet].sort();
@@ -2975,8 +3025,6 @@ function renderCalendar() {
 
     syncManagerNav();
 
-    renderKPIs(rows);
-
     $("chartGrid").classList.toggle("hidden", isManager);
 
     const tablePanel = document.querySelector(".table-panel");
@@ -2988,6 +3036,8 @@ function renderCalendar() {
     $("managerModeHint").classList.toggle("hidden", !isManager);
 
     if (isManager) {
+      renderKPIs(rows);
+
       $("tableTitle").textContent =
         "Hiệu quả cộng dồn theo đối tượng";
 
@@ -2996,7 +3046,9 @@ function renderCalendar() {
       // pagination, search, preset changes and column reorders reuse it.
       renderTable();
     } else {
-      drawCharts(rows);
+      const metrics = collectDashboardMetrics(rows);
+      renderKPIs(rows, metrics);
+      drawCharts(rows, metrics);
     }
   }
 
