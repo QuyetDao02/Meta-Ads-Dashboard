@@ -1103,6 +1103,199 @@ def _iter_month_payload_rows_from_text(
         raise RuntimeError(f"Corrupted JSON file: {path}") from exc
 
 
+class _JSONStreamReader:
+    """Incremental JSON decoder that retains only a bounded input buffer."""
+
+    def __init__(self, source_file, chunk_size=64 * 1024):
+        if chunk_size < 1:
+            raise ValueError("chunk_size must be >= 1")
+        self.source_file = source_file
+        self.chunk_size = chunk_size
+        self.decoder = json.JSONDecoder()
+        self.buffer = ""
+        self.position = 0
+        self.eof = False
+
+    def _read_more(self):
+        # Discard already-decoded input before appending the next chunk.
+        if self.position:
+            self.buffer = self.buffer[self.position:]
+            self.position = 0
+
+        if self.eof:
+            return False
+
+        chunk = self.source_file.read(self.chunk_size)
+        if not chunk:
+            self.eof = True
+            return False
+
+        self.buffer += chunk
+        return True
+
+    def skip_whitespace(self):
+        while True:
+            while (
+                self.position < len(self.buffer)
+                and self.buffer[self.position] in " \\t\\r\\n"
+            ):
+                self.position += 1
+
+            if self.position < len(self.buffer):
+                return
+
+            if not self._read_more():
+                return
+
+    def peek(self):
+        self.skip_whitespace()
+        if self.position >= len(self.buffer):
+            return None
+        return self.buffer[self.position]
+
+    def consume(self, expected):
+        if self.peek() != expected:
+            raise ValueError(f"Expected JSON character {expected!r}")
+        self.position += 1
+
+    def decode(self):
+        self.skip_whitespace()
+
+        while True:
+            try:
+                value, end_position = self.decoder.raw_decode(
+                    self.buffer,
+                    self.position,
+                )
+            except json.JSONDecodeError:
+                if self._read_more():
+                    continue
+                raise
+
+            self.position = end_position
+            return value
+
+
+def _iter_month_payload_rows_from_stream(
+    source_file,
+    account_id: str,
+    month: str,
+    path: str,
+    chunk_size: int = 64 * 1024,
+):
+    """Decode a monthly payload's data array using bounded file-read chunks."""
+    reader = _JSONStreamReader(source_file, chunk_size=chunk_size)
+
+    try:
+        reader.consume("{")
+        payload_account = None
+        payload_month = None
+        data_seen = False
+
+        while reader.peek() != "}":
+            if reader.peek() is None:
+                raise RuntimeError(
+                    f"Invalid monthly JSON structure: {account_id}/{month}"
+                )
+
+            key = reader.decode()
+            if not isinstance(key, str):
+                raise RuntimeError(
+                    f"Invalid monthly JSON structure: {account_id}/{month}"
+                )
+
+            reader.consume(":")
+            if key == "data":
+                if data_seen or reader.peek() != "[":
+                    raise RuntimeError(
+                        f"Missing or invalid data array in {account_id}/{month}"
+                    )
+                data_seen = True
+                reader.consume("[")
+
+                if reader.peek() != "]":
+                    while True:
+                        row = reader.decode()
+                        if not isinstance(row, dict):
+                            raise RuntimeError(
+                                f"Invalid row at {account_id}/{month}"
+                            )
+                        yield row
+
+                        separator = reader.peek()
+                        if separator == ",":
+                            reader.consume(",")
+                            continue
+                        if separator == "]":
+                            break
+                        raise RuntimeError(
+                            f"Invalid monthly JSON structure: {account_id}/{month}"
+                        )
+
+                reader.consume("]")
+            else:
+                value = reader.decode()
+                if key == "account_id":
+                    payload_account = value
+                elif key == "month":
+                    payload_month = value
+
+            separator = reader.peek()
+            if separator == ",":
+                reader.consume(",")
+                continue
+            if separator == "}":
+                break
+            raise RuntimeError(
+                f"Invalid monthly JSON structure: {account_id}/{month}"
+            )
+
+        reader.consume("}")
+        if reader.peek() is not None:
+            raise RuntimeError(
+                f"Invalid monthly JSON structure: {account_id}/{month}"
+            )
+        if not data_seen:
+            raise RuntimeError(
+                f"Missing or invalid data array in {account_id}/{month}"
+            )
+
+        if payload_account is not None:
+            try:
+                payload_account = _normalize_account_id(payload_account)
+            except ValueError as exc:
+                raise RuntimeError(
+                    f"Invalid account ID inside {account_id}/{month}"
+                ) from exc
+            if payload_account != account_id:
+                raise RuntimeError(f"Account mismatch in {account_id}/{month}")
+
+        if payload_month is not None and payload_month != month:
+            raise RuntimeError(f"Month mismatch in {account_id}/{month}")
+
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"Corrupted JSON file: {path}") from exc
+
+
+def _iter_month_payload_rows_from_file(
+    path: str,
+    account_id: str,
+    month: str,
+    chunk_size: int = 64 * 1024,
+):
+    try:
+        with open(path, "r", encoding="utf-8") as source_file:
+            yield from _iter_month_payload_rows_from_stream(
+                source_file,
+                account_id,
+                month,
+                path,
+                chunk_size=chunk_size,
+            )
+    except OSError as exc:
+        raise RuntimeError(f"Cannot read JSON file: {path}") from exc
+
+
 def _record_sort_key(row: Dict[str, Any]) -> Tuple[Any, Any, Any]:
     return (
         row.get("date_start", ""),
@@ -1120,25 +1313,19 @@ def _stage_streamed_month_update(
     """Stream a large sorted month through a temp file without retaining old rows."""
     path = _account_month_file(account_id, month)
 
-    try:
-        with open(path, "r", encoding="utf-8") as source_file:
-            text = source_file.read()
-    except OSError as exc:
-        raise RuntimeError(f"Cannot read JSON file: {path}") from exc
-
-    incoming_items = sorted(
-        (
-            (_record_sort_key(row), key, row)
-            for key, row in incoming.items()
-        ),
-        key=lambda item: item[0],
+    # Keep only a sorted list of incoming row references. The previous
+    # tuple list also retained a sort-key tuple and a duplicate record-key
+    # string for every row throughout both merge passes.
+    incoming_rows = sorted(
+        incoming.values(),
+        key=_record_sort_key,
     )
 
     # First scan without creating an output file. The common incremental
     # case is an identical Meta response; avoid serializing an entire large
     # month to a temp file only to delete it after discovering there are no
-    # changes. If the first difference is found, the write pass below decodes
-    # the same in-memory JSON text again and stages the merged output.
+    # changes. If the first difference is found, the write pass below reopens
+    # the source and decodes it again using bounded input chunks.
     scan_unchanged = 0
     scan_preserved = 0
     scan_incoming_index = 0
@@ -1146,11 +1333,10 @@ def _stage_streamed_month_update(
     needs_write = False
 
     try:
-        for old_row in _iter_month_payload_rows_from_text(
-            text,
+        for old_row in _iter_month_payload_rows_from_file(
+            path,
             account_id,
             month,
-            path,
         ):
             old_key = make_record_key(old_row)
             if not old_key:
@@ -1169,8 +1355,11 @@ def _stage_streamed_month_update(
             scan_previous_sort_key = old_sort_key
 
             matched = False
-            while scan_incoming_index < len(incoming_items):
-                new_sort_key, new_key, new_row = incoming_items[scan_incoming_index]
+            while scan_incoming_index < len(incoming_rows):
+                new_row = incoming_rows[scan_incoming_index]
+                new_sort_key = _record_sort_key(new_row)
+                new_key = make_record_key(new_row)
+
                 if new_sort_key < old_sort_key:
                     # An incoming row must be inserted before this old row.
                     needs_write = True
@@ -1194,7 +1383,7 @@ def _stage_streamed_month_update(
             if not matched:
                 scan_preserved += 1
 
-        if scan_incoming_index < len(incoming_items):
+        if scan_incoming_index < len(incoming_rows):
             # There are incoming rows after the final old record, or the first
             # change was found before the scan reached the end.
             needs_write = True
@@ -1255,11 +1444,10 @@ def _stage_streamed_month_update(
             write_json_value(output_file, now)
             output_file.write(',"data":[')
 
-            for old_row in _iter_month_payload_rows_from_text(
-                text,
+            for old_row in _iter_month_payload_rows_from_file(
+                path,
                 account_id,
                 month,
-                path,
             ):
                 old_key = make_record_key(old_row)
                 if not old_key:
@@ -1279,8 +1467,10 @@ def _stage_streamed_month_update(
                 previous_old_sort_key = old_sort_key
 
                 matched = False
-                while incoming_index < len(incoming_items):
-                    new_sort_key, new_key, new_row = incoming_items[incoming_index]
+                while incoming_index < len(incoming_rows):
+                    new_row = incoming_rows[incoming_index]
+                    new_sort_key = _record_sort_key(new_row)
+                    new_key = make_record_key(new_row)
 
                     if new_sort_key < old_sort_key:
                         write_output_row(output_file, new_row)
@@ -1305,8 +1495,8 @@ def _stage_streamed_month_update(
                     preserved += 1
                 write_output_row(output_file, old_row)
 
-            while incoming_index < len(incoming_items):
-                _new_sort_key, _new_key, new_row = incoming_items[incoming_index]
+            while incoming_index < len(incoming_rows):
+                new_row = incoming_rows[incoming_index]
                 write_output_row(output_file, new_row)
                 inserted += 1
                 incoming_index += 1

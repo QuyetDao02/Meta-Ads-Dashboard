@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import sys
@@ -905,6 +906,72 @@ class StreamedMonthUpdateTests(unittest.TestCase):
         with open(path, "r", encoding="utf-8") as file:
             before = json.load(file)
         return row, path, before["updated_at"]
+
+    def test_stream_parser_reads_in_bounded_chunks_and_matches_standard_json(self):
+        payload = {
+            "account_id": "123456",
+            "month": "2026-12",
+            "updated_at": "2026-12-23T00:00:00+00:00",
+            "custom_envelope": {"unicode": "Hà Nội 🚀"},
+            "data": [
+                {
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "object_id": f"campaign-{index}",
+                    "date_start": "2026-12-01",
+                    "nested": {"items": [index, {"value": "x" * 257}]},
+                    "label": "Đồng bộ quảng cáo",
+                }
+                for index in range(40)
+            ],
+        }
+        payload_text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+        class TrackingStringIO(io.StringIO):
+            def __init__(self, value):
+                super().__init__(value)
+                self.requested_sizes = []
+
+            def read(self, size=-1):
+                self.requested_sizes.append(size)
+                return super().read(size)
+
+        source = TrackingStringIO(payload_text)
+        actual_rows = list(
+            storage._iter_month_payload_rows_from_stream(
+                source,
+                "123456",
+                "2026-12",
+                "synthetic.json",
+                chunk_size=31,
+            )
+        )
+
+        self.assertEqual(actual_rows, payload["data"])
+        self.assertTrue(source.requested_sizes)
+        self.assertTrue(all(size == 31 for size in source.requested_sizes))
+        self.assertGreater(len(payload_text), 31 * 10)
+
+    def test_stream_parser_rejects_trailing_garbage(self):
+        payload = {
+            "account_id": "123456",
+            "month": "2026-12",
+            "data": [],
+        }
+        source = io.StringIO(
+            json.dumps(payload, separators=(",", ":")) + " garbage"
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "Invalid monthly JSON structure"):
+            list(
+                storage._iter_month_payload_rows_from_stream(
+                    source,
+                    "123456",
+                    "2026-12",
+                    "synthetic.json",
+                    chunk_size=8,
+                )
+            )
 
     def test_large_sorted_noop_uses_stream_path_and_does_not_rewrite(self):
         with tempfile.TemporaryDirectory() as temp_dir:
