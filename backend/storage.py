@@ -748,7 +748,10 @@ def save_accounts(
                 f"Duplicate account returned by Meta: {account_id}"
             )
 
-        current = copy.deepcopy(item)
+        # _merge_dict deep-copies every value into the merged output.
+        # A shallow top-level copy is sufficient to normalize this record
+        # without recursively copying its nested payload a second time.
+        current = dict(item)
 
         current["account_id"] = account_id
         current["id"] = account_id

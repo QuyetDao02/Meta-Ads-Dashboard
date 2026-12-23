@@ -467,6 +467,44 @@ class SaveAccountsOwnershipTests(unittest.TestCase):
             99,
         )
 
+    def test_save_accounts_isolates_nested_values_from_input_records(self):
+        incoming = {
+            "account_id": "654321",
+            "name": "New account",
+            "custom_metadata": {
+                "nested": [{"value": 1}],
+            },
+        }
+
+        with (
+            patch.object(
+                storage,
+                "_read_json",
+                return_value={"updated_at": None, "accounts": []},
+            ),
+            patch.object(storage, "_atomic_write_json"),
+        ):
+            result = storage.save_accounts([incoming])
+
+        saved = next(
+            item for item in result["accounts"]
+            if item["account_id"] == "654321"
+        )
+
+        # Mutating the caller's input must not affect the saved result.
+        incoming["custom_metadata"]["nested"][0]["value"] = 99
+        self.assertEqual(
+            saved["custom_metadata"]["nested"][0]["value"],
+            1,
+        )
+
+        # Mutating the saved result must not affect the caller's input.
+        saved["custom_metadata"]["nested"][0]["value"] = 7
+        self.assertEqual(
+            incoming["custom_metadata"]["nested"][0]["value"],
+            99,
+        )
+
     def test_save_accounts_does_not_mutate_loaded_payload(self):
         old_payload = {
             "updated_at": "2026-12-20T00:00:00+00:00",
