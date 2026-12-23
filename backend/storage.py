@@ -1610,6 +1610,38 @@ def _prepare_month_writes(
                 del seen_old_keys, incoming, old_rows, payload
                 continue
 
+            # A newly created month has no existing identities to merge.
+            # In the internal owned-row path, sort the incoming values directly
+            # instead of allocating a second key -> row dictionary with the
+            # same keys already held by incoming.
+            if not old_rows and take_ownership:
+                final_rows = sorted(
+                    incoming.values(),
+                    key=_record_sort_key,
+                )
+                inserted += len(final_rows)
+                final_payload = {
+                    "account_id": account_id,
+                    "month": month,
+                    "updated_at": now,
+                    "data": final_rows,
+                }
+
+                if stream_staged_writes:
+                    temp_path = _write_temp_json(path, final_payload)
+                    prepared_writes.append({
+                        "path": path,
+                        "temp": temp_path,
+                        "existed": False,
+                        "backup": None,
+                        "keep_backup": False,
+                    })
+                else:
+                    prepared_writes.append((path, final_payload))
+
+                del incoming, old_rows, payload, final_rows, final_payload
+                continue
+
             merged = {}
             for old_row in old_rows:
                 key = make_record_key(old_row)
