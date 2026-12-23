@@ -299,8 +299,14 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.waitForFunction(() =>
       document.querySelector("#reachKpi")?.textContent === "555"
     );
-    assert.equal(await page.locator("#impressionsKpi").textContent(), "9.000");
-    assert.equal(await page.locator("#clicksKpi").textContent(), "225");
+    assert.equal(
+      await page.locator("#impressionsKpi").textContent(),
+      (3500 + EXTRA_CAMPAIGNS * 100).toLocaleString("vi-VN")
+    );
+    assert.equal(
+      await page.locator("#clicksKpi").textContent(),
+      (225 + EXTRA_CAMPAIGNS).toLocaleString("vi-VN")
+    );
 
     const aggregationStarted = performance.now();
     await page.locator("#managerNav").click();
