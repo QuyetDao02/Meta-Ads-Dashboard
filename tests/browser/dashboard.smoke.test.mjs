@@ -562,8 +562,51 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       ),
       "adset-level Reach request must be scoped to selected ad set"
     );
-    // Exercise the monthly payload LRU: load more than 96 account/month
-    // files, then revisit the oldest month and verify it is fetched again.
+    // Exercise the row-count cache budget independently of the 96-file cap.
+    // The two accounts expose only 24 month files in this range, but their
+    // combined payload rows exceed the 100,000-row budget.
+    await page.locator("#dateFrom").evaluate(element => {
+      element.value = "2026-01-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#dateTo").evaluate(element => {
+      element.value = "2026-12-31";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#applyBtn").click();
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+
+    const weightedCacheKey = "123456/2026-01";
+    const weightedCacheRequestsBefore =
+      monthlyFileRequests.get(weightedCacheKey) || 0;
+    assert.equal(
+      weightedCacheRequestsBefore,
+      1,
+      "the January file should have been requested once before the row-budget eviction check"
+    );
+
+    await page.locator("#dateTo").evaluate(element => {
+      element.value = "2026-01-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const weightedCacheReload = page.waitForResponse(response =>
+      new URL(response.url()).pathname.endsWith("/ads/123456/2026-01.json")
+    );
+    await page.locator("#applyBtn").click();
+    await weightedCacheReload;
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    assert.equal(
+      monthlyFileRequests.get(weightedCacheKey),
+      weightedCacheRequestsBefore + 1,
+      "large monthly payloads must be evicted by row budget even below the 96-file limit"
+    );
+
+    // Exercise the file-count LRU too: load more than 96 account/month files,
+    // then revisit the oldest month and verify it is fetched again.
     await page.locator("#dateFrom").evaluate(element => {
       element.value = "2018-01-01";
       element.dispatchEvent(new Event("change", { bubbles: true }));

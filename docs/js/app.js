@@ -10,9 +10,10 @@
   const PAGE_SIZE = 50;
   const CONCURRENCY = 8;
   const REACH_CONCURRENCY = 5;
-  // Bound retained monthly payloads. Rows currently displayed remain alive
-  // through state.rows; evicted months are fetched again only when revisited.
+  // Bound retained monthly payloads by both file count and total source rows.
+  // A small number of unusually large files must not bypass the cache budget.
   const MAX_CACHED_MONTH_FILES = 96;
+  const MAX_CACHED_MONTH_ROWS = 100_000;
 
   const REACH_API_URL =
     "https://meta-ads-reach-api.quyetdao02.workers.dev/api/reach";
@@ -31,6 +32,7 @@
     resultsChart: null,
 
     cache: new Map(),
+    cacheRowCount: 0,
     aggregateCache: {
       sourceRows: null,
       level: null,
@@ -1546,14 +1548,26 @@ function renderCalendar() {
   // =====================================
 
   function trimAccountMonthCache() {
-    if (state.cache.size <= MAX_CACHED_MONTH_FILES) return;
+    if (
+      state.cache.size <= MAX_CACHED_MONTH_FILES &&
+      state.cacheRowCount <= MAX_CACHED_MONTH_ROWS
+    ) return;
 
-    // Cache entries are { promise, resolved }. Never evict in-flight requests:
-    // concurrent loadRows() jobs may still be awaiting the same promise.
+    // Cache entries are { promise, resolved, rowCount }. Never evict in-flight
+    // requests: concurrent loadRows() jobs may still be awaiting their promise.
+    // Subtract the full payload size when an entry leaves the cache.
     for (const [key, entry] of state.cache) {
-      if (state.cache.size <= MAX_CACHED_MONTH_FILES) break;
+      if (
+        state.cache.size <= MAX_CACHED_MONTH_FILES &&
+        state.cacheRowCount <= MAX_CACHED_MONTH_ROWS
+      ) break;
       if (!entry.resolved) continue;
+
       state.cache.delete(key);
+      state.cacheRowCount = Math.max(
+        0,
+        state.cacheRowCount - entry.rowCount
+      );
     }
   }
 
@@ -1568,7 +1582,7 @@ function renderCalendar() {
       return cached.promise;
     }
 
-    const entry = { promise: null, resolved: false };
+    const entry = { promise: null, resolved: false, rowCount: 0 };
     entry.promise = fetchJSON(
       new URL(
         `ads/${encodeURIComponent(accountId)}/${month}.json`,
@@ -1579,11 +1593,21 @@ function renderCalendar() {
         throw new Error(`File ${key} không có mảng data hợp lệ.`);
       }
 
+      entry.rowCount = payload.data.length;
       entry.resolved = true;
+      state.cacheRowCount += entry.rowCount;
       trimAccountMonthCache();
       return payload.data;
     }).catch(error => {
-      if (state.cache.get(key) === entry) state.cache.delete(key);
+      if (state.cache.get(key) === entry) {
+        state.cache.delete(key);
+        if (entry.resolved) {
+          state.cacheRowCount = Math.max(
+            0,
+            state.cacheRowCount - entry.rowCount
+          );
+        }
+      }
       throw error;
     });
 
