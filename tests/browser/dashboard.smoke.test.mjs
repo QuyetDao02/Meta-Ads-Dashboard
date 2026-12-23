@@ -475,10 +475,11 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       element.value = "2018-01-01";
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await page.locator("#applyBtn").click();
-    await page.waitForFunction(() =>
-      !document.querySelector("#loading")?.classList.contains("hidden")
+    const oldestMonthReload = page.waitForResponse(response =>
+      new URL(response.url()).pathname.endsWith("/ads/123456/2018-01.json")
     );
+    await page.locator("#applyBtn").click();
+    await oldestMonthReload;
     await page.waitForFunction(() =>
       document.querySelector("#loading")?.classList.contains("hidden")
     );
