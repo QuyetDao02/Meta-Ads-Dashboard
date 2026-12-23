@@ -845,6 +845,29 @@ class MetaAPIClient:
             str(row.get("date_stop", "")),
         )
 
+    @staticmethod
+    def _merge_insight_rows(rows, level: str) -> List[Dict[str, Any]]:
+        """
+        Merge duplicate rows returned by Insights field-splitting requests.
+
+        The row dictionaries come from this client's private API response
+        buffers. Reuse the first dictionary for each identity and merge later
+        fields into it instead of making another shallow dict copy per row.
+        The returned list takes ownership of those dictionaries.
+        """
+        merged = {}
+
+        for row in rows:
+            key = MetaAPIClient._insight_row_key(row, level)
+            existing = merged.get(key)
+
+            if existing is None:
+                merged[key] = row
+            else:
+                existing.update(row)
+
+        return list(merged.values())
+
     # =================================
     # INSIGHT REQUEST
     # =================================
@@ -1024,23 +1047,12 @@ class MetaAPIClient:
                 report=report,
             )
 
-            # Hợp nhất theo khóa đối tượng + ngày.
-            merged = {}
-
-            for row in chain(left_rows, right_rows):
-
-                key = self._insight_row_key(
-                    row,
-                    level,
-                )
-
-                if key not in merged:
-                    merged[key] = dict(row)
-
-                else:
-                    merged[key].update(row)
-
-            return list(merged.values())
+            # Merge with ownership of the private response rows; do not
+            # allocate another dictionary for every row in each field group.
+            return self._merge_insight_rows(
+                chain(left_rows, right_rows),
+                level,
+            )
 
     # =================================
     # GET INSIGHTS
@@ -1151,26 +1163,10 @@ class MetaAPIClient:
             report=report,
         )
 
-        # Loại bỏ bản ghi trùng khi các nhóm field
-        # được truy vấn riêng và hợp nhất.
-        deduplicated = {}
-
-        for row in rows:
-
-            key = self._insight_row_key(
-                row,
-                level,
-            )
-
-            if key not in deduplicated:
-                deduplicated[key] = dict(row)
-
-            else:
-                deduplicated[key].update(row)
-
-        result = list(
-            deduplicated.values()
-        )
+        # Final identity merge also reuses the private API row dictionaries;
+        # this avoids a second shallow copy in the normal (non-split) path.
+        result = self._merge_insight_rows(rows, level)
+        del rows
 
         report["supported"] = sorted(
             set(report["supported"])

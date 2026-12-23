@@ -55,6 +55,9 @@ jobs:
       - name: Benchmark Insights normalization (10,000 rows)
         run: python backend/benchmarks/benchmark_processor_normalize.py --rows 10000
 
+      - name: Benchmark Meta Insights row merging (10,000 keys)
+        run: python backend/benchmarks/benchmark_meta_row_merge.py --rows 10000
+
       - name: Check JavaScript syntax
         run: node --check docs/js/app.js
 

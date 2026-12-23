@@ -63,6 +63,82 @@ class MetaPaginationTests(unittest.TestCase):
             {},
         )
 
+    def test_merge_insight_rows_reuses_first_row_and_merges_duplicates(self):
+        first = {
+            "account_id": "123",
+            "campaign_id": "campaign-1",
+            "date_start": "2026-12-01",
+            "date_stop": "2026-12-01",
+            "spend": "10",
+            "actions": [{"action_type": "lead", "value": "2"}],
+        }
+        other = {
+            "account_id": "123",
+            "campaign_id": "campaign-2",
+            "date_start": "2026-12-01",
+            "date_stop": "2026-12-01",
+            "spend": "20",
+        }
+        duplicate = {
+            "account_id": "123",
+            "campaign_id": "campaign-1",
+            "date_start": "2026-12-01",
+            "date_stop": "2026-12-01",
+            "clicks": "7",
+            "actions": [{"action_type": "purchase", "value": "1"}],
+        }
+
+        merged = self.client._merge_insight_rows(
+            [first, other, duplicate],
+            "campaign",
+        )
+
+        self.assertEqual(len(merged), 2)
+        self.assertIs(merged[0], first)
+        self.assertIs(merged[1], other)
+        self.assertEqual(merged[0]["spend"], "10")
+        self.assertEqual(merged[0]["clicks"], "7")
+        self.assertEqual(
+            merged[0]["actions"],
+            [{"action_type": "purchase", "value": "1"}],
+        )
+
+    def test_get_insights_final_dedupe_reuses_rows_and_merges_late_fields(self):
+        first = {
+            "account_id": "123",
+            "campaign_id": "campaign-1",
+            "date_start": "2026-12-01",
+            "date_stop": "2026-12-01",
+            "spend": "10",
+        }
+        duplicate = {
+            "account_id": "123",
+            "campaign_id": "campaign-1",
+            "date_start": "2026-12-01",
+            "date_stop": "2026-12-01",
+            "actions": [{"action_type": "lead", "value": "3"}],
+        }
+        report_rows = [first, duplicate]
+        with (
+            patch.object(self.client, "_fetch_insight_field_set", return_value=report_rows),
+            patch.object(self.client, "_required_insight_fields", return_value=("account_id", "campaign_id")),
+            patch.object(self.client, "_optional_insight_fields", return_value=("actions",)),
+        ):
+            result = self.client.get_insights(
+                "123",
+                "campaign",
+                "2026-12-01",
+                "2026-12-01",
+            )
+
+        self.assertEqual(len(result), 1)
+        self.assertIs(result[0], first)
+        self.assertEqual(result[0]["spend"], "10")
+        self.assertEqual(
+            result[0]["actions"],
+            [{"action_type": "lead", "value": "3"}],
+        )
+
     def test_paginate_rejects_repeated_page_url(self):
         first_url = (
             "https://graph.facebook.com/v25.0/act_123/insights"
