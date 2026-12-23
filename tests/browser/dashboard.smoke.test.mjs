@@ -317,7 +317,12 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     );
     await campaignButton.waitFor();
     assert.equal(await campaignButton.count(), 1);
-    await campaignButton.click();
+    // Clear the campaign-specific search before moving to the ad set level,
+    // whose searchable fields intentionally no longer include campaign name.
+    await page.locator("#tableSearch").fill("");
+    await page.locator(
+      "#dataTable [data-action='open-campaign']"
+    ).filter({ hasText: "Campaign Alpha" }).click();
 
     await page.waitForSelector("#dataTable [data-action='open-adset']");
     assert.equal(
