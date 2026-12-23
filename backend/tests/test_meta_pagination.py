@@ -130,6 +130,95 @@ class MetaPaginationTests(unittest.TestCase):
         self.assertEqual(report["unsupported"], [])
         self.assertEqual(report["supported"], [])
 
+    def test_transient_failure_retries_same_insights_field_group(self):
+        error = MetaAPIError(
+            "Meta service temporarily unavailable",
+            status_code=503,
+        )
+        row = {
+            "account_id": "123",
+            "campaign_id": "campaign-1",
+            "date_start": "2026-12-01",
+            "clicks": "7",
+            "actions": [{"action_type": "lead", "value": "2"}],
+        }
+        report = {
+            "requested": [],
+            "supported": [],
+            "unsupported": [],
+            "failed": [],
+        }
+
+        with (
+            patch.object(
+                self.client,
+                "_paginate",
+                side_effect=[error, [row]],
+            ) as paginate,
+            patch("meta_api.time.sleep"),
+        ):
+            rows = self.client._fetch_insight_field_set(
+                url="https://graph.facebook.com/v25.0/act_123/insights",
+                base_params={},
+                required_fields=("account_id", "campaign_id", "date_start"),
+                optional_fields=("clicks", "actions"),
+                level="campaign",
+                report=report,
+            )
+
+        self.assertEqual(rows, [row])
+        self.assertEqual(paginate.call_count, 2)
+        self.assertEqual(
+            paginate.call_args_list[0].args[1]["fields"],
+            paginate.call_args_list[1].args[1]["fields"],
+        )
+        self.assertEqual(report["unsupported"], [])
+
+    def test_actual_invalid_optional_field_still_splits_and_merges(self):
+        invalid_field = MetaAPIError(
+            "Unknown field clicks",
+            graph_code=100,
+        )
+
+        def paginate(url, params):
+            fields = params["fields"].split(",")
+            if "clicks" in fields:
+                raise invalid_field
+
+            row = {
+                "account_id": "123",
+                "campaign_id": "campaign-1",
+                "date_start": "2026-12-01",
+            }
+            if "actions" in fields:
+                row["actions"] = [
+                    {"action_type": "lead", "value": "2"}
+                ]
+            return [row]
+
+        report = {
+            "requested": [],
+            "supported": [],
+            "unsupported": [],
+            "failed": [],
+        }
+
+        with patch.object(self.client, "_paginate", side_effect=paginate):
+            rows = self.client._fetch_insight_field_set(
+                url="https://graph.facebook.com/v25.0/act_123/insights",
+                base_params={},
+                required_fields=("account_id", "campaign_id", "date_start"),
+                optional_fields=("clicks", "actions"),
+                level="campaign",
+                report=report,
+            )
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["actions"][0]["value"], "2")
+        self.assertNotIn("clicks", rows[0])
+        self.assertEqual(report["unsupported"], ["clicks"])
+        self.assertEqual(report["supported"], ["actions"])
+
     def test_paginate_rejects_non_object_rows(self):
         first_url = (
             "https://graph.facebook.com/v25.0/act_123/insights"
