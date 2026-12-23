@@ -2104,6 +2104,24 @@ function renderCalendar() {
     "result_type"
   ];
 
+  // Most objects have only one daily source row in short date ranges.
+  // Keep that row as a direct reference and allocate _source_rows only when
+  // a second daily row is found. Advanced columns can request a lazy view.
+  const aggregateSourceRowsViewCache = new WeakMap();
+
+  function getAggregateSourceRows(row) {
+    if (Array.isArray(row?._source_rows)) {
+      return row._source_rows;
+    }
+
+    let cached = aggregateSourceRowsViewCache.get(row);
+    if (cached) return cached;
+
+    cached = [row?._source_row || row];
+    aggregateSourceRowsViewCache.set(row, cached);
+    return cached;
+  }
+
   function aggregateByObject(rows, alreadyFiltered = false) {
     const activeAccounts = alreadyFiltered ? null : getActiveAccounts();
     const activeAccountIds = alreadyFiltered
@@ -2162,11 +2180,16 @@ function renderCalendar() {
           ctr: 0,
           cpc: null,
           _daily_rows: 0,
-          _source_rows: []
+          _source_row: row
         };
         groups.set(key, item);
+      } else if (item._source_row) {
+        // Promote the single-row reference to an array only when necessary.
+        item._source_rows = [item._source_row, row];
+        delete item._source_row;
+      } else {
+        item._source_rows.push(row);
       }
-      item._source_rows.push(row);
 
       item.spend += Number(row.spend) || 0;
       item.impressions += Number(row.impressions) || 0;
@@ -2259,7 +2282,7 @@ function renderCalendar() {
     let summary = sourceMetricSummaryCache.get(row);
     if (summary) return summary;
 
-    const sources = row._source_rows || [row];
+    const sources = getAggregateSourceRows(row);
     summary = {
       inlineLinkClicks: 0,
       impressions: 0,
@@ -2314,7 +2337,7 @@ function renderCalendar() {
       videoMetricSummaryCache.set(row, summary);
     }
 
-    const sources = row._source_rows || [row];
+    const sources = getAggregateSourceRows(row);
 
     const processKey = key => {
       if (!key || summary.processed.has(key)) return;
@@ -2364,7 +2387,6 @@ function renderCalendar() {
   }
 
   function computeTableMetricValue(row, key) {
-    const sources = row._source_rows || [row];
     // Tính CTR/CPC liên kết trên tổng dữ liệu gốc để đúng khi cộng dồn nhiều ngày.
     if (
       key === "inline_link_click_ctr" ||
@@ -2411,6 +2433,7 @@ function renderCalendar() {
         : null;
     }
     if (RANKING_METRIC_KEYS.has(key)) {
+      const sources = getAggregateSourceRows(row);
       let value;
       for (const source of sources) {
         const candidate = source[key] ?? source.raw_insights?.[key];
@@ -2421,6 +2444,7 @@ function renderCalendar() {
       }
       return Array.isArray(value) ? (value[0]?.value ?? null) : (value ?? null);
     }
+    const sources = getAggregateSourceRows(row);
     return sources.reduce((sum,x)=>sum+(Number(x[key])||0),0);
   }
 

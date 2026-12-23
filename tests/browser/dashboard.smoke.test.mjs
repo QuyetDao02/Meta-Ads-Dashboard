@@ -26,8 +26,15 @@ function campaignRow({
   impressions,
   clicks,
   actions = [],
-  actionTotals = null
+  actionTotals = null,
+  inlineLinkClicks = 0,
+  outboundClicks = 0,
+  postEngagement = null,
+  videoPlays = null
 }) {
+  const rawActions = postEngagement === null
+    ? actions
+    : [...actions, { action_type: "post_engagement", value: String(postEngagement) }];
   return {
     account_id: accountId,
     account_name: accountName,
@@ -40,8 +47,17 @@ function campaignRow({
     spend,
     impressions,
     clicks,
+    inline_link_clicks: inlineLinkClicks,
+    outbound_clicks: outboundClicks,
     ...(actionTotals ? { action_totals: actionTotals } : {}),
-    raw_insights: { actions }
+    raw_insights: {
+      actions: rawActions,
+      ...(videoPlays === null ? {} : {
+        video_play_actions: [
+          { action_type: "video_view", value: String(videoPlays) }
+        ]
+      })
+    }
   };
 }
 
@@ -82,6 +98,10 @@ const accountRows = {
         messaging_conversation_started_7d: 20,
         lead: 10
       },
+      inlineLinkClicks: 10,
+      outboundClicks: 5,
+      postEngagement: 4,
+      videoPlays: 100,
       actions: [
         { action_type: "messaging_conversation_started_7d", value: "2" },
         { action_type: "lead", value: "1" }
@@ -97,6 +117,10 @@ const accountRows = {
       spend: 200,
       impressions: 2000,
       clicks: 100,
+      inlineLinkClicks: 20,
+      outboundClicks: 10,
+      postEngagement: 6,
+      videoPlays: 200,
       actions: [
         { action_type: "messaging_conversation_started_7d", value: "3" },
         { action_type: "lead", value: "2" }
@@ -112,7 +136,11 @@ const accountRows = {
         date: "2026-12-01",
         spend: 1,
         impressions: 100,
-        clicks: 1
+        clicks: 1,
+        inlineLinkClicks: 2,
+        outboundClicks: 1,
+        postEngagement: 3,
+        videoPlays: 4
       })
     ),
     {
@@ -388,6 +416,26 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       await page.locator("#pageInfo").textContent(),
       new RegExp(`Trang 1\\/${expectedPages}`)
     );
+
+    const alphaRow = page.locator('#dataTable tr:has(button[data-id="cmp-1"])');
+    await page.locator("#columnPreset").selectOption("performance_clicks");
+    let alphaCells = await alphaRow.locator("td").allTextContents();
+    assert.equal(alphaCells[9].trim(), "30", "multi-day link clicks must aggregate");
+    assert.equal(alphaCells[10].trim(), "1%", "multi-day inline-link CTR must use summed source metrics");
+
+    await page.locator("#columnPreset").selectOption("engagement");
+    alphaCells = await alphaRow.locator("td").allTextContents();
+    assert.equal(alphaCells[3].trim(), "10", "multi-day action metrics must sum source actions");
+
+    await page.locator("#columnPreset").selectOption("video");
+    alphaCells = await alphaRow.locator("td").allTextContents();
+    assert.equal(alphaCells[3].trim(), "300", "multi-day video actions must sum source rows");
+
+    const singletonRow = page.locator('#dataTable tr:has(button[data-id="cmp-extra-01"])');
+    alphaCells = await singletonRow.locator("td").allTextContents();
+    assert.equal(alphaCells[3].trim(), "4", "single-row video metrics must resolve the original source row");
+
+    await page.locator("#columnPreset").selectOption("performance");
     console.log(
       `[frontend-perf] rows=${EXPECTED_CAMPAIGNS} aggregation_plus_first_page_ms=${aggregationAndFirstRenderMs.toFixed(1)}`
     );
