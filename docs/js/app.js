@@ -2122,8 +2122,8 @@ function renderCalendar() {
     return cached;
   }
 
-  // Ads Manager loads a single selected account before aggregation. Use the
-  // object ID itself as the Map key instead of allocating a composite string.
+  // Ads Manager loads a single selected account before aggregation. A nested
+  // account/object Map avoids allocating a composite key string for every row.
   function aggregateByObject(rows) {
     const selectedAccountId = normalizeAccountId(
       state.selectedManagerAccountId || getSelectedAccountId()
@@ -2139,9 +2139,9 @@ function renderCalendar() {
       return cached.value;
     }
 
-    const groups = new Map();
+    const groupsByAccount = new Map();
     // Record first-seen order directly. This preserves stable spend ties and
-    // avoids copying Map.values() into another array after grouping.
+    // avoids flattening the nested account maps into another array.
     const aggregated = [];
 
     // Filter account scope during grouping to avoid allocating a second
@@ -2152,10 +2152,17 @@ function renderCalendar() {
 
       // loadRows() scopes the manager view to the selected account; retain an
       // explicit guard so mixed-account input can never merge same-ID objects.
-      if (getRowAccountId(row) !== selectedAccountId) continue;
+      const accountId = getRowAccountId(row);
+      if (accountId !== selectedAccountId) continue;
 
       const objectId = getObjectId(row);
       if (!objectId) continue;
+
+      let groups = groupsByAccount.get(accountId);
+      if (!groups) {
+        groups = new Map();
+        groupsByAccount.set(accountId, groups);
+      }
 
       let item = groups.get(objectId);
       if (!item) {

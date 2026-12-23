@@ -117,12 +117,6 @@ function aggregateNested(rows) {
 }
 
 function aggregateDirectObjectId(rows) {
-  assert.equal(
-    new Set(rows.map(row => row.account_id)).size,
-    1,
-    "direct object-ID keys are valid only for a single selected account"
-  );
-
   const startedAt = performance.now();
   const groups = new Map();
   const ordered = [];
@@ -168,6 +162,13 @@ function median(values) {
 function summarize(rows, scenario, allowDirectObjectId = false) {
   const expected = aggregateComposite(rows, true).output;
   const results = {};
+  if (allowDirectObjectId) {
+    const selectedAccountId = rows[0]?.account_id;
+    assert.ok(
+      rows.every(row => row.account_id === selectedAccountId),
+      "direct object-ID keys are valid only for a single selected account"
+    );
+  }
   const strategyOrder = strategies.filter(([name]) =>
     name !== "direct_object_id_map_single_account" || allowDirectObjectId
   );
