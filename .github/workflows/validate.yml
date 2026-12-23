@@ -46,6 +46,9 @@ jobs:
             echo "::notice::backend/tests does not exist in this repository revision; backend test suite skipped."
           fi
 
+      - name: Benchmark monthly storage merge path
+        run: python backend/benchmarks/benchmark_storage_merge.py --rows 2000
+
       - name: Check JavaScript syntax
         run: node --check docs/js/app.js
 
