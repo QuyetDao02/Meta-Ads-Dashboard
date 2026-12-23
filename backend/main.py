@@ -190,18 +190,15 @@ def build_account_tasks(account_ids, since, until):
 
 
 def task_fingerprint(tasks):
-    # Stream the canonical JSON into the digest instead of materializing one
-    # large JSON string and a second full-size UTF-8 bytes object.
-    encoder = json.JSONEncoder(
+    raw = json.dumps(
+        tasks,
         sort_keys=True,
         separators=(",", ":"),
     )
-    digest = hashlib.sha256()
 
-    for chunk in encoder.iterencode(tasks):
-        digest.update(chunk.encode("utf-8"))
-
-    return digest.hexdigest()
+    return hashlib.sha256(
+        raw.encode("utf-8")
+    ).hexdigest()
 
 
 # ============================================================
