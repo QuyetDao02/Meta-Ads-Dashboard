@@ -15,7 +15,7 @@ from config import (
     validate_config,
 )
 from meta_api import MetaAPIClient, MetaAPIError
-from processor import normalize_insights
+from processor import normalize_insights_owned
 from storage import (
     get_storage_stats,
     load_sync_state,
@@ -304,11 +304,15 @@ def process_task(client, account, task, audit=False):
         until=until,
     )
 
-    normalized = normalize_insights(
+    rows_received = len(rows)
+    normalized = normalize_insights_owned(
         rows,
         level,
         account,
     )
+    # The returned raw_insights entries now own the Meta row dictionaries.
+    # Release the source list container before storage processing.
+    del rows
 
     if audit:
         saved = upsert_audit_ads(
@@ -331,11 +335,11 @@ def process_task(client, account, task, audit=False):
         "Completed account=%s level=%s rows_received=%s rows_saved=%s",
         account_id,
         level,
-        len(rows),
+        rows_received,
         saved,
     )
 
-    return len(rows)
+    return rows_received
 
 
 

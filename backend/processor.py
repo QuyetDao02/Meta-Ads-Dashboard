@@ -298,10 +298,12 @@ def _validate_date(value: Any) -> Optional[str]:
 # NORMALIZE ONE INSIGHT
 # =====================================
 
-def normalize_insight(
+def _normalize_insight(
     row: Dict[str, Any],
     level: str,
     account: Optional[Dict[str, Any]] = None,
+    *,
+    reuse_raw_row: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """
     Chuẩn hóa một bản ghi Meta Insights.
@@ -381,7 +383,11 @@ def normalize_insight(
     # Preserve original Meta response
     # ---------------------------------
 
-    original_row = copy.deepcopy(row)
+    # The standard public normalizer creates an independent raw snapshot.
+    # The production task pipeline may transfer ownership of Meta's response
+    # rows: those dictionaries are not reused or mutated after normalization,
+    # so retaining them as raw_insights avoids a second full recursive copy.
+    original_row = row if reuse_raw_row else copy.deepcopy(row)
 
     result = copy.deepcopy(row)
 
@@ -526,15 +532,22 @@ def normalize_insight(
 # NORMALIZE MULTIPLE INSIGHTS
 # =====================================
 
-def normalize_insights(
+def normalize_insight(
+    row: Dict[str, Any],
+    level: str,
+    account: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Normalize one row while keeping an independent raw snapshot."""
+    return _normalize_insight(row, level, account, reuse_raw_row=False)
+
+
+def _normalize_insights(
     rows: Any,
     level: str,
     account: Optional[Dict[str, Any]] = None,
+    *,
+    reuse_raw_rows: bool = False,
 ) -> List[Dict[str, Any]]:
-    """
-    Chuẩn hóa danh sách Meta Insights.
-    """
-
     if not isinstance(rows, list):
         logger.warning(
             "Insights data is not a list: level=%s",
@@ -543,21 +556,18 @@ def normalize_insights(
         return []
 
     normalized = []
-
     invalid_count = 0
 
     for row in rows:
-
-        item = normalize_insight(
+        item = _normalize_insight(
             row=row,
             level=level,
             account=account,
+            reuse_raw_row=reuse_raw_rows,
         )
-
         if item is None:
             invalid_count += 1
             continue
-
         normalized.append(item)
 
     if invalid_count:
@@ -574,8 +584,42 @@ def normalize_insights(
         len(normalized),
         invalid_count,
     )
-
     return normalized
+
+
+def normalize_insights(
+    rows: Any,
+    level: str,
+    account: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Normalize rows and copy the original Meta payload for each result."""
+    return _normalize_insights(
+        rows,
+        level,
+        account,
+        reuse_raw_rows=False,
+    )
+
+
+def normalize_insights_owned(
+    rows: Any,
+    level: str,
+    account: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Normalize a response whose row dictionaries are transferred to this call.
+
+    The caller must not mutate or reuse the input rows after this call. Their
+    original dictionaries are retained as each result's raw_insights payload,
+    while normalized top-level/nested fields are independently deep-copied.
+    This ownership-transfer path avoids a second recursive copy per row.
+    """
+    return _normalize_insights(
+        rows,
+        level,
+        account,
+        reuse_raw_rows=True,
+    )
 
 
 # =====================================

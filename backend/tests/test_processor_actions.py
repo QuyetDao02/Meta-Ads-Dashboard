@@ -14,6 +14,8 @@ if BACKEND_DIR not in sys.path:
 from processor import (
     get_action_result_from_totals,
     normalize_insight,
+    normalize_insights,
+    normalize_insights_owned,
     sum_action_values,
 )
 
@@ -150,6 +152,47 @@ class ActionAggregationTests(unittest.TestCase):
         )
         self.assertEqual(result["raw_insights"], original)
         self.assertEqual(result["spend"], 10.5)
+
+    def test_owned_normalization_reuses_raw_rows_without_mutating_source(self):
+        row = {
+            "account_id": "123456",
+            "campaign_id": "987654",
+            "campaign_name": {"label": "Original campaign"},
+            "date_start": "2026-12-01",
+            "date_stop": "2026-12-01",
+            "spend": "10.5",
+            "actions": [
+                {"action_type": "lead", "value": "2"},
+            ],
+        }
+        original = copy.deepcopy(row)
+
+        result = normalize_insights_owned([row], "campaign")[0]
+
+        self.assertIs(result["raw_insights"], row)
+        self.assertEqual(row, original)
+        self.assertEqual(result["raw_insights"], original)
+        self.assertEqual(result["spend"], 10.5)
+
+        # The normalized graph is still isolated from the transferred raw row.
+        result["campaign_name"]["label"] = "Changed normalized name"
+        result["actions"][0]["value"] = "99"
+        self.assertEqual(row, original)
+        self.assertEqual(result["raw_insights"], original)
+
+    def test_standard_bulk_normalization_keeps_raw_snapshot_independent(self):
+        row = {
+            "account_id": "123456",
+            "campaign_id": "987654",
+            "date_start": "2026-12-01",
+            "date_stop": "2026-12-01",
+            "custom": {"value": 1},
+        }
+        result = normalize_insights([row], "campaign")[0]
+
+        self.assertIsNot(result["raw_insights"], row)
+        result["raw_insights"]["custom"]["value"] = 2
+        self.assertEqual(row["custom"]["value"], 1)
 
     def test_normalize_insight_keeps_nested_hierarchy_fields_isolated(self):
         row = {
