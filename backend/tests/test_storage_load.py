@@ -472,5 +472,49 @@ class AtomicWriteManyRollbackTests(unittest.TestCase):
             self.assertEqual(leftovers, [])
 
 
+class StreamingJsonWriteTests(unittest.TestCase):
+
+    def test_atomic_write_json_preserves_compact_utf8_serialization(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "payload.json")
+            payload = {
+                "name": "Chiến dịch",
+                "nested": {"zero": 0, "enabled": True},
+                "items": [1, 2, 3],
+            }
+
+            storage._atomic_write_json(path, payload)
+
+            with open(path, "rb") as file:
+                raw = file.read()
+
+            self.assertEqual(
+                raw,
+                '{"name":"Chiến dịch","nested":{"zero":0,"enabled":true},"items":[1,2,3]}'.encode("utf-8"),
+            )
+            self.assertEqual(json.loads(raw.decode("utf-8")), payload)
+
+    def test_invalid_json_value_does_not_replace_existing_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "payload.json")
+            original = b'{"keep":true}'
+            with open(path, "wb") as file:
+                file.write(original)
+
+            with self.assertRaises(ValueError):
+                storage._atomic_write_json(
+                    path,
+                    {"invalid_number": float("nan")},
+                )
+
+            with open(path, "rb") as file:
+                self.assertEqual(file.read(), original)
+
+            self.assertEqual(
+                [name for name in os.listdir(temp_dir) if name.startswith(".tmp_")],
+                [],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
