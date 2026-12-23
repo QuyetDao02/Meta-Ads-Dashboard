@@ -3472,6 +3472,7 @@ function renderCalendar() {
 
   $("refreshBtn").addEventListener("click", async () => {
     state.cache.clear();
+    state.cacheRowCount = 0;
     await loadRows();
   });
 

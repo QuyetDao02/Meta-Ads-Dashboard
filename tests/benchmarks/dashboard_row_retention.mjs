@@ -241,8 +241,7 @@ function runSummaryRetention() {
       const rows = makeMonthRows(account, month);
       sourceRows += rows.length;
 
-      // This is the bounded per-file working set in loadRows(). It is released
-      // after the summary is created; the cache may still retain the payload.
+      // Per-file temporary rows are released after creating their summary.
       const jobSummary = summarizeRows(rows);
       jobSummaries.push(jobSummary);
 
@@ -295,7 +294,7 @@ const summarizedSnapshot = summarySnapshot(summarized.summary);
 assert.deepEqual(
   summarizedSnapshot,
   referenceSnapshot,
-  "summary-only path must match the source-row KPI and daily chart results"
+  "summary-only path must match source-row KPI and daily chart results"
 );
 assert.equal(summarized.sourceRows, referenceRows);
 assert.equal(summarized.cacheRowCount, referenceCacheRows);

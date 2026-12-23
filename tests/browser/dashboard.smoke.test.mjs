@@ -596,6 +596,16 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.waitForFunction(() =>
       document.querySelector("#loading")?.classList.contains("hidden")
     );
+    // Restore the all-account scope before asserting dashboard totals.
+    await page.locator("#accountSearch").focus();
+    await page.locator('#accountDropdownList [data-account-action="all"]').click();
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    assert.equal(
+      await page.locator("#accountSearch").inputValue(),
+      "Tất cả tài khoản (2)"
+    );
 
     // Exercise the row-count cache budget independently of the 96-file cap.
     // The two accounts expose only 24 month files in this range, but their

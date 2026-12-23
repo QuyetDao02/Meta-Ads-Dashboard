@@ -77,6 +77,9 @@ jobs:
       - name: Benchmark dashboard daily-row retention (603,000 rows)
         run: node --expose-gc tests/benchmarks/dashboard_row_retention.mjs
 
+      - name: Benchmark dashboard daily-row retention (603,000 rows)
+        run: node --expose-gc tests/benchmarks/dashboard_row_retention.mjs
+
       - name: Check JavaScript syntax
         run: node --check docs/js/app.js
 
