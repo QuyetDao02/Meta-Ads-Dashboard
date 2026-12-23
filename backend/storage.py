@@ -695,16 +695,21 @@ def save_accounts(
             "Refusing to overwrite accounts.json."
         )
 
-    final_map = copy.deepcopy(old_map)
+    # Active accounts are replaced by independently merged records below.
+    # Shallow-copy the index, then deep-copy only retired records before
+    # changing their status; this avoids copying active records twice.
+    final_map = dict(old_map)
 
     for account_id, account in current_map.items():
         final_map[account_id] = account
 
-    for account_id, account in final_map.items():
+    for account_id, account in old_map.items():
 
         if account_id not in current_map:
 
-            account["status"] = "removed"
+            retired = copy.deepcopy(account)
+            retired["status"] = "removed"
+            final_map[account_id] = retired
 
     final_accounts = sorted(
         final_map.values(),
