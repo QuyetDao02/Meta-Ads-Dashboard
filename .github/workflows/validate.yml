@@ -92,5 +92,7 @@ jobs:
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Run browser smoke tests
+      - name: Run browser smoke tests with 10,000 campaigns
+        env:
+          DASHBOARD_SMOKE_EXTRA_CAMPAIGNS: "10000"
         run: node --test tests/browser/dashboard.smoke.test.mjs
