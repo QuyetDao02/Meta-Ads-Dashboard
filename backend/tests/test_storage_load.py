@@ -583,5 +583,68 @@ class StreamingJsonWriteTests(unittest.TestCase):
             self.assertEqual(leftovers, [])
 
 
+class SingleFileAtomicWriteTests(unittest.TestCase):
+
+    def test_single_file_write_skips_rollback_backup(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "month.json")
+            original = b'{"old":true}'
+            with open(path, "wb") as file:
+                file.write(original)
+
+            payload = {
+                "account_id": "123456",
+                "month": "2026-12",
+                "data": [{"spend": 0}],
+            }
+
+            with patch.object(
+                storage,
+                "_copy_temp_file",
+                side_effect=AssertionError("single-file writes need no backup"),
+            ):
+                storage._atomic_write_many([(path, payload)])
+
+            with open(path, "r", encoding="utf-8") as file:
+                self.assertEqual(json.load(file), payload)
+
+            self.assertEqual(
+                [
+                    name for name in os.listdir(temp_dir)
+                    if name.startswith(".tmp_") or name.startswith(".bak_")
+                ],
+                [],
+            )
+
+    def test_single_file_replace_failure_preserves_original(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "month.json")
+            original = b'{"old":true}'
+            with open(path, "wb") as file:
+                file.write(original)
+
+            with patch.object(
+                storage.os,
+                "replace",
+                side_effect=OSError("simulated replace failure"),
+            ):
+                with self.assertRaisesRegex(
+                    OSError,
+                    "simulated replace failure",
+                ):
+                    storage._atomic_write_many([(path, {"new": True})])
+
+            with open(path, "rb") as file:
+                self.assertEqual(file.read(), original)
+
+            self.assertEqual(
+                [
+                    name for name in os.listdir(temp_dir)
+                    if name.startswith(".tmp_") or name.startswith(".bak_")
+                ],
+                [],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
