@@ -272,125 +272,91 @@ def _copy_temp_file(source_path: str, target_path: str) -> str:
         raise
 
 
-def _atomic_write_many(
-    items: List[Tuple[str, Any]],
-) -> None:
-    """
-    Chuẩn bị toàn bộ file trước khi thay thế.
+def _cleanup_staged_writes(staged: List[Dict[str, Any]]) -> None:
+    """Remove staged JSON and rollback files, retaining backups after failed rollback."""
+    for item in staged:
+        for temp_path in (item.get("temp"), item.get("backup")):
+            if (
+                not temp_path
+                or item.get("keep_backup")
+                and temp_path == item.get("backup")
+            ):
+                continue
+            if os.path.exists(temp_path):
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    logger.warning("Cannot remove temporary file: %s", temp_path)
 
-    Bản sao lưu được ghi ra đĩa theo luồng để tránh giữ toàn bộ
-    nội dung các file cũ trong RAM. Nếu thay thế thất bại, cố gắng
-    khôi phục các file đã thay thế trước đó.
-    """
 
-    # A single os.replace is already atomic: if staging or replacement
-    # fails, the previous destination remains intact. Avoid copying the
-    # entire existing monthly JSON to a rollback file for this common path.
+def _atomic_replace_many(staged: List[Dict[str, Any]]) -> None:
+    """Atomically replace a staged file set, rolling back earlier replacements on failure."""
+    if not staged:
+        return
+
+    replaced = []
+    try:
+        # Create every rollback copy before replacing the first destination.
+        # A single os.replace is atomic by itself and needs no backup copy.
+        if len(staged) > 1:
+            for item in staged:
+                path = item["path"]
+                item["existed"] = os.path.exists(path)
+                item["backup"] = None
+                item["keep_backup"] = False
+                if item["existed"]:
+                    item["backup"] = _copy_temp_file(path, path)
+
+        for item in staged:
+            os.replace(item["temp"], item["path"])
+            replaced.append(item)
+
+    except Exception:
+        logger.exception("Multi-file write failed. Attempting rollback.")
+        for item in reversed(replaced):
+            path = item["path"]
+            try:
+                if item.get("existed"):
+                    os.replace(item["backup"], path)
+                    item["backup"] = None
+                elif os.path.exists(path):
+                    os.unlink(path)
+            except Exception:
+                item["keep_backup"] = True
+                logger.exception(
+                    "Rollback failed for %s; backup retained at %s",
+                    path,
+                    item.get("backup"),
+                )
+        raise
+    finally:
+        _cleanup_staged_writes(staged)
+
+
+def _atomic_write_many(items: List[Tuple[str, Any]]) -> None:
+    """Serialize a set of payloads, then atomically replace them as one batch."""
+    # A single os.replace is already atomic and does not need a rollback copy.
     if len(items) == 1:
         path, data = items[0]
         _atomic_write_json(path, data)
         return
 
     staged = []
-    replaced = []
-
     try:
-
-        # Giai đoạn 1: chuẩn bị file mới và bản sao lưu trên đĩa.
         for path, data in items:
-
-            temp_path = _write_temp_json(
-                path,
-                data,
-            )
-
-            existed = os.path.exists(path)
-            backup_path = None
-
-            if existed:
-                try:
-                    backup_path = _copy_temp_file(path, path)
-                except Exception:
-                    try:
-                        os.unlink(temp_path)
-                    except OSError:
-                        pass
-                    raise
-
+            temp_path = _write_temp_json(path, data)
             staged.append({
                 "path": path,
                 "temp": temp_path,
-                "existed": existed,
-                "backup": backup_path,
+                "existed": False,
+                "backup": None,
                 "keep_backup": False,
             })
-
-        # Giai đoạn 2: thay thế file.
-        for item in staged:
-
-            os.replace(
-                item["temp"],
-                item["path"],
-            )
-
-            replaced.append(item)
-
     except Exception:
-
-        logger.exception(
-            "Multi-file write failed. Attempting rollback."
-        )
-
-        # Khôi phục các file đã thay thế.
-        for item in reversed(replaced):
-
-            path = item["path"]
-
-            try:
-
-                if item["existed"]:
-
-                    os.replace(
-                        item["backup"],
-                        path,
-                    )
-                    item["backup"] = None
-
-                elif os.path.exists(path):
-
-                    os.unlink(path)
-
-            except Exception:
-
-                item["keep_backup"] = True
-                logger.exception(
-                    "Rollback failed for %s; backup retained at %s",
-                    path,
-                    item["backup"],
-                )
-
+        _cleanup_staged_writes(staged)
         raise
 
-    finally:
-
-        # Xóa file tạm và bản sao lưu không còn cần thiết.
-        for item in staged:
-
-            for temp_path in (item["temp"], item["backup"]):
-
-                if not temp_path or item["keep_backup"] and temp_path == item["backup"]:
-                    continue
-
-                if os.path.exists(temp_path):
-
-                    try:
-                        os.unlink(temp_path)
-                    except OSError:
-                        logger.warning(
-                            "Cannot remove temporary file: %s",
-                            temp_path,
-                        )
-
+    _atomic_replace_many(staged)
 
 # =====================================
 # PATH VALIDATION
@@ -993,6 +959,188 @@ def _prepare_rows(
     return grouped
 
 
+def _prepare_month_writes(
+    account_id: str,
+    months: List[str],
+    grouped: Dict[str, Dict[str, Dict[str, Any]]],
+    now: str,
+) -> Tuple[List[Dict[str, Any]], int, int, int, int]:
+    """Merge all requested months and stage JSON files before any replacement."""
+    prepared_writes = []
+    inserted = 0
+    updated = 0
+    unchanged = 0
+    preserved = 0
+
+    try:
+        for month in months:
+    
+            payload = _load_month_payload(
+                account_id,
+                month,
+            )
+    
+            old_rows = payload["data"]
+    
+            # Each month is processed exactly once. Pop its incoming index so
+            # the temporary record-key strings are released as soon as this
+            # month's merge is complete instead of being retained until commit.
+            incoming = grouped.pop(month, {})
+    
+            # Empty API responses are common for paused/removed objects and
+            # date ranges with no delivery. Validate record identities with a
+            # compact set rather than building a full key -> row dictionary that
+            # would be discarded immediately afterwards.
+            if not incoming:
+                seen_old_keys = set()
+    
+                for old_row in old_rows:
+                    key = make_record_key(old_row)
+    
+                    if not key:
+                        raise RuntimeError(
+                            f"Invalid old record key: {account_id}/{month}"
+                        )
+    
+                    if key in seen_old_keys:
+                        raise RuntimeError(
+                            f"Duplicate old record key: {key}"
+                        )
+    
+                    seen_old_keys.add(key)
+    
+                preserved += len(old_rows)
+                del seen_old_keys, incoming, old_rows, payload
+                continue
+    
+            merged = {}
+    
+            for old_row in old_rows:
+    
+                key = make_record_key(old_row)
+    
+                if not key:
+                    raise RuntimeError(
+                        f"Invalid old record key: {account_id}/{month}"
+                    )
+    
+                if key in merged:
+                    raise RuntimeError(
+                        f"Duplicate old record key: {key}"
+                    )
+    
+                merged[key] = old_row
+    
+            month_inserted = 0
+            month_updated = 0
+    
+            for key, new_row in incoming.items():
+    
+                old_row = merged.get(key)
+    
+                if old_row is None:
+    
+                    merged[key] = copy.deepcopy(new_row)
+                    inserted += 1
+                    month_inserted += 1
+    
+                else:
+    
+                    changed = _merge_record_in_place(
+                        old_row,
+                        new_row,
+                    )
+    
+                    if changed:
+                        updated += 1
+                        month_updated += 1
+                    else:
+                        unchanged += 1
+    
+                    # old_row is already the object stored in merged.
+    
+            # Every incoming key is present in merged after the insert/update
+            # pass above. Count retained old rows without another full key scan.
+            preserved += len(merged) - len(incoming)
+    
+            # Updates do not change record identity or sort fields. When
+            # there were no inserts and the stored rows are already ordered,
+            # preserve their order instead of sorting the entire month again.
+            # New inserts or legacy unsorted files still take the full sort path.
+            # When no new identities were inserted, merged preserves the
+            # original row order and its values were updated in place. Reuse the
+            # loaded list instead of allocating another O(n) list of row refs.
+            final_rows = (
+                list(merged.values())
+                if month_inserted
+                else old_rows
+            )
+            needs_sort = bool(month_inserted) or any(
+                (
+                    previous.get("date_start", ""),
+                    previous.get("level", ""),
+                    previous.get("object_id", ""),
+                ) > (
+                    current.get("date_start", ""),
+                    current.get("level", ""),
+                    current.get("object_id", ""),
+                )
+                for previous, current in zip(final_rows, final_rows[1:])
+            )
+            if needs_sort:
+                final_rows.sort(
+                    key=lambda row: (
+                        row.get("date_start", ""),
+                        row.get("level", ""),
+                        row.get("object_id", ""),
+                    )
+                )
+    
+            # Existing rows can be returned by Insights unchanged on every sync.
+            # If neither their metrics nor their ordering changed, leave the
+            # monthly file (including updated_at) untouched and avoid JSON encode,
+            # temp-file fsync, backup, and atomic replacement.
+            if not month_inserted and not month_updated and not needs_sort:
+                # The month was a true no-op. Release its lookup table now; the
+                # source rows remain owned by the caller and need no local map.
+                del merged, incoming, old_rows, payload, final_rows
+                continue
+    
+            final_payload = {
+                "account_id": account_id,
+                "month": month,
+                "updated_at": now,
+                "data": final_rows,
+            }
+    
+            path = _account_month_file(
+                account_id,
+                month,
+            )
+    
+            temp_path = _write_temp_json(path, final_payload)
+            prepared_writes.append({
+                "path": path,
+                "temp": temp_path,
+                "existed": False,
+                "backup": None,
+                "keep_backup": False,
+            })
+    
+            # The prepared payload now owns final_rows. The month lookup table
+            # and duplicate local references are no longer needed while the other
+            # months are processed or while the atomic write is staged.
+            del merged, incoming, old_rows, payload, final_rows, final_payload
+    
+    
+        return prepared_writes, inserted, updated, unchanged, preserved
+    except Exception:
+        # No destination has been replaced yet. Remove staged files if any
+        # later month fails validation or serialization.
+        _cleanup_staged_writes(prepared_writes)
+        raise
+
+
 # =====================================
 # UPDATE ADS
 # =====================================
@@ -1039,179 +1187,18 @@ def update_ads(
         until,
     )
 
-    prepared_writes = []
-
-    inserted = 0
-    updated = 0
-    unchanged = 0
-    preserved = 0
-
     now = datetime.now(
         timezone.utc
     ).isoformat()
 
-    # ---------------------------------
-    # Preflight: đọc và kiểm tra tất cả
-    # tháng trước khi ghi bất kỳ tháng nào.
-    # ---------------------------------
-
-    for month in months:
-
-        payload = _load_month_payload(
-            account_id,
-            month,
+    prepared_writes, inserted, updated, unchanged, preserved = (
+        _prepare_month_writes(
+            account_id=account_id,
+            months=months,
+            grouped=grouped,
+            now=now,
         )
-
-        old_rows = payload["data"]
-
-        # Each month is processed exactly once. Pop its incoming index so
-        # the temporary record-key strings are released as soon as this
-        # month's merge is complete instead of being retained until commit.
-        incoming = grouped.pop(month, {})
-
-        # Empty API responses are common for paused/removed objects and
-        # date ranges with no delivery. Validate record identities with a
-        # compact set rather than building a full key -> row dictionary that
-        # would be discarded immediately afterwards.
-        if not incoming:
-            seen_old_keys = set()
-
-            for old_row in old_rows:
-                key = make_record_key(old_row)
-
-                if not key:
-                    raise RuntimeError(
-                        f"Invalid old record key: {account_id}/{month}"
-                    )
-
-                if key in seen_old_keys:
-                    raise RuntimeError(
-                        f"Duplicate old record key: {key}"
-                    )
-
-                seen_old_keys.add(key)
-
-            preserved += len(old_rows)
-            del seen_old_keys, incoming, old_rows, payload
-            continue
-
-        merged = {}
-
-        for old_row in old_rows:
-
-            key = make_record_key(old_row)
-
-            if not key:
-                raise RuntimeError(
-                    f"Invalid old record key: {account_id}/{month}"
-                )
-
-            if key in merged:
-                raise RuntimeError(
-                    f"Duplicate old record key: {key}"
-                )
-
-            merged[key] = old_row
-
-        month_inserted = 0
-        month_updated = 0
-
-        for key, new_row in incoming.items():
-
-            old_row = merged.get(key)
-
-            if old_row is None:
-
-                merged[key] = copy.deepcopy(new_row)
-                inserted += 1
-                month_inserted += 1
-
-            else:
-
-                changed = _merge_record_in_place(
-                    old_row,
-                    new_row,
-                )
-
-                if changed:
-                    updated += 1
-                    month_updated += 1
-                else:
-                    unchanged += 1
-
-                # old_row is already the object stored in merged.
-
-        # Every incoming key is present in merged after the insert/update
-        # pass above. Count retained old rows without another full key scan.
-        preserved += len(merged) - len(incoming)
-
-        # Updates do not change record identity or sort fields. When
-        # there were no inserts and the stored rows are already ordered,
-        # preserve their order instead of sorting the entire month again.
-        # New inserts or legacy unsorted files still take the full sort path.
-        # When no new identities were inserted, merged preserves the
-        # original row order and its values were updated in place. Reuse the
-        # loaded list instead of allocating another O(n) list of row refs.
-        final_rows = (
-            list(merged.values())
-            if month_inserted
-            else old_rows
-        )
-        needs_sort = bool(month_inserted) or any(
-            (
-                previous.get("date_start", ""),
-                previous.get("level", ""),
-                previous.get("object_id", ""),
-            ) > (
-                current.get("date_start", ""),
-                current.get("level", ""),
-                current.get("object_id", ""),
-            )
-            for previous, current in zip(final_rows, final_rows[1:])
-        )
-        if needs_sort:
-            final_rows.sort(
-                key=lambda row: (
-                    row.get("date_start", ""),
-                    row.get("level", ""),
-                    row.get("object_id", ""),
-                )
-            )
-
-        # Existing rows can be returned by Insights unchanged on every sync.
-        # If neither their metrics nor their ordering changed, leave the
-        # monthly file (including updated_at) untouched and avoid JSON encode,
-        # temp-file fsync, backup, and atomic replacement.
-        if not month_inserted and not month_updated and not needs_sort:
-            # The month was a true no-op. Release its lookup table now; the
-            # source rows remain owned by the caller and need no local map.
-            del merged, incoming, old_rows, payload, final_rows
-            continue
-
-        final_payload = {
-            "account_id": account_id,
-            "month": month,
-            "updated_at": now,
-            "data": final_rows,
-        }
-
-        path = _account_month_file(
-            account_id,
-            month,
-        )
-
-        prepared_writes.append((
-            path,
-            final_payload,
-        ))
-
-        # The prepared payload now owns final_rows. The month lookup table
-        # and duplicate local references are no longer needed while the other
-        # months are processed or while the atomic write is staged.
-        del merged, incoming, old_rows, payload, final_rows, final_payload
-
-    # Every valid incoming date belongs to the requested range, so all
-    # populated month indexes have now been consumed.
+    )
     del grouped
 
     # ---------------------------------
@@ -1220,7 +1207,7 @@ def update_ads(
     # ---------------------------------
 
     if prepared_writes:
-        _atomic_write_many(
+        _atomic_replace_many(
             prepared_writes
         )
 
