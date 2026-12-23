@@ -516,5 +516,34 @@ class StreamingJsonWriteTests(unittest.TestCase):
             )
 
 
+    def test_multi_file_staging_error_leaves_all_existing_files_unchanged(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            first = os.path.join(temp_dir, "first.json")
+            second = os.path.join(temp_dir, "second.json")
+            originals = {
+                first: b'{"old":1}',
+                second: b'{"old":2}',
+            }
+            for path, content in originals.items():
+                with open(path, "wb") as file:
+                    file.write(content)
+
+            with self.assertRaises(ValueError):
+                storage._atomic_write_many([
+                    (first, {"new": 1}),
+                    (second, {"invalid_number": float("nan")}),
+                ])
+
+            for path, content in originals.items():
+                with open(path, "rb") as file:
+                    self.assertEqual(file.read(), content)
+
+            leftovers = [
+                name for name in os.listdir(temp_dir)
+                if name.startswith(".tmp_") or name.startswith(".bak_")
+            ]
+            self.assertEqual(leftovers, [])
+
+
 if __name__ == "__main__":
     unittest.main()
