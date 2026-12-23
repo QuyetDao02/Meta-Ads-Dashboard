@@ -10,6 +10,9 @@
   const PAGE_SIZE = 50;
   const CONCURRENCY = 8;
   const REACH_CONCURRENCY = 5;
+  // Bound retained monthly payloads. Rows currently displayed remain alive
+  // through state.rows; evicted months are fetched again only when revisited.
+  const MAX_CACHED_MONTH_FILES = 96;
 
   const REACH_API_URL =
     "https://meta-ads-reach-api.quyetdao02.workers.dev/api/reach";
@@ -1506,14 +1509,31 @@ function renderCalendar() {
   // LOAD ACCOUNT MONTH
   // =====================================
 
+  function trimAccountMonthCache() {
+    if (state.cache.size <= MAX_CACHED_MONTH_FILES) return;
+
+    // Cache entries are { promise, resolved }. Never evict in-flight requests:
+    // concurrent loadRows() jobs may still be awaiting the same promise.
+    for (const [key, entry] of state.cache) {
+      if (state.cache.size <= MAX_CACHED_MONTH_FILES) break;
+      if (!entry.resolved) continue;
+      state.cache.delete(key);
+    }
+  }
+
   async function loadAccountMonth(accountId, month) {
     const key = `${accountId}/${month}`;
+    const cached = state.cache.get(key);
 
-    if (state.cache.has(key)) {
-      return state.cache.get(key);
+    if (cached) {
+      // Refresh insertion order to implement least-recently-used eviction.
+      state.cache.delete(key);
+      state.cache.set(key, cached);
+      return cached.promise;
     }
 
-    const promise = fetchJSON(
+    const entry = { promise: null, resolved: false };
+    entry.promise = fetchJSON(
       new URL(
         `ads/${encodeURIComponent(accountId)}/${month}.json`,
         DATA_ROOT
@@ -1523,17 +1543,17 @@ function renderCalendar() {
         throw new Error(`File ${key} không có mảng data hợp lệ.`);
       }
 
+      entry.resolved = true;
+      trimAccountMonthCache();
       return payload.data;
+    }).catch(error => {
+      if (state.cache.get(key) === entry) state.cache.delete(key);
+      throw error;
     });
 
-    state.cache.set(key, promise);
-
-    try {
-      return await promise;
-    } catch (error) {
-      state.cache.delete(key);
-      throw error;
-    }
+    state.cache.set(key, entry);
+    trimAccountMonthCache();
+    return entry.promise;
   }
 
   // =====================================
