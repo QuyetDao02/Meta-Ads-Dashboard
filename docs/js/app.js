@@ -1784,7 +1784,9 @@ function renderCalendar() {
         : null;
       // Dashboard reduces each account/month file immediately. Ads Manager
       // retains compact daily metric rows for exact custom-column aggregation.
-      const dedupeByAccount = isDashboardLoad ? null : new Map();
+      // Manager mode always scopes the load to one selected account, so its
+      // dedupe index can use object ID directly instead of an account Map layer.
+      const dedupeByObject = isDashboardLoad ? null : new Map();
       const orderedRows = isDashboardLoad ? null : [];
       const errors = [];
 
@@ -1867,16 +1869,10 @@ function renderCalendar() {
               const dateStart = String(row.date_start || "").trim();
               if (!accountId || !objectId || !dateStart) continue;
 
-              let byObject = dedupeByAccount.get(accountId);
-              if (!byObject) {
-                byObject = new Map();
-                dedupeByAccount.set(accountId, byObject);
-              }
-
-              let byDate = byObject.get(objectId);
+              let byDate = dedupeByObject.get(objectId);
               if (!byDate) {
                 byDate = new Map();
-                byObject.set(objectId, byDate);
+                dedupeByObject.set(objectId, byDate);
               }
 
               const existingIndex = byDate.get(dateStart);
@@ -2715,38 +2711,33 @@ function renderCalendar() {
   // complete Meta raw_insights object wastes memory because the UI reads only
   // action arrays, supported video metrics and ranking fields from it.
   // Keep every selectable table metric while dropping unrelated payload data.
-  const COMPACT_BASE_ROW_FIELDS = [
+  const COMPACT_INSIGHT_SOURCE_FIELDS = new Set([
     "account_id", "account_name", "account_currency", "level",
     "campaign_id", "campaign_name", "adset_id", "adset_name",
     "ad_id", "ad_name", "date_start", "date_stop",
     "spend", "impressions", "clicks",
     "message_results", "results", "lead_results", "action_totals",
-    "frequency", "cost_per_thruplay", "result_type", "actions"
-  ];
+    "frequency", "cost_per_thruplay", "result_type", "actions",
+    ...COLUMN_CATALOG
+      .map(column => column.key)
+      .filter(key => key && !key.startsWith("action:"))
+  ]);
 
-  const COMPACT_RAW_INSIGHT_FIELDS = [
+  const COMPACT_RAW_INSIGHT_FIELDS = new Set([
     "actions",
     ...VIDEO_METRIC_KEYS,
     ...RANKING_METRIC_KEYS
-  ];
+  ]);
+
+  const hasOwnInsightField = (object, key) =>
+    Object.prototype.hasOwnProperty.call(object, key);
 
   function compactInsightRow(row) {
     if (!row || typeof row !== "object") return row;
 
     const compact = {};
-    const hasOwn = (object, key) =>
-      Object.prototype.hasOwnProperty.call(object, key);
-
-    for (const key of COMPACT_BASE_ROW_FIELDS) {
-      if (hasOwn(row, key)) compact[key] = row[key];
-    }
-
-    // This is the source of truth for selectable metrics. Keeping this list
-    // derived from the catalog prevents custom presets from losing a field.
-    for (const column of COLUMN_CATALOG) {
-      const key = column.key;
-      if (!key || key.startsWith("action:")) continue;
-      if (hasOwn(row, key)) compact[key] = row[key];
+    for (const key of COMPACT_INSIGHT_SOURCE_FIELDS) {
+      if (hasOwnInsightField(row, key)) compact[key] = row[key];
     }
 
     const rawInsights = row.raw_insights;
@@ -2756,18 +2747,23 @@ function renderCalendar() {
       !Array.isArray(rawInsights)
     ) {
       const compactRawInsights = {};
+      let hasCompactRawFields = false;
+
       for (const key of COMPACT_RAW_INSIGHT_FIELDS) {
-        if (hasOwn(rawInsights, key)) {
+        if (hasOwnInsightField(rawInsights, key)) {
           compactRawInsights[key] = rawInsights[key];
+          hasCompactRawFields = true;
         }
       }
-      if (Object.keys(compactRawInsights).length) {
+
+      if (hasCompactRawFields) {
         compact.raw_insights = compactRawInsights;
       }
     }
 
     return compact;
   }
+
   const COLUMN_PRESET_STORE = "metaAdsCustomColumnPresets:v1";
   const CUSTOM_COLUMN_STORE = "metaAdsActiveCustomColumns:v1";
   let activeCustomColumns = null;
