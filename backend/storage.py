@@ -1038,6 +1038,13 @@ def update_ads(
             {},
         )
 
+        # An empty Meta response must not rewrite an unchanged monthly file.
+        # The old rows and their keys have already been validated above, so
+        # retain them and skip serialization, backup, and atomic replacement.
+        if not incoming:
+            preserved += len(old_rows)
+            continue
+
         month_inserted = 0
 
         for key, new_row in incoming.items():
