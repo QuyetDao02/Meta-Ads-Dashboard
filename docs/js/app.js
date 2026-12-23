@@ -1594,11 +1594,23 @@ function renderCalendar() {
         throw new Error(`File ${key} không có mảng data hợp lệ.`);
       }
 
-      entry.rowCount = payload.data.length;
+      const rows = payload.data;
+      entry.rowCount = rows.length;
+
+      // Replace each parsed source row in place with the compact metric
+      // projection used by the Dashboard and Ads Manager. This releases
+      // unused raw_insights fields without creating a second full-size array.
+      for (let index = 0; index < rows.length; index++) {
+        const row = rows[index];
+        if (row && typeof row === "object") {
+          rows[index] = compactInsightRow(row);
+        }
+      }
+
       entry.resolved = true;
       state.cacheRowCount += entry.rowCount;
       trimAccountMonthCache();
-      return payload.data;
+      return rows;
     }).catch(error => {
       if (state.cache.get(key) === entry) {
         state.cache.delete(key);
@@ -1771,7 +1783,7 @@ function renderCalendar() {
         ? new Array(jobs.length)
         : null;
       // Dashboard reduces each account/month file immediately. Ads Manager
-      // still retains daily rows because custom columns need original metrics.
+      // retains compact daily metric rows for exact custom-column aggregation.
       const dedupeByAccount = isDashboardLoad ? null : new Map();
       const orderedRows = isDashboardLoad ? null : [];
       const errors = [];
@@ -2375,8 +2387,8 @@ function renderCalendar() {
       let item = groups.get(objectId);
       if (!item) {
         // Keep only fields consumed directly by the aggregate table.
-        // Every original Meta field remains available through the retained
-        // source row(s), including custom actions, video arrays and rankings.
+        // Compact source rows retain the selectable metric fields, actions,
+        // video arrays and ranking values needed by advanced columns.
         item = {
           account_id: row.account_id,
           account_name: row.account_name,
@@ -2698,6 +2710,64 @@ function renderCalendar() {
   const COLUMN_BY_KEY = new Map(
     COLUMN_CATALOG.map(column => [column.key, column])
   );
+
+  // The monthly cache is shared by Dashboard and Ads Manager. Retaining the
+  // complete Meta raw_insights object wastes memory because the UI reads only
+  // action arrays, supported video metrics and ranking fields from it.
+  // Keep every selectable table metric while dropping unrelated payload data.
+  const COMPACT_BASE_ROW_FIELDS = [
+    "account_id", "account_name", "account_currency", "level",
+    "campaign_id", "campaign_name", "adset_id", "adset_name",
+    "ad_id", "ad_name", "date_start", "date_stop",
+    "spend", "impressions", "clicks",
+    "message_results", "results", "lead_results", "action_totals",
+    "frequency", "cost_per_thruplay", "result_type", "actions"
+  ];
+
+  const COMPACT_RAW_INSIGHT_FIELDS = [
+    "actions",
+    ...VIDEO_METRIC_KEYS,
+    ...RANKING_METRIC_KEYS
+  ];
+
+  function compactInsightRow(row) {
+    if (!row || typeof row !== "object") return row;
+
+    const compact = {};
+    const hasOwn = (object, key) =>
+      Object.prototype.hasOwnProperty.call(object, key);
+
+    for (const key of COMPACT_BASE_ROW_FIELDS) {
+      if (hasOwn(row, key)) compact[key] = row[key];
+    }
+
+    // This is the source of truth for selectable metrics. Keeping this list
+    // derived from the catalog prevents custom presets from losing a field.
+    for (const column of COLUMN_CATALOG) {
+      const key = column.key;
+      if (!key || key.startsWith("action:")) continue;
+      if (hasOwn(row, key)) compact[key] = row[key];
+    }
+
+    const rawInsights = row.raw_insights;
+    if (
+      rawInsights &&
+      typeof rawInsights === "object" &&
+      !Array.isArray(rawInsights)
+    ) {
+      const compactRawInsights = {};
+      for (const key of COMPACT_RAW_INSIGHT_FIELDS) {
+        if (hasOwn(rawInsights, key)) {
+          compactRawInsights[key] = rawInsights[key];
+        }
+      }
+      if (Object.keys(compactRawInsights).length) {
+        compact.raw_insights = compactRawInsights;
+      }
+    }
+
+    return compact;
+  }
   const COLUMN_PRESET_STORE = "metaAdsCustomColumnPresets:v1";
   const CUSTOM_COLUMN_STORE = "metaAdsActiveCustomColumns:v1";
   let activeCustomColumns = null;

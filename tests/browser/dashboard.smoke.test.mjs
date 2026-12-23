@@ -28,6 +28,8 @@ function campaignRow({
   actions = [],
   actionTotals = null,
   inlineLinkClicks = 0,
+  uniqueClicks = 0,
+  purchaseRoas = null,
   outboundClicks = 0,
   postEngagement = null,
   videoPlays = null,
@@ -49,6 +51,7 @@ function campaignRow({
     spend,
     impressions,
     clicks,
+    unique_clicks: uniqueClicks,
     inline_link_clicks: inlineLinkClicks,
     outbound_clicks: outboundClicks,
     frequency,
@@ -59,6 +62,11 @@ function campaignRow({
       ...(videoPlays === null ? {} : {
         video_play_actions: [
           { action_type: "video_view", value: String(videoPlays) }
+        ]
+      }),
+      ...(purchaseRoas === null ? {} : {
+        purchase_roas: [
+          { action_type: "omni_purchase", value: String(purchaseRoas) }
         ]
       })
     }
@@ -127,6 +135,8 @@ const accountRows = {
       outboundClicks: 10,
       postEngagement: 6,
       videoPlays: 200,
+      uniqueClicks: 5,
+      purchaseRoas: 1.2,
       frequency: 3.5,
       costPerThruplay: 8.5,
       actions: [
@@ -207,6 +217,8 @@ const accountRows = {
       outboundClicks: 5,
       postEngagement: 4,
       videoPlays: 100,
+      uniqueClicks: 4,
+      purchaseRoas: 2.4,
       frequency: 2.5,
       costPerThruplay: 5.5,
       actions: [
@@ -493,6 +505,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     const alphaRow = page.locator('#dataTable tr:has(button[data-id="cmp-1"])');
     await page.locator("#columnPreset").selectOption("performance_clicks");
     let alphaCells = await alphaRow.locator("td").allTextContents();
+    assert.equal(alphaCells[8].trim(), "9", "generic selectable source metrics must sum after compaction");
     assert.equal(alphaCells[9].trim(), "30", "multi-day link clicks must aggregate");
     assert.equal(alphaCells[10].trim(), "0,98%", "multi-day inline-link CTR must use summed source metrics after a later duplicate updates impressions");
 
@@ -503,6 +516,10 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.locator("#columnPreset").selectOption("video");
     alphaCells = await alphaRow.locator("td").allTextContents();
     assert.equal(alphaCells[3].trim(), "300", "multi-day video actions must sum source rows");
+
+    await page.locator("#columnPreset").selectOption("sales");
+    alphaCells = await alphaRow.locator("td").allTextContents();
+    assert.equal(alphaCells[6].trim(), "2,4", "raw_insights ROAS must retain the first available source value after compaction");
 
     const singletonRow = page.locator('#dataTable tr:has(button[data-id="cmp-extra-01"])');
     alphaCells = await singletonRow.locator("td").allTextContents();
