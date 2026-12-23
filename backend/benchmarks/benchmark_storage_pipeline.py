@@ -204,6 +204,11 @@ def main() -> int:
         parser.error("--rows must be >= 12 so every month is represented")
 
     original_rows = [make_row(index) for index in range(args.rows)]
+    # Storage writes monthly rows in this stable order. Preserve that invariant
+    # so the unchanged case measures no-op merging, not legacy-file repair.
+    original_rows.sort(
+        key=lambda row: (row["date_start"], row["level"], row["object_id"])
+    )
     unchanged_rows = copy.deepcopy(original_rows)
     changed_rows = copy.deepcopy(original_rows)
     for row in changed_rows:
