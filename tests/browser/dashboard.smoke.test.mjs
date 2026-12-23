@@ -6,6 +6,8 @@ import { test } from "node:test";
 import { chromium } from "playwright";
 
 const ROOT = process.cwd();
+const EXTRA_CAMPAIGNS = Number(process.env.DASHBOARD_SMOKE_EXTRA_CAMPAIGNS || 55);
+const EXPECTED_CAMPAIGNS = EXTRA_CAMPAIGNS + 1;
 const MIME_TYPES = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
@@ -92,7 +94,7 @@ const accountRows = {
         { action_type: "lead", value: "2" }
       ]
     }),
-    ...Array.from({ length: 55 }, (_, index) =>
+    ...Array.from({ length: EXTRA_CAMPAIGNS }, (_, index) =>
       campaignRow({
         accountId: "123456",
         accountName: "Smoke VND",
@@ -300,16 +302,33 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     assert.equal(await page.locator("#impressionsKpi").textContent(), "9.000");
     assert.equal(await page.locator("#clicksKpi").textContent(), "225");
 
+    const aggregationStarted = performance.now();
     await page.locator("#managerNav").click();
     await page.waitForSelector("#dataTable [data-action='open-campaign']");
 
-    await page.waitForFunction(() =>
-      document.querySelector("#rowCount")?.textContent.includes("56")
+    await page.waitForFunction(expected =>
+      document.querySelector("#rowCount")?.textContent.includes(String(expected)),
+      EXPECTED_CAMPAIGNS
     );
-    assert.match(await page.locator("#pageInfo").textContent(), /Trang 1\/2/);
+    const aggregationAndFirstRenderMs = performance.now() - aggregationStarted;
+    const expectedPages = Math.ceil(EXPECTED_CAMPAIGNS / 50);
+    assert.match(
+      await page.locator("#pageInfo").textContent(),
+      new RegExp(`Trang 1\\/${expectedPages}`)
+    );
+    console.log(
+      `[frontend-perf] rows=${EXPECTED_CAMPAIGNS} aggregation_plus_first_page_ms=${aggregationAndFirstRenderMs.toFixed(1)}`
+    );
+    assert.ok(
+      aggregationAndFirstRenderMs < 10000,
+      `Aggregation and first page render took ${aggregationAndFirstRenderMs.toFixed(1)} ms`
+    );
 
     await page.locator("#nextPage").click();
-    assert.match(await page.locator("#pageInfo").textContent(), /Trang 2\/2/);
+    assert.match(
+      await page.locator("#pageInfo").textContent(),
+      new RegExp(`Trang 2\\/${expectedPages}`)
+    );
 
     await page.locator("#tableSearch").fill("Campaign Alpha");
     const campaignButton = page.locator(
