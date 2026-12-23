@@ -1059,6 +1059,36 @@ def update_ads(
 
         old_rows = payload["data"]
 
+        incoming = grouped.get(
+            month,
+            {},
+        )
+
+        # Empty API responses are common for paused/removed objects and
+        # date ranges with no delivery. Validate record identities with a
+        # compact set rather than building a full key -> row dictionary that
+        # would be discarded immediately afterwards.
+        if not incoming:
+            seen_old_keys = set()
+
+            for old_row in old_rows:
+                key = make_record_key(old_row)
+
+                if not key:
+                    raise RuntimeError(
+                        f"Invalid old record key: {account_id}/{month}"
+                    )
+
+                if key in seen_old_keys:
+                    raise RuntimeError(
+                        f"Duplicate old record key: {key}"
+                    )
+
+                seen_old_keys.add(key)
+
+            preserved += len(old_rows)
+            continue
+
         merged = {}
 
         for old_row in old_rows:
@@ -1076,18 +1106,6 @@ def update_ads(
                 )
 
             merged[key] = old_row
-
-        incoming = grouped.get(
-            month,
-            {},
-        )
-
-        # An empty Meta response must not rewrite an unchanged monthly file.
-        # The old rows and their keys have already been validated above, so
-        # retain them and skip serialization, backup, and atomic replacement.
-        if not incoming:
-            preserved += len(old_rows)
-            continue
 
         month_inserted = 0
         month_updated = 0

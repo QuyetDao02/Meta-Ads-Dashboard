@@ -234,6 +234,48 @@ class UpdateAdsEmptyResponseTests(unittest.TestCase):
             self.assertEqual(stats["preserved"], 1)
 
 
+class EmptyResponseValidationTests(unittest.TestCase):
+
+    def test_empty_meta_response_still_rejects_duplicate_old_record_keys(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            account_dir = os.path.join(temp_dir, "123456")
+            os.makedirs(account_dir)
+            path = os.path.join(account_dir, "2026-12.json")
+            duplicated = {
+                "account_id": "123456",
+                "level": "campaign",
+                "object_id": "campaign-1",
+                "date_start": "2026-12-02",
+                "date_stop": "2026-12-02",
+                "spend": 0,
+            }
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump({
+                    "account_id": "123456",
+                    "month": "2026-12",
+                    "updated_at": "keep",
+                    "data": [duplicated, dict(duplicated)],
+                }, file)
+
+            with (
+                patch.object(storage, "ADS_DATA_DIR", temp_dir),
+                patch.object(storage, "_atomic_write_many") as write_many,
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "Duplicate old record key",
+                ):
+                    storage.update_ads(
+                        account={"account_id": "123456"},
+                        new_rows=[],
+                        since="2026-12-01",
+                        until="2026-12-07",
+                        level="campaign",
+                    )
+
+            write_many.assert_not_called()
+
+
 class UpdateAdsOrderingTests(unittest.TestCase):
 
     def test_updates_keep_existing_sorted_order(self):
