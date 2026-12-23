@@ -151,6 +151,26 @@ class ActionAggregationTests(unittest.TestCase):
         self.assertEqual(result["raw_insights"], original)
         self.assertEqual(result["spend"], 10.5)
 
+    def test_normalize_insight_keeps_nested_hierarchy_fields_isolated(self):
+        row = {
+            "account_id": "123456",
+            "campaign_id": "987654",
+            "campaign_name": {"label": "Original campaign"},
+            "date_start": "2026-12-01",
+            "date_stop": "2026-12-01",
+        }
+
+        result = normalize_insight(row, "campaign")
+
+        self.assertIsNotNone(result)
+        result["campaign_name"]["label"] = "Changed result"
+        self.assertEqual(row["campaign_name"]["label"], "Original campaign")
+        self.assertEqual(
+            result["raw_insights"]["campaign_name"]["label"],
+            "Original campaign",
+        )
+
+
     def test_normalize_insight_keeps_missing_actions_distinct_from_zero(self):
         row = {
             "account_id": "123456",
