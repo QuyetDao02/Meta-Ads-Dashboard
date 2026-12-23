@@ -1,0 +1,371 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { test } from "node:test";
+import { chromium } from "playwright";
+
+const ROOT = process.cwd();
+const MIME_TYPES = {
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8"
+};
+
+function campaignRow({
+  accountId,
+  accountName,
+  currency,
+  campaignId,
+  campaignName,
+  date,
+  spend,
+  impressions,
+  clicks,
+  actions = []
+}) {
+  return {
+    account_id: accountId,
+    account_name: accountName,
+    account_currency: currency,
+    level: "campaign",
+    campaign_id: campaignId,
+    campaign_name: campaignName,
+    date_start: date,
+    date_stop: date,
+    spend,
+    impressions,
+    clicks,
+    raw_insights: { actions }
+  };
+}
+
+const accounts = {
+  accounts: [
+    {
+      account_id: "123456",
+      id: "123456",
+      name: "Smoke VND",
+      currency: "VND",
+      status: "active"
+    },
+    {
+      account_id: "654321",
+      id: "654321",
+      name: "Smoke USD",
+      currency: "USD",
+      status: "active"
+    }
+  ]
+};
+
+const accountRows = {
+  "123456": [
+    campaignRow({
+      accountId: "123456",
+      accountName: "Smoke VND",
+      currency: "VND",
+      campaignId: "cmp-1",
+      campaignName: "Campaign Alpha",
+      date: "2026-12-01",
+      spend: 100,
+      impressions: 1000,
+      clicks: 50,
+      actions: [
+        { action_type: "messaging_conversation_started_7d", value: "2" },
+        { action_type: "lead", value: "1" }
+      ]
+    }),
+    campaignRow({
+      accountId: "123456",
+      accountName: "Smoke VND",
+      currency: "VND",
+      campaignId: "cmp-1",
+      campaignName: "Campaign Alpha",
+      date: "2026-12-02",
+      spend: 200,
+      impressions: 2000,
+      clicks: 100,
+      actions: [
+        { action_type: "messaging_conversation_started_7d", value: "3" },
+        { action_type: "lead", value: "2" }
+      ]
+    }),
+    ...Array.from({ length: 55 }, (_, index) =>
+      campaignRow({
+        accountId: "123456",
+        accountName: "Smoke VND",
+        currency: "VND",
+        campaignId: `cmp-extra-${String(index + 1).padStart(2, "0")}`,
+        campaignName: `Campaign Extra ${String(index + 1).padStart(2, "0")}`,
+        date: "2026-12-01",
+        spend: 1,
+        impressions: 100,
+        clicks: 1
+      })
+    ),
+    {
+      account_id: "123456",
+      account_name: "Smoke VND",
+      account_currency: "VND",
+      level: "adset",
+      campaign_id: "cmp-1",
+      campaign_name: "Campaign Alpha",
+      adset_id: "set-1",
+      adset_name: "Alpha Adset",
+      date_start: "2026-12-01",
+      date_stop: "2026-12-01",
+      spend: 100,
+      impressions: 1000,
+      clicks: 50,
+      raw_insights: { actions: [] }
+    },
+    {
+      account_id: "123456",
+      account_name: "Smoke VND",
+      account_currency: "VND",
+      level: "ad",
+      campaign_id: "cmp-1",
+      campaign_name: "Campaign Alpha",
+      adset_id: "set-1",
+      adset_name: "Alpha Adset",
+      ad_id: "30001",
+      ad_name: "Alpha Ad",
+      date_start: "2026-12-01",
+      date_stop: "2026-12-01",
+      spend: 100,
+      impressions: 1000,
+      clicks: 50,
+      raw_insights: { actions: [] }
+    }
+  ],
+  "654321": [
+    campaignRow({
+      accountId: "654321",
+      accountName: "Smoke USD",
+      currency: "USD",
+      campaignId: "cmp-2",
+      campaignName: "Campaign Dollar",
+      date: "2026-12-01",
+      spend: 10,
+      impressions: 500,
+      clicks: 20,
+      actions: [
+        { action_type: "messaging_conversation_started_7d", value: "1" },
+        { action_type: "lead", value: "1" }
+      ]
+    })
+  ]
+};
+
+async function startStaticServer() {
+  const server = createServer(async (request, response) => {
+    try {
+      const pathname = decodeURIComponent(
+        new URL(request.url, "http://127.0.0.1").pathname
+      );
+      const relativePath = pathname === "/"
+        ? "docs/index.html"
+        : pathname.replace(/^\/+/, "");
+      const absolutePath = path.resolve(ROOT, relativePath);
+
+      if (
+        absolutePath !== ROOT &&
+        !absolutePath.startsWith(ROOT + path.sep)
+      ) {
+        response.writeHead(403).end("Forbidden");
+        return;
+      }
+
+      const body = await readFile(absolutePath);
+      const type = MIME_TYPES[path.extname(absolutePath)] || "application/octet-stream";
+      response.writeHead(200, { "Content-Type": type });
+      response.end(body);
+    } catch {
+      response.writeHead(404).end("Not found");
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+
+  const address = server.address();
+  return {
+    server,
+    url: `http://127.0.0.1:${address.port}/docs/index.html`
+  };
+}
+
+test("dashboard loads metrics, filters accounts, drills down and opens ad creative", async () => {
+  const { server, url } = await startStaticServer();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  const pageErrors = [];
+  const reachRequests = [];
+  const creativeRequests = [];
+
+  page.on("pageerror", error => pageErrors.push(error.message));
+
+  await page.route("https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js", route =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `
+        window.Chart = class {
+          constructor(context, config) {
+            this.context = context;
+            this.config = config;
+          }
+          destroy() {}
+        };
+      `
+    })
+  );
+  await page.route("https://fonts.googleapis.com/**", route => route.abort());
+  await page.route("https://fonts.gstatic.com/**", route => route.abort());
+
+  await page.route("**/data/accounts.json", route =>
+    route.fulfill({ json: accounts })
+  );
+
+  await page.route(/\/data\/ads\/\d+\/\d{4}-\d{2}\.json$/, route => {
+    const match = new URL(route.request().url()).pathname.match(
+      /\/data\/ads\/(\d+)\/\d{4}-\d{2}\.json$/
+    );
+    const accountId = match?.[1];
+    const data = accountRows[accountId];
+    if (!data) {
+      return route.fulfill({ status: 404, json: { error: "unknown account" } });
+    }
+    return route.fulfill({
+      json: {
+        account_id: accountId,
+        month: "2026-12",
+        updated_at: "2026-12-23T00:00:00+00:00",
+        data
+      }
+    });
+  });
+
+  await page.route("https://meta-ads-reach-api.quyetdao02.workers.dev/api/reach", async route => {
+    const request = route.request().postDataJSON();
+    reachRequests.push(request);
+    let reach = request.account_id === "123456" ? 333 : 222;
+    if (request.level === "campaign") reach = 111;
+    if (request.level === "adset") reach = 77;
+    await route.fulfill({ json: { success: true, reach } });
+  });
+
+  await page.route("https://meta-ads-reach-api.quyetdao02.workers.dev/api/ad-creative", async route => {
+    const request = route.request().postDataJSON();
+    creativeRequests.push(request);
+    await route.fulfill({
+      json: {
+        success: true,
+        ad: { id: request.ad_id, effective_status: "ACTIVE" },
+        creative: {
+          id: "creative-smoke",
+          primary_text: "Primary copy browser smoke test",
+          title: "Creative smoke test",
+          media: []
+        }
+      }
+    });
+  });
+
+  try {
+    await page.goto(url, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() =>
+      !document.querySelector("#dashboard")?.classList.contains("hidden")
+    );
+
+    await page.locator("#dateFrom").evaluate(element => {
+      element.value = "2026-12-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#dateTo").evaluate(element => {
+      element.value = "2026-12-02";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#applyBtn").click();
+
+    await page.waitForFunction(() =>
+      document.querySelectorAll("#spendKpis .currency-line").length === 2
+    );
+    await page.waitForFunction(() =>
+      document.querySelector("#reachKpi")?.textContent === "555"
+    );
+    assert.equal(await page.locator("#impressionsKpi").textContent(), "3.500");
+    assert.equal(await page.locator("#clicksKpi").textContent(), "170");
+
+    await page.locator("#managerNav").click();
+    await page.waitForSelector("#dataTable [data-action='open-campaign']");
+
+    await page.waitForFunction(() =>
+      document.querySelector("#rowCount")?.textContent.includes("56")
+    );
+    assert.match(await page.locator("#pageInfo").textContent(), /Trang 1\/2/);
+
+    await page.locator("#nextPage").click();
+    assert.match(await page.locator("#pageInfo").textContent(), /Trang 2\/2/);
+
+    await page.locator("#tableSearch").fill("Campaign Alpha");
+    const campaignButton = page.locator(
+      "#dataTable [data-action='open-campaign']"
+    );
+    await campaignButton.waitFor();
+    assert.equal(await campaignButton.count(), 1);
+    await campaignButton.click();
+
+    await page.waitForSelector("#dataTable [data-action='open-adset']");
+    assert.equal(
+      await page.locator("#dataTable [data-action='open-adset']").textContent(),
+      "Alpha Adset ↗"
+    );
+    await page.waitForFunction(() =>
+      document.querySelector("#reachKpi")?.textContent === "111"
+    );
+
+    await page.locator("#dataTable [data-action='open-adset']").click();
+    await page.waitForSelector("#dataTable [data-action='open-ad']");
+    assert.equal(
+      await page.locator("#dataTable [data-action='open-ad']").textContent(),
+      "Alpha Ad ↗"
+    );
+    await page.waitForFunction(() =>
+      document.querySelector("#reachKpi")?.textContent === "77"
+    );
+
+    await page.locator("#dataTable [data-action='open-ad']").click();
+    await page.waitForSelector("#adCreativeModal:not(.hidden)");
+    await page.waitForSelector("#creativeModalBody .creative-copy");
+    assert.equal(
+      await page.locator("#creativeModalBody .creative-copy").textContent(),
+      "Primary copy browser smoke test"
+    );
+
+    assert.deepEqual(creativeRequests, [{ ad_id: "30001" }]);
+    assert.ok(
+      reachRequests.some(request =>
+        request.level === "campaign" &&
+        request.filter_field === "campaign.id" &&
+        request.filter_id === "cmp-1"
+      ),
+      "campaign-level Reach request must be scoped to selected campaign"
+    );
+    assert.ok(
+      reachRequests.some(request =>
+        request.level === "adset" &&
+        request.filter_field === "adset.id" &&
+        request.filter_id === "set-1"
+      ),
+      "adset-level Reach request must be scoped to selected ad set"
+    );
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
