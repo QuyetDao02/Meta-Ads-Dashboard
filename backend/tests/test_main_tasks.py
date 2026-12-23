@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import sys
 import time
@@ -137,6 +139,44 @@ class SyncCheckpointBatchingTests(unittest.TestCase):
                 ("save", 3),
             ],
         )
+
+
+class TaskFingerprintTests(unittest.TestCase):
+
+    def test_streamed_fingerprint_matches_previous_canonical_json_hash(self):
+        samples = [
+            [],
+            [
+                {
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "since": "2026-12-01",
+                    "until": "2026-12-07",
+                },
+                {
+                    "extra": {"enabled": True, "labels": ["đã xử lý", None]},
+                    "account_id": "654321",
+                    "level": "ad",
+                    "since": "2026-11-01",
+                    "until": "2026-11-07",
+                },
+            ],
+        ]
+
+        for tasks in samples:
+            with self.subTest(tasks=tasks):
+                expected = hashlib.sha256(
+                    json.dumps(
+                        tasks,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                ).hexdigest()
+
+                self.assertEqual(
+                    main.task_fingerprint(tasks),
+                    expected,
+                )
 
 
 if __name__ == "__main__":
