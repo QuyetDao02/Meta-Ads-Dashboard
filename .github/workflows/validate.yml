@@ -16,8 +16,15 @@ jobs:
     name: Python, JavaScript, and backend tests
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout only files required by validation
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            /backend/
+            /docs/js/app.js
+            /requirements.txt
+          sparse-checkout-cone-mode: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
