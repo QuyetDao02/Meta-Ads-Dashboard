@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 
 from datetime import date, datetime, timezone
@@ -241,46 +242,81 @@ def _atomic_write_json(
         raise
 
 
+def _copy_temp_file(source_path: str, target_path: str) -> str:
+    """
+    Sao lưu file theo luồng vào cùng thư mục, không nạp toàn bộ
+    nội dung file cũ vào RAM.
+    """
+
+    directory = os.path.dirname(target_path)
+    os.makedirs(directory, exist_ok=True)
+
+    fd, backup_path = tempfile.mkstemp(
+        prefix=".bak_",
+        suffix=".json",
+        dir=directory,
+    )
+
+    try:
+        with open(source_path, "rb") as source:
+            with os.fdopen(fd, "wb") as backup:
+                shutil.copyfileobj(source, backup, length=1024 * 1024)
+                backup.flush()
+                os.fsync(backup.fileno())
+
+        return backup_path
+
+    except Exception:
+        try:
+            os.unlink(backup_path)
+        except OSError:
+            pass
+        raise
+
+
 def _atomic_write_many(
     items: List[Tuple[str, Any]],
 ) -> None:
     """
     Chuẩn bị toàn bộ file trước khi thay thế.
 
-    Nếu một thao tác thay thế thất bại, cố gắng
+    Bản sao lưu được ghi ra đĩa theo luồng để tránh giữ toàn bộ
+    nội dung các file cũ trong RAM. Nếu thay thế thất bại, cố gắng
     khôi phục các file đã thay thế trước đó.
     """
 
     staged = []
-    originals = {}
     replaced = []
 
     try:
 
-        # Giai đoạn 1: chuẩn bị tất cả file tạm.
+        # Giai đoạn 1: chuẩn bị file mới và bản sao lưu trên đĩa.
         for path, data in items:
-
-            content = _json_bytes(data)
-
-            existed = os.path.exists(path)
-
-            original = None
-
-            if existed:
-
-                with open(path, "rb") as file:
-                    original = file.read()
 
             temp_path = _write_temp_file(
                 path,
-                content,
+                _json_bytes(data),
             )
+
+            existed = os.path.exists(path)
+            backup_path = None
+
+            if existed:
+                try:
+                    backup_path = _copy_temp_file(path, path)
+                except Exception:
+                    try:
+                        os.unlink(temp_path)
+                    except OSError:
+                        pass
+                    raise
 
             staged.append({
                 "path": path,
                 "temp": temp_path,
                 "existed": existed,
-                "original": original,
+                "backup": backup_path,
+                "keep_backup": False,
             })
 
         # Giai đoạn 2: thay thế file.
@@ -308,15 +344,11 @@ def _atomic_write_many(
 
                 if item["existed"]:
 
-                    backup_path = _write_temp_file(
-                        path,
-                        item["original"],
-                    )
-
                     os.replace(
-                        backup_path,
+                        item["backup"],
                         path,
                     )
+                    item["backup"] = None
 
                 elif os.path.exists(path):
 
@@ -324,29 +356,34 @@ def _atomic_write_many(
 
             except Exception:
 
+                item["keep_backup"] = True
                 logger.exception(
-                    "Rollback failed for %s",
+                    "Rollback failed for %s; backup retained at %s",
                     path,
+                    item["backup"],
                 )
 
         raise
 
     finally:
 
-        # Xóa các file tạm còn sót.
+        # Xóa file tạm và bản sao lưu không còn cần thiết.
         for item in staged:
 
-            temp_path = item["temp"]
+            for temp_path in (item["temp"], item["backup"]):
 
-            if os.path.exists(temp_path):
+                if not temp_path or item["keep_backup"] and temp_path == item["backup"]:
+                    continue
 
-                try:
-                    os.unlink(temp_path)
-                except OSError:
-                    logger.warning(
-                        "Cannot remove temporary file: %s",
-                        temp_path,
-                    )
+                if os.path.exists(temp_path):
+
+                    try:
+                        os.unlink(temp_path)
+                    except OSError:
+                        logger.warning(
+                            "Cannot remove temporary file: %s",
+                            temp_path,
+                        )
 
 
 # =====================================
