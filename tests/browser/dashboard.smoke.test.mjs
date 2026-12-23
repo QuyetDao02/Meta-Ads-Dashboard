@@ -517,13 +517,13 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     alphaCells = await alphaRow.locator("td").allTextContents();
     assert.equal(alphaCells[3].trim(), "300", "multi-day video actions must sum source rows");
 
+    const singletonRow = page.locator('#dataTable tr:has(button[data-id="cmp-extra-01"])');
+    alphaCells = await singletonRow.locator("td").allTextContents();
+    assert.equal(alphaCells[3].trim(), "4", "single-row video metrics must resolve the compact source row");
+
     await page.locator("#columnPreset").selectOption("sales");
     alphaCells = await alphaRow.locator("td").allTextContents();
     assert.equal(alphaCells[6].trim(), "2,4", "raw_insights ROAS must retain the first available source value after compaction");
-
-    const singletonRow = page.locator('#dataTable tr:has(button[data-id="cmp-extra-01"])');
-    alphaCells = await singletonRow.locator("td").allTextContents();
-    assert.equal(alphaCells[3].trim(), "4", "single-row video metrics must resolve the original source row");
 
     await page.locator("#columnPreset").selectOption("delivery");
     alphaCells = await alphaRow.locator("td").allTextContents();
