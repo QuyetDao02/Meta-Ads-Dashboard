@@ -1038,6 +1038,16 @@ class StreamedMonthUpdateTests(unittest.TestCase):
                     )
                 )
 
+            # Corrupt the stored envelope identity so the production
+            # streaming path must reject it after decoding the data rows.
+            payload_text = payload_text.replace(
+                '"account_id":"123456"',
+                '"account_id":"999999"',
+                1,
+            )
+            with open(path, "w", encoding="utf-8") as file:
+                file.write(payload_text)
+
             with patch.object(storage, "ADS_DATA_DIR", temp_dir):
                 with self.assertRaisesRegex(RuntimeError, "Account mismatch"):
                     storage.update_ads(
