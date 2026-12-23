@@ -537,7 +537,10 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       dateDropdown.y + dateDropdown.height <= 844,
       `date picker must fit the mobile viewport: ${JSON.stringify(dateDropdown)}`
     );
-    await page.locator("#dateRangeButton").click();
+    await page.locator("#dashboardNav").click();
+    await page.waitForFunction(() =>
+      document.querySelector("#dateRangeDropdown")?.classList.contains("hidden")
+    );
 
     // Wide ad tables must scroll inside their own container, not the whole page.
     await page.locator("#managerNav").click();
