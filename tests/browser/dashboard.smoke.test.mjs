@@ -466,7 +466,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.locator("#columnPreset").selectOption("performance_clicks");
     let alphaCells = await alphaRow.locator("td").allTextContents();
     assert.equal(alphaCells[9].trim(), "30", "multi-day link clicks must aggregate");
-    assert.equal(alphaCells[10].trim(), "1%", "multi-day inline-link CTR must use summed source metrics");
+    assert.equal(alphaCells[10].trim(), "0,98%", "multi-day inline-link CTR must use summed source metrics after a later duplicate updates impressions");
 
     await page.locator("#columnPreset").selectOption("engagement");
     alphaCells = await alphaRow.locator("td").allTextContents();
