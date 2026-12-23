@@ -1134,6 +1134,85 @@ def _stage_streamed_month_update(
         key=lambda item: item[0],
     )
 
+    # First scan without creating an output file. The common incremental
+    # case is an identical Meta response; avoid serializing an entire large
+    # month to a temp file only to delete it after discovering there are no
+    # changes. If the first difference is found, the write pass below decodes
+    # the same in-memory JSON text again and stages the merged output.
+    scan_inserted = 0
+    scan_unchanged = 0
+    scan_preserved = 0
+    scan_incoming_index = 0
+    scan_previous_sort_key = None
+
+    try:
+        for old_row in _iter_month_payload_rows_from_text(
+            text,
+            account_id,
+            month,
+            path,
+        ):
+            old_key = make_record_key(old_row)
+            if not old_key:
+                raise RuntimeError(
+                    f"Invalid old record key: {account_id}/{month}"
+                )
+
+            old_sort_key = _record_sort_key(old_row)
+            if scan_previous_sort_key is not None:
+                if old_sort_key < scan_previous_sort_key:
+                    raise _UnsortedMonthRows
+                if old_sort_key == scan_previous_sort_key:
+                    raise RuntimeError(
+                        f"Duplicate old record key: {old_key}"
+                    )
+            scan_previous_sort_key = old_sort_key
+
+            matched = False
+            while scan_incoming_index < len(incoming_items):
+                new_sort_key, new_key, new_row = incoming_items[scan_incoming_index]
+                if new_sort_key < old_sort_key:
+                    # An incoming row must be inserted before this old row.
+                    # Let the write pass build and validate the full result.
+                    return None
+                if new_sort_key == old_sort_key:
+                    if new_key != old_key:
+                        raise RuntimeError(
+                            f"Record key/order mismatch: {old_key}"
+                        )
+                    if _merge_record_in_place(old_row, new_row):
+                        # A real update is needed. Discard this scan's decoded
+                        # row and continue with the output pass below.
+                        break
+                    scan_unchanged += 1
+                    scan_incoming_index += 1
+                    matched = True
+                break
+
+            if scan_incoming_index < len(incoming_items):
+                new_sort_key = incoming_items[scan_incoming_index][0]
+                if new_sort_key == old_sort_key and not matched:
+                    # The matching row differs. This is a real update.
+                    return None
+
+            if not matched:
+                scan_preserved += 1
+
+        if scan_incoming_index < len(incoming_items):
+            # There are incoming rows after the final old record.
+            return None
+
+        return {
+            "staged": None,
+            "inserted": scan_inserted,
+            "updated": 0,
+            "unchanged": scan_unchanged,
+            "preserved": scan_preserved,
+        }
+
+    except _UnsortedMonthRows:
+        return None
+
     directory = os.path.dirname(path)
     fd, temp_path = tempfile.mkstemp(
         prefix=".tmp_",

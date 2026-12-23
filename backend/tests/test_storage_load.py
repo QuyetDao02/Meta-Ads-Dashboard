@@ -917,6 +917,11 @@ class StreamedMonthUpdateTests(unittest.TestCase):
                     "_load_month_payload",
                     side_effect=AssertionError("stream path should not load a full payload"),
                 ),
+                patch.object(
+                    storage.tempfile,
+                    "mkstemp",
+                    side_effect=AssertionError("no-op stream path must not create a temp file"),
+                ),
             ):
                 result = storage.update_ads(
                     account={"account_id": "123456"},
