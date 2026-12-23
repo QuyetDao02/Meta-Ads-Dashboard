@@ -897,6 +897,47 @@ class InPlaceRecordMergeTests(unittest.TestCase):
         self.assertEqual(old_row["raw_insights"]["actions"][0]["value"], "2")
         self.assertEqual(old_row["custom"]["new_nested"]["value"], 0)
 
+    def test_equivalent_nested_values_are_not_deep_copied(self):
+        old_row = {
+            "spend": 12,
+            "actions": [{"action_type": "lead", "value": "3"}],
+            "raw_insights": {
+                "spend": "12",
+                "actions": [{"action_type": "lead", "value": "3"}],
+            },
+            "_collector": {"processor_version": "v1"},
+        }
+        incoming = {
+            "spend": 12,
+            "actions": [{"action_type": "lead", "value": "3"}],
+            "raw_insights": {
+                "spend": "12",
+                "actions": [{"action_type": "lead", "value": "3"}],
+            },
+            "_collector": {"processor_version": "v1"},
+        }
+        original_actions = old_row["actions"]
+        original_raw_actions = old_row["raw_insights"]["actions"]
+        original_collector = old_row["_collector"]
+
+        with patch.object(
+            storage.copy,
+            "deepcopy",
+            side_effect=AssertionError(
+                "identical incoming values should not be copied"
+            ),
+        ):
+            changed = storage._merge_record_in_place(old_row, incoming)
+
+        self.assertFalse(changed)
+        self.assertIs(old_row["actions"], original_actions)
+        self.assertIs(
+            old_row["raw_insights"]["actions"],
+            original_raw_actions,
+        )
+        self.assertIs(old_row["_collector"], original_collector)
+
+
     def test_merge_returns_false_for_equivalent_record(self):
         old_row = {
             "spend": 0,

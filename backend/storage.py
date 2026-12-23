@@ -515,10 +515,13 @@ def _merge_dict_in_place(
                 changed = True
             continue
 
-        copied = copy.deepcopy(value)
-        if key not in old or copied != previous:
-            old[key] = copied
-            changed = True
+        # Most incremental sync rows repeat values already stored. Compare
+        # before deepcopy so identical scalars/lists allocate nothing.
+        if key in old and value == previous:
+            continue
+
+        old[key] = copy.deepcopy(value)
+        changed = True
 
     return changed
 
@@ -549,16 +552,14 @@ def _merge_record_in_place(
                 if _merge_dict_in_place(previous, value):
                     changed = True
             else:
-                copied = copy.deepcopy(value)
-                if key not in old_row or copied != previous:
-                    old_row[key] = copied
+                if key not in old_row or value != previous:
+                    old_row[key] = copy.deepcopy(value)
                     changed = True
             continue
 
         if key == "_collector":
-            copied = copy.deepcopy(value)
-            if key not in old_row or copied != previous:
-                old_row[key] = copied
+            if key not in old_row or value != previous:
+                old_row[key] = copy.deepcopy(value)
                 changed = True
             continue
 
@@ -567,10 +568,11 @@ def _merge_record_in_place(
                 changed = True
             continue
 
-        copied = copy.deepcopy(value)
-        if key not in old_row or copied != previous:
-            old_row[key] = copied
-            changed = True
+        if key in old_row and value == previous:
+            continue
+
+        old_row[key] = copy.deepcopy(value)
+        changed = True
 
     return changed
 
