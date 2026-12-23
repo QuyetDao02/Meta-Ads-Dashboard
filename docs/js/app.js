@@ -26,6 +26,7 @@
     accounts: [],
     rows: [],
     filteredRows: [],
+    dashboardMetrics: null,
     page: 1,
 
     spendCharts: [],
@@ -1713,6 +1714,18 @@ function renderCalendar() {
   async function loadRows() {
     const version = ++state.loadVersion;
 
+    // Release the previous view's detailed source rows before the next
+    // account/range load starts. The Manager view rebuilds its aggregates.
+    state.rows = [];
+    state.filteredRows = [];
+    state.dashboardMetrics = null;
+    state.aggregateCache = {
+      sourceRows: null,
+      level: null,
+      accountId: null,
+      value: null
+    };
+
     state.loading = true;
 
     $("refreshBtn").disabled = true;
@@ -1753,60 +1766,114 @@ function renderCalendar() {
           normalizeAccountId(account.account_id)
         )
       );
-      // The level is fixed by the filter below, so index only the varying
-      // dimensions. Store output positions to preserve Map#set semantics:
-      // first-seen order stays stable, while a later duplicate replaces the row.
-      const dedupeByAccount = new Map();
-      const orderedRows = [];
+      const isDashboardLoad = state.viewMode === "dashboard";
+      const jobSummaries = isDashboardLoad
+        ? new Array(jobs.length)
+        : null;
+      // Dashboard reduces each account/month file immediately. Ads Manager
+      // still retains daily rows because custom columns need original metrics.
+      const dedupeByAccount = isDashboardLoad ? null : new Map();
+      const orderedRows = isDashboardLoad ? null : [];
       const errors = [];
 
       let completed = 0;
 
-      await Limit(jobs, CONCURRENCY, async job => {
+      await Limit(jobs, CONCURRENCY, async (job, jobIndex) => {
         try {
           const data = await loadAccountMonth(
             job.account.account_id,
             job.month
           );
 
-          // Filter and deduplicate while consuming each monthly file.
-          // This avoids retaining a second full-size array of all loaded rows.
-          for (const row of data) {
-            if (!row || typeof row !== "object") continue;
+          if (isDashboardLoad) {
+            // Backend storage partitions and deduplicates records by account,
+            // level, object and date before writing each monthly file.
+            // Keep a local last-row-wins guard for duplicates inside it.
+            // Job summaries contain only KPIs and daily chart totals, not rows.
+            const jobDedupeByAccount = new Map();
+            const jobRows = [];
 
-            const accountId = getRowAccountId(row);
-            if (!activeIds.has(accountId)) continue;
-            if (!row.date_start) continue;
+            for (const row of data) {
+              if (!row || typeof row !== "object") continue;
 
-            if (row.date_start < start || row.date_start > end) {
-              continue;
+              const accountId = getRowAccountId(row);
+              if (!activeIds.has(accountId)) continue;
+              if (!row.date_start) continue;
+
+              if (row.date_start < start || row.date_start > end) {
+                continue;
+              }
+
+              if (row.level !== state.level) continue;
+              if (!matchesHierarchy(row)) continue;
+
+              const objectId = getObjectId(row);
+              const dateStart = String(row.date_start || "").trim();
+              if (!accountId || !objectId || !dateStart) continue;
+
+              let byObject = jobDedupeByAccount.get(accountId);
+              if (!byObject) {
+                byObject = new Map();
+                jobDedupeByAccount.set(accountId, byObject);
+              }
+
+              let byDate = byObject.get(objectId);
+              if (!byDate) {
+                byDate = new Map();
+                byObject.set(objectId, byDate);
+              }
+
+              const existingIndex = byDate.get(dateStart);
+              if (existingIndex === undefined) {
+                byDate.set(dateStart, jobRows.length);
+                jobRows.push(row);
+              } else {
+                jobRows[existingIndex] = row;
+              }
             }
 
-            if (row.level !== state.level) continue;
-            if (!matchesHierarchy(row)) continue;
-
-            const objectId = getObjectId(row);
-            const dateStart = String(row.date_start || "").trim();
-            if (!accountId || !objectId || !dateStart) continue;
-
-            let byObject = dedupeByAccount.get(accountId);
-            if (!byObject) {
-              byObject = new Map();
-              dedupeByAccount.set(accountId, byObject);
+            if (jobRows.length) {
+              jobSummaries[jobIndex] = collectDashboardMetrics(jobRows);
             }
+          } else {
+            // Ads Manager requires the full source row for custom columns.
+            for (const row of data) {
+              if (!row || typeof row !== "object") continue;
 
-            let byDate = byObject.get(objectId);
-            if (!byDate) {
-              byDate = new Map();
-              byObject.set(objectId, byDate);
-            }
+              const accountId = getRowAccountId(row);
+              if (!activeIds.has(accountId)) continue;
+              if (!row.date_start) continue;
 
-            const existingIndex = byDate.get(dateStart);
-            if (existingIndex === undefined) {
-              byDate.set(dateStart, orderedRows.length);
-              orderedRows.push(row);
-            } else {
-              orderedRows[existingIndex] = row;
+              if (row.date_start < start || row.date_start > end) {
+                continue;
+              }
+
+              if (row.level !== state.level) continue;
+              if (!matchesHierarchy(row)) continue;
+
+              const objectId = getObjectId(row);
+              const dateStart = String(row.date_start || "").trim();
+              if (!accountId || !objectId || !dateStart) continue;
+
+              let byObject = dedupeByAccount.get(accountId);
+              if (!byObject) {
+                byObject = new Map();
+                dedupeByAccount.set(accountId, byObject);
+              }
+
+              let byDate = byObject.get(objectId);
+              if (!byDate) {
+                byDate = new Map();
+                byObject.set(objectId, byDate);
+              }
+
+              const existingIndex = byDate.get(dateStart);
+              if (existingIndex === undefined) {
+                byDate.set(dateStart, orderedRows.length);
+                orderedRows.push(row);
+              } else {
+                orderedRows[existingIndex] = row;
+              }
             }
           }
         } catch (error) {
@@ -1829,7 +1896,19 @@ function renderCalendar() {
 
       if (version !== state.loadVersion) return;
 
-      state.rows = orderedRows;
+      if (isDashboardLoad) {
+        const combinedMetrics = createEmptyDashboardMetrics();
+        // Merge in deterministic account/month order even though file fetches
+        // were concurrent. Each job releases its temporary row list afterward.
+        for (const summary of jobSummaries) {
+          if (summary) mergeDashboardMetrics(combinedMetrics, summary);
+        }
+        state.rows = [];
+        state.dashboardMetrics = combinedMetrics;
+      } else {
+        state.rows = orderedRows;
+        state.dashboardMetrics = null;
+      }
 
       // Do not sort source Insight rows here: KPIs are additive, charts
       // sort their distinct date labels, and manager rows are aggregated
@@ -1850,7 +1929,7 @@ function renderCalendar() {
       ).then(() => {
         if (version !== state.loadVersion) return;
 
-        renderKPIs(state.rows);
+        renderKPIs(state.rows, state.dashboardMetrics);
       });
 
       if (errors.length) {
@@ -1864,6 +1943,8 @@ function renderCalendar() {
     } catch (error) {
       if (version === state.loadVersion) {
         state.rows = [];
+        state.dashboardMetrics = null;
+        state.filteredRows = [];
         state.reach = null;
         state.reachError = error.message;
 
@@ -1956,6 +2037,56 @@ function renderCalendar() {
       spendByCurrencyDate,
       resultsByDate
     };
+  }
+
+  function createEmptyDashboardMetrics() {
+    return {
+      spend: {},
+      impressions: 0,
+      clicks: 0,
+      results: 0,
+      leads: 0,
+      dateSet: new Set(),
+      currencySet: new Set(),
+      spendByCurrencyDate: new Map(),
+      resultsByDate: new Map()
+    };
+  }
+
+  function mergeDashboardMetrics(target, source) {
+    for (const [currency, value] of Object.entries(source.spend)) {
+      target.spend[currency] =
+        (target.spend[currency] || 0) + value;
+    }
+
+    target.impressions += source.impressions;
+    target.clicks += source.clicks;
+    target.results += source.results;
+    target.leads += source.leads;
+
+    for (const date of source.dateSet) target.dateSet.add(date);
+    for (const currency of source.currencySet) target.currencySet.add(currency);
+
+    for (const [currency, sourceDates] of source.spendByCurrencyDate) {
+      let targetDates = target.spendByCurrencyDate.get(currency);
+      if (!targetDates) {
+        targetDates = new Map();
+        target.spendByCurrencyDate.set(currency, targetDates);
+      }
+
+      for (const [date, value] of sourceDates) {
+        targetDates.set(date, (targetDates.get(date) || 0) + value);
+      }
+    }
+
+    for (const [date, value] of source.resultsByDate) {
+      target.resultsByDate.set(
+        date,
+        (target.resultsByDate.get(date) || 0) + value
+      );
+    }
+
+    return target;
   }
 
   function renderKPIs(rows, summary = null) {
@@ -3046,7 +3177,8 @@ function renderCalendar() {
       // pagination, search, preset changes and column reorders reuse it.
       renderTable();
     } else {
-      const metrics = collectDashboardMetrics(rows);
+      const metrics =
+        state.dashboardMetrics || collectDashboardMetrics(rows);
       renderKPIs(rows, metrics);
       drawCharts(rows, metrics);
     }
