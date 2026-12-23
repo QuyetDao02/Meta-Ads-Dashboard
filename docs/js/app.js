@@ -296,6 +296,18 @@
     return { results, lead_results };
   }
 
+  // Backend-normalized rows already carry action_totals. Prefer this compact
+  // aggregate to rescanning raw_insights.actions for every KPI pass.
+  // Return null only when the priority type is absent; a stored zero is valid.
+  function getPreferredActionValueFromTotals(totals, actionTypes) {
+    for (const actionType of actionTypes) {
+      if (Object.prototype.hasOwnProperty.call(totals, actionType)) {
+        return Number(totals[actionType]) || 0;
+      }
+    }
+    return null;
+  }
+
   // Source rows are immutable after loading. Reuse the preferred action
   // totals when the same row is visited by KPI rendering and object grouping.
   const rowAccountIdCache = new WeakMap();
@@ -320,14 +332,38 @@
       if (cached) return cached;
     }
 
-    const values = getPreferredActionValues(row?.raw_insights?.actions);
+    const actionTotals = row?.action_totals;
+    let messageResults = null;
+    let leadResults = null;
+
+    if (
+      actionTotals &&
+      typeof actionTotals === "object" &&
+      !Array.isArray(actionTotals)
+    ) {
+      messageResults = getPreferredActionValueFromTotals(
+        actionTotals,
+        MESSAGE_ACTION_PRIORITY
+      );
+      leadResults = getPreferredActionValueFromTotals(
+        actionTotals,
+        LEAD_ACTION_PRIORITY
+      );
+    } else {
+      // Older stored months predate action_totals; preserve their raw-actions
+      // calculation and top-level normalized-field fallbacks.
+      const values = getPreferredActionValues(row?.raw_insights?.actions);
+      messageResults = values.results;
+      leadResults = values.lead_results;
+    }
+
     const result = {
-      results: values.results === null
+      results: messageResults === null
         ? (Number(row?.message_results ?? row?.results) || 0)
-        : values.results,
-      lead_results: values.lead_results === null
+        : messageResults,
+      lead_results: leadResults === null
         ? (Number(row?.lead_results) || 0)
-        : values.lead_results
+        : leadResults
     };
 
     if (row && typeof row === "object") {

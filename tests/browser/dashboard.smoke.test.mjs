@@ -25,7 +25,8 @@ function campaignRow({
   spend,
   impressions,
   clicks,
-  actions = []
+  actions = [],
+  actionTotals = null
 }) {
   return {
     account_id: accountId,
@@ -39,6 +40,7 @@ function campaignRow({
     spend,
     impressions,
     clicks,
+    ...(actionTotals ? { action_totals: actionTotals } : {}),
     raw_insights: { actions }
   };
 }
@@ -74,6 +76,12 @@ const accountRows = {
       spend: 100,
       impressions: 1000,
       clicks: 50,
+      // Deliberately differ from raw actions to prove normalized action_totals
+      // is the fast path for current rows; other fixtures exercise legacy fallback.
+      actionTotals: {
+        messaging_conversation_started_7d: 20,
+        lead: 10
+      },
       actions: [
         { action_type: "messaging_conversation_started_7d", value: "2" },
         { action_type: "lead", value: "1" }
@@ -353,6 +361,16 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     assert.equal(
       await page.locator("#clicksKpi").textContent(),
       (170 + EXTRA_CAMPAIGNS).toLocaleString("vi-VN")
+    );
+    assert.equal(
+      await page.locator("#resultsKpi").textContent(),
+      "24",
+      "current rows must prefer action_totals while legacy rows still use raw actions"
+    );
+    assert.equal(
+      await page.locator("#leadKpi").textContent(),
+      "13",
+      "lead KPI must reuse normalized totals and retain legacy fallback"
     );
 
     const aggregationStarted = performance.now();
