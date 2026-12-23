@@ -74,6 +74,9 @@ jobs:
       - name: Benchmark dashboard KPI and chart aggregation (134 accounts, 90 days)
         run: node tests/benchmarks/dashboard_metrics.mjs
 
+      - name: Benchmark dashboard daily-row retention (603,000 rows)
+        run: node --expose-gc tests/benchmarks/dashboard_row_retention.mjs
+
       - name: Check JavaScript syntax
         run: node --check docs/js/app.js
 

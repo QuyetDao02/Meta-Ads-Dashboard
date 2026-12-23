@@ -1903,6 +1903,7 @@ function renderCalendar() {
         for (const summary of jobSummaries) {
           if (summary) mergeDashboardMetrics(combinedMetrics, summary);
         }
+        jobSummaries.length = 0;
         state.rows = [];
         state.dashboardMetrics = combinedMetrics;
       } else {

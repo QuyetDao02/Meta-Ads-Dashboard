@@ -590,6 +590,13 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       ),
       "adset-level Reach request must be scoped to selected ad set"
     );
+    // Switch back to Dashboard so the long-range tests exercise the compact
+    // summary path rather than Ads Manager's intentionally retained source rows.
+    await page.locator("#dashboardNav").click();
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+
     // Exercise the row-count cache budget independently of the 96-file cap.
     // The two accounts expose only 24 month files in this range, but their
     // combined payload rows exceed the 100,000-row budget.
@@ -698,12 +705,9 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       "an evicted oldest monthly payload must be fetched again when revisited"
     );
 
-    // Verify the responsive mobile layout at a common phone width.
+    // Verify the responsive mobile layout at a common phone width. The
+    // dashboard view is already active after the cache-budget scenarios.
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator("#dashboardNav").click();
-    await page.waitForFunction(() =>
-      !document.querySelector("#loading")?.classList.contains("hidden")
-    );
     await page.waitForFunction(() =>
       document.querySelector("#loading")?.classList.contains("hidden")
     );
