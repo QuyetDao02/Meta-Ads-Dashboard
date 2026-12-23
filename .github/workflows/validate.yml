@@ -68,6 +68,9 @@ jobs:
       - name: Benchmark dashboard aggregation map keys (1 account and 134 accounts)
         run: node tests/benchmarks/aggregate_grouping.mjs
 
+      - name: Benchmark dashboard loading deduplication (134 accounts, 90 days)
+        run: node tests/benchmarks/load_rows_dedupe.mjs
+
       - name: Check JavaScript syntax
         run: node --check docs/js/app.js
 

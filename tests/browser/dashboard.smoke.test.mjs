@@ -186,14 +186,41 @@ const accountRows = {
       impressions: 1000,
       clicks: 50,
       raw_insights: { actions: [] }
-    }
+    },
+    // Duplicate campaign/day row: the later source row must replace the
+    // earlier one without moving its first-seen position.
+    campaignRow({
+      accountId: "123456",
+      accountName: "Smoke VND",
+      currency: "VND",
+      campaignId: "cmp-1",
+      campaignName: "Campaign Alpha",
+      date: "2026-12-01",
+      spend: 150,
+      impressions: 1050,
+      clicks: 51,
+      actionTotals: {
+        messaging_conversation_started_7d: 20,
+        lead: 10
+      },
+      inlineLinkClicks: 10,
+      outboundClicks: 5,
+      postEngagement: 4,
+      videoPlays: 100,
+      frequency: 2.5,
+      costPerThruplay: 5.5,
+      actions: [
+        { action_type: "messaging_conversation_started_7d", value: "2" },
+        { action_type: "lead", value: "1" }
+      ]
+    })
   ],
   "654321": [
     campaignRow({
       accountId: "654321",
       accountName: "Smoke USD",
       currency: "USD",
-      campaignId: "cmp-2",
+      campaignId: "cmp-1",
       campaignName: "Campaign Dollar",
       date: "2026-12-01",
       spend: 10,
@@ -345,7 +372,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
     const expectedImpressionsLabel =
-      (3500 + EXTRA_CAMPAIGNS * 100).toLocaleString("vi-VN");
+      (3550 + EXTRA_CAMPAIGNS * 100).toLocaleString("vi-VN");
     const sourceLoadStarted = performance.now();
     await page.locator("#applyBtn").click();
 
@@ -394,11 +421,11 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     );
     assert.equal(
       await page.locator("#impressionsKpi").textContent(),
-      (3500 + EXTRA_CAMPAIGNS * 100).toLocaleString("vi-VN")
+      (3550 + EXTRA_CAMPAIGNS * 100).toLocaleString("vi-VN")
     );
     assert.equal(
       await page.locator("#clicksKpi").textContent(),
-      (170 + EXTRA_CAMPAIGNS).toLocaleString("vi-VN")
+      (171 + EXTRA_CAMPAIGNS).toLocaleString("vi-VN")
     );
     assert.equal(
       await page.locator("#resultsKpi").textContent(),

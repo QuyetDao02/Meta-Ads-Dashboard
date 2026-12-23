@@ -1620,23 +1620,6 @@ function renderCalendar() {
     return objectId;
   }
 
-  function recordKey(row) {
-    const accountId = getRowAccountId(row);
-    const objectId = getObjectId(row);
-    const dateStart = String(row.date_start || "").trim();
-
-    if (!accountId || !objectId || !dateStart) {
-      return null;
-    }
-
-    return [
-      accountId,
-      row.level,
-      objectId,
-      dateStart
-    ].join("|");
-  }
-
   // =====================================
   // FILTER HIERARCHY
   // =====================================
@@ -1746,7 +1729,11 @@ function renderCalendar() {
           normalizeAccountId(account.account_id)
         )
       );
-      const dedupe = new Map();
+      // The level is fixed by the filter below, so index only the varying
+      // dimensions. Store output positions to preserve Map#set semantics:
+      // first-seen order stays stable, while a later duplicate replaces the row.
+      const dedupeByAccount = new Map();
+      const orderedRows = [];
       const errors = [];
 
       let completed = 0;
@@ -1762,7 +1749,9 @@ function renderCalendar() {
           // This avoids retaining a second full-size array of all loaded rows.
           for (const row of data) {
             if (!row || typeof row !== "object") continue;
-            if (!activeIds.has(getRowAccountId(row))) continue;
+
+            const accountId = getRowAccountId(row);
+            if (!activeIds.has(accountId)) continue;
             if (!row.date_start) continue;
 
             if (row.date_start < start || row.date_start > end) {
@@ -1772,10 +1761,29 @@ function renderCalendar() {
             if (row.level !== state.level) continue;
             if (!matchesHierarchy(row)) continue;
 
-            const key = recordKey(row);
-            if (!key) continue;
+            const objectId = getObjectId(row);
+            const dateStart = String(row.date_start || "").trim();
+            if (!accountId || !objectId || !dateStart) continue;
 
-            dedupe.set(key, row);
+            let byObject = dedupeByAccount.get(accountId);
+            if (!byObject) {
+              byObject = new Map();
+              dedupeByAccount.set(accountId, byObject);
+            }
+
+            let byDate = byObject.get(objectId);
+            if (!byDate) {
+              byDate = new Map();
+              byObject.set(objectId, byDate);
+            }
+
+            const existingIndex = byDate.get(dateStart);
+            if (existingIndex === undefined) {
+              byDate.set(dateStart, orderedRows.length);
+              orderedRows.push(row);
+            } else {
+              orderedRows[existingIndex] = row;
+            }
           }
         } catch (error) {
           errors.push(
@@ -1797,7 +1805,7 @@ function renderCalendar() {
 
       if (version !== state.loadVersion) return;
 
-      state.rows = [...dedupe.values()];
+      state.rows = orderedRows;
 
       // Do not sort source Insight rows here: KPIs are additive, charts
       // sort their distinct date labels, and manager rows are aggregated
