@@ -316,23 +316,22 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.waitForFunction(() =>
       document.querySelectorAll("#spendKpis .currency-line").length === 2
     );
-    const chartDebug = await page.evaluate(() => ({
-      chartType: typeof window.Chart,
-      configCount: window.__chartConfigs?.length ?? null,
-      chartGridClass: document.querySelector("#chartGrid")?.className ?? null,
-      dashboardNavClass: document.querySelector("#dashboardNav")?.className ?? null,
-      managerNavClass: document.querySelector("#managerNav")?.className ?? null
-    }));
-    console.log(`[chart-debug] ${JSON.stringify(chartDebug)}`);
     await page.waitForFunction(() =>
       Array.isArray(window.__chartConfigs) &&
       window.__chartConfigs.some(config =>
-        Array.isArray(config?.data?.labels)
+        Array.isArray(config?.data?.labels) &&
+        config.data.labels.length === 2 &&
+        config.data.labels[0] === "2026-12-01" &&
+        config.data.labels[1] === "2026-12-02"
       )
     );
     const chartDates = await page.evaluate(() =>
       window.__chartConfigs
-        .find(config => Array.isArray(config?.data?.labels))
+        .filter(config =>
+          Array.isArray(config?.data?.labels) &&
+          config.data.labels.length === 2
+        )
+        .at(-1)
         .data.labels
     );
     assert.deepEqual(
