@@ -168,21 +168,19 @@ def _json_bytes(data: Any) -> bytes:
     return content.encode("utf-8")
 
 
-def _write_temp_file(
+def _write_temp_json(
     path: str,
-    content: bytes,
+    data: Any,
 ) -> str:
     """
-    Tạo file tạm cùng thư mục để os.replace
-    có thể thực hiện atomic trên cùng filesystem.
+    Serialize JSON directly to the temporary file.
+
+    Avoids holding both a full JSON string and its UTF-8 byte copy
+    in memory for large monthly Insights payloads.
     """
 
     directory = os.path.dirname(path)
-
-    os.makedirs(
-        directory,
-        exist_ok=True,
-    )
+    os.makedirs(directory, exist_ok=True)
 
     fd, temp_path = tempfile.mkstemp(
         prefix=".tmp_",
@@ -191,22 +189,24 @@ def _write_temp_file(
     )
 
     try:
-
-        with os.fdopen(fd, "wb") as file:
-
-            file.write(content)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as file:
+            json.dump(
+                data,
+                file,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
             file.flush()
             os.fsync(file.fileno())
 
         return temp_path
 
     except Exception:
-
         try:
             os.unlink(temp_path)
         except OSError:
             pass
-
         raise
 
 
@@ -218,11 +218,9 @@ def _atomic_write_json(
     Ghi JSON bằng file tạm và thay thế nguyên tử.
     """
 
-    content = _json_bytes(data)
-
-    temp_path = _write_temp_file(
+    temp_path = _write_temp_json(
         path,
-        content,
+        data,
     )
 
     try:
@@ -293,9 +291,9 @@ def _atomic_write_many(
         # Giai đoạn 1: chuẩn bị file mới và bản sao lưu trên đĩa.
         for path, data in items:
 
-            temp_path = _write_temp_file(
+            temp_path = _write_temp_json(
                 path,
-                _json_bytes(data),
+                data,
             )
 
             existed = os.path.exists(path)
