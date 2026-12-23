@@ -447,9 +447,9 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
 
     await page.locator("#columnPreset").selectOption("delivery");
     alphaCells = await alphaRow.locator("td").allTextContents();
-    assert.equal(alphaCells[6].trim(), "2.5", "frequency must retain the first source row value");
+    assert.equal(alphaCells[5].trim(), "2.5", "frequency must retain the first source row value");
     alphaCells = await singletonRow.locator("td").allTextContents();
-    assert.equal(alphaCells[6].trim(), "1.7", "singleton frequency must remain directly available");
+    assert.equal(alphaCells[5].trim(), "1.7", "singleton frequency must remain directly available");
 
     await page.locator("#columnPreset").selectOption("performance");
     console.log(
