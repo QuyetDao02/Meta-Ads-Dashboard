@@ -23,6 +23,7 @@ jobs:
           sparse-checkout: |
             /backend/
             /docs/js/app.js
+            /tests/benchmarks/
             /requirements.txt
           sparse-checkout-cone-mode: false
 
@@ -63,6 +64,9 @@ jobs:
 
       - name: Benchmark Meta Insights row merging (10,000 keys)
         run: python backend/benchmarks/benchmark_meta_row_merge.py --rows 10000
+
+      - name: Benchmark dashboard aggregation map keys (1 account and 134 accounts)
+        run: node tests/benchmarks/aggregate_grouping.mjs
 
       - name: Check JavaScript syntax
         run: node --check docs/js/app.js
