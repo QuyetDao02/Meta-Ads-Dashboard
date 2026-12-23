@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 ACCOUNT_ID_PATTERN = re.compile(r"^\d+$")
 MONTH_PATTERN = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+STREAM_MONTH_FILE_THRESHOLD_BYTES = 2 * 1024 * 1024
 
 VALID_LEVELS = {
     "campaign",
@@ -959,6 +960,325 @@ def _prepare_rows(
     return grouped
 
 
+class _UnsortedMonthRows(Exception):
+    """Signal that a legacy month needs the standard sort/repair path."""
+
+
+class _StreamSerializationFallback(Exception):
+    """Signal that strict JSON serialization needs the existing writer path."""
+
+
+def _iter_month_payload_rows_from_text(
+    text: str,
+    account_id: str,
+    month: str,
+    path: str,
+):
+    """Decode a monthly data array one row at a time from its JSON text."""
+    decoder = json.JSONDecoder()
+
+    def skip_whitespace(position: int) -> int:
+        while position < len(text) and text[position] in " \t\r\n":
+            position += 1
+        return position
+
+    def expect_character(position: int, expected: str) -> int:
+        position = skip_whitespace(position)
+        if position >= len(text) or text[position] != expected:
+            raise RuntimeError(
+                f"Invalid monthly JSON structure: {account_id}/{month}"
+            )
+        return position + 1
+
+    try:
+        position = skip_whitespace(0)
+        position = expect_character(position, "{")
+        payload_account = None
+        payload_month = None
+        data_seen = False
+
+        while True:
+            position = skip_whitespace(position)
+            if position >= len(text):
+                raise RuntimeError(
+                    f"Invalid monthly JSON structure: {account_id}/{month}"
+                )
+            if text[position] == "}":
+                position += 1
+                break
+
+            key, position = decoder.raw_decode(text, position)
+            if not isinstance(key, str):
+                raise RuntimeError(
+                    f"Invalid monthly JSON structure: {account_id}/{month}"
+                )
+
+            position = expect_character(position, ":")
+            position = skip_whitespace(position)
+
+            if key == "data":
+                if data_seen or position >= len(text) or text[position] != "[":
+                    raise RuntimeError(
+                        f"Missing or invalid data array in {account_id}/{month}"
+                    )
+                data_seen = True
+                position += 1
+
+                while True:
+                    position = skip_whitespace(position)
+                    if position >= len(text):
+                        raise RuntimeError(
+                            f"Invalid monthly JSON structure: {account_id}/{month}"
+                        )
+                    if text[position] == "]":
+                        position += 1
+                        break
+
+                    row, position = decoder.raw_decode(text, position)
+                    if not isinstance(row, dict):
+                        raise RuntimeError(
+                            f"Invalid row at {account_id}/{month}"
+                        )
+                    yield row
+
+                    position = skip_whitespace(position)
+                    if position >= len(text):
+                        raise RuntimeError(
+                            f"Invalid monthly JSON structure: {account_id}/{month}"
+                        )
+                    if text[position] == ",":
+                        position += 1
+                        continue
+                    if text[position] == "]":
+                        position += 1
+                        break
+                    raise RuntimeError(
+                        f"Invalid monthly JSON structure: {account_id}/{month}"
+                    )
+            else:
+                value, position = decoder.raw_decode(text, position)
+                if key == "account_id":
+                    payload_account = value
+                elif key == "month":
+                    payload_month = value
+
+            position = skip_whitespace(position)
+            if position >= len(text):
+                raise RuntimeError(
+                    f"Invalid monthly JSON structure: {account_id}/{month}"
+                )
+            if text[position] == ",":
+                position += 1
+                continue
+            if text[position] == "}":
+                position += 1
+                break
+            raise RuntimeError(
+                f"Invalid monthly JSON structure: {account_id}/{month}"
+            )
+
+        if skip_whitespace(position) != len(text):
+            raise RuntimeError(
+                f"Invalid monthly JSON structure: {account_id}/{month}"
+            )
+        if not data_seen:
+            raise RuntimeError(
+                f"Missing or invalid data array in {account_id}/{month}"
+            )
+
+        if payload_account is not None:
+            try:
+                payload_account = _normalize_account_id(payload_account)
+            except ValueError as exc:
+                raise RuntimeError(
+                    f"Invalid account ID inside {account_id}/{month}"
+                ) from exc
+            if payload_account != account_id:
+                raise RuntimeError(f"Account mismatch in {account_id}/{month}")
+
+        if payload_month is not None and payload_month != month:
+            raise RuntimeError(f"Month mismatch in {account_id}/{month}")
+
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Corrupted JSON file: {path}") from exc
+
+
+def _record_sort_key(row: Dict[str, Any]) -> Tuple[Any, Any, Any]:
+    return (
+        row.get("date_start", ""),
+        row.get("level", ""),
+        row.get("object_id", ""),
+    )
+
+
+def _stage_streamed_month_update(
+    account_id: str,
+    month: str,
+    incoming: Dict[str, Dict[str, Any]],
+    now: str,
+) -> Optional[Dict[str, Any]]:
+    """Stream a large sorted month through a temp file without retaining old rows."""
+    path = _account_month_file(account_id, month)
+
+    try:
+        with open(path, "r", encoding="utf-8") as source_file:
+            text = source_file.read()
+    except OSError as exc:
+        raise RuntimeError(f"Cannot read JSON file: {path}") from exc
+
+    incoming_items = sorted(
+        (
+            (_record_sort_key(row), key, row)
+            for key, row in incoming.items()
+        ),
+        key=lambda item: item[0],
+    )
+
+    directory = os.path.dirname(path)
+    fd, temp_path = tempfile.mkstemp(
+        prefix=".tmp_",
+        suffix=".json",
+        dir=directory,
+    )
+
+    inserted = 0
+    updated = 0
+    unchanged = 0
+    preserved = 0
+    incoming_index = 0
+    previous_old_sort_key = None
+    previous_old_key = None
+    first_output_row = True
+
+    def write_json_value(file, value) -> None:
+        try:
+            json.dump(
+                value,
+                file,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        except ValueError as exc:
+            raise _StreamSerializationFallback from exc
+
+    def write_output_row(file, row) -> None:
+        nonlocal first_output_row
+        if not first_output_row:
+            file.write(",")
+        write_json_value(file, row)
+        first_output_row = False
+
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as output_file:
+            output_file.write('{"account_id":')
+            write_json_value(output_file, account_id)
+            output_file.write(',"month":')
+            write_json_value(output_file, month)
+            output_file.write(',"updated_at":')
+            write_json_value(output_file, now)
+            output_file.write(',"data":[')
+
+            for old_row in _iter_month_payload_rows_from_text(
+                text,
+                account_id,
+                month,
+                path,
+            ):
+                old_key = make_record_key(old_row)
+                if not old_key:
+                    raise RuntimeError(
+                        f"Invalid old record key: {account_id}/{month}"
+                    )
+
+                old_sort_key = _record_sort_key(old_row)
+                if previous_old_sort_key is not None:
+                    if old_sort_key < previous_old_sort_key:
+                        raise _UnsortedMonthRows
+                    if old_sort_key == previous_old_sort_key:
+                        raise RuntimeError(
+                            f"Duplicate old record key: {old_key}"
+                        )
+
+                previous_old_sort_key = old_sort_key
+                previous_old_key = old_key
+
+                matched = False
+                while incoming_index < len(incoming_items):
+                    new_sort_key, new_key, new_row = incoming_items[incoming_index]
+
+                    if new_sort_key < old_sort_key:
+                        write_output_row(output_file, new_row)
+                        inserted += 1
+                        incoming_index += 1
+                        continue
+
+                    if new_sort_key == old_sort_key:
+                        if new_key != old_key:
+                            raise RuntimeError(
+                                f"Record key/order mismatch: {old_key}"
+                            )
+                        if _merge_record_in_place(old_row, new_row):
+                            updated += 1
+                        else:
+                            unchanged += 1
+                        incoming_index += 1
+                        matched = True
+                    break
+
+                if not matched:
+                    preserved += 1
+                write_output_row(output_file, old_row)
+
+            while incoming_index < len(incoming_items):
+                _new_sort_key, _new_key, new_row = incoming_items[incoming_index]
+                write_output_row(output_file, new_row)
+                inserted += 1
+                incoming_index += 1
+
+            output_file.write("]}")
+            output_file.flush()
+            os.fsync(output_file.fileno())
+
+        # Do not replace a monthly file when every identity and value matched.
+        if not inserted and not updated:
+            os.unlink(temp_path)
+            return {
+                "staged": None,
+                "inserted": inserted,
+                "updated": updated,
+                "unchanged": unchanged,
+                "preserved": preserved,
+            }
+
+        return {
+            "staged": {
+                "path": path,
+                "temp": temp_path,
+                "existed": False,
+                "backup": None,
+                "keep_backup": False,
+            },
+            "inserted": inserted,
+            "updated": updated,
+            "unchanged": unchanged,
+            "preserved": preserved,
+        }
+
+    except (_UnsortedMonthRows, _StreamSerializationFallback):
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        return None
+    except Exception:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
+
+
 def _prepare_month_writes(
     account_id: str,
     months: List[str],
@@ -966,7 +1286,7 @@ def _prepare_month_writes(
     now: str,
     stream_staged_writes: bool,
 ) -> Tuple[List[Any], int, int, int, int]:
-    """Merge requested months; optionally stage each wide-range month immediately."""
+    """Merge requested months, streaming large sorted existing files when safe."""
     prepared_writes = []
     inserted = 0
     updated = 0
@@ -975,150 +1295,108 @@ def _prepare_month_writes(
 
     try:
         for month in months:
-    
-            payload = _load_month_payload(
-                account_id,
-                month,
-            )
-    
-            old_rows = payload["data"]
-    
-            # Each month is processed exactly once. Pop its incoming index so
-            # the temporary record-key strings are released as soon as this
-            # month's merge is complete instead of being retained until commit.
             incoming = grouped.pop(month, {})
-    
+            path = _account_month_file(account_id, month)
+
+            # Large canonical month files can be processed one old row at a
+            # time. Small files, missing files, and unsorted legacy files keep
+            # using the established in-memory merge/repair implementation.
+            if (
+                incoming
+                and os.path.exists(path)
+                and os.path.getsize(path) >= STREAM_MONTH_FILE_THRESHOLD_BYTES
+            ):
+                streamed = _stage_streamed_month_update(
+                    account_id=account_id,
+                    month=month,
+                    incoming=incoming,
+                    now=now,
+                )
+                if streamed is not None:
+                    inserted += streamed["inserted"]
+                    updated += streamed["updated"]
+                    unchanged += streamed["unchanged"]
+                    preserved += streamed["preserved"]
+                    if streamed["staged"] is not None:
+                        prepared_writes.append(streamed["staged"])
+                    del incoming
+                    continue
+
+            payload = _load_month_payload(account_id, month)
+            old_rows = payload["data"]
+
             # Empty API responses are common for paused/removed objects and
-            # date ranges with no delivery. Validate record identities with a
-            # compact set rather than building a full key -> row dictionary that
-            # would be discarded immediately afterwards.
+            # date ranges with no delivery. Validate old identities with a set
+            # rather than building a full key -> row lookup table.
             if not incoming:
                 seen_old_keys = set()
-    
                 for old_row in old_rows:
                     key = make_record_key(old_row)
-    
                     if not key:
                         raise RuntimeError(
                             f"Invalid old record key: {account_id}/{month}"
                         )
-    
                     if key in seen_old_keys:
-                        raise RuntimeError(
-                            f"Duplicate old record key: {key}"
-                        )
-    
+                        raise RuntimeError(f"Duplicate old record key: {key}")
                     seen_old_keys.add(key)
-    
+
                 preserved += len(old_rows)
                 del seen_old_keys, incoming, old_rows, payload
                 continue
-    
+
             merged = {}
-    
             for old_row in old_rows:
-    
                 key = make_record_key(old_row)
-    
                 if not key:
                     raise RuntimeError(
                         f"Invalid old record key: {account_id}/{month}"
                     )
-    
                 if key in merged:
-                    raise RuntimeError(
-                        f"Duplicate old record key: {key}"
-                    )
-    
+                    raise RuntimeError(f"Duplicate old record key: {key}")
                 merged[key] = old_row
-    
+
             month_inserted = 0
             month_updated = 0
-    
+
             for key, new_row in incoming.items():
-    
                 old_row = merged.get(key)
-    
                 if old_row is None:
-    
                     merged[key] = copy.deepcopy(new_row)
                     inserted += 1
                     month_inserted += 1
-    
                 else:
-    
-                    changed = _merge_record_in_place(
-                        old_row,
-                        new_row,
-                    )
-    
+                    changed = _merge_record_in_place(old_row, new_row)
                     if changed:
                         updated += 1
                         month_updated += 1
                     else:
                         unchanged += 1
-    
-                    # old_row is already the object stored in merged.
-    
-            # Every incoming key is present in merged after the insert/update
-            # pass above. Count retained old rows without another full key scan.
+
             preserved += len(merged) - len(incoming)
-    
-            # Updates do not change record identity or sort fields. When
-            # there were no inserts and the stored rows are already ordered,
-            # preserve their order instead of sorting the entire month again.
-            # New inserts or legacy unsorted files still take the full sort path.
-            # When no new identities were inserted, merged preserves the
-            # original row order and its values were updated in place. Reuse the
-            # loaded list instead of allocating another O(n) list of row refs.
+
             final_rows = (
                 list(merged.values())
                 if month_inserted
                 else old_rows
             )
             needs_sort = bool(month_inserted) or any(
-                (
-                    previous.get("date_start", ""),
-                    previous.get("level", ""),
-                    previous.get("object_id", ""),
-                ) > (
-                    current.get("date_start", ""),
-                    current.get("level", ""),
-                    current.get("object_id", ""),
-                )
+                _record_sort_key(previous) > _record_sort_key(current)
                 for previous, current in zip(final_rows, final_rows[1:])
             )
             if needs_sort:
-                final_rows.sort(
-                    key=lambda row: (
-                        row.get("date_start", ""),
-                        row.get("level", ""),
-                        row.get("object_id", ""),
-                    )
-                )
-    
-            # Existing rows can be returned by Insights unchanged on every sync.
-            # If neither their metrics nor their ordering changed, leave the
-            # monthly file (including updated_at) untouched and avoid JSON encode,
-            # temp-file fsync, backup, and atomic replacement.
+                final_rows.sort(key=_record_sort_key)
+
             if not month_inserted and not month_updated and not needs_sort:
-                # The month was a true no-op. Release its lookup table now; the
-                # source rows remain owned by the caller and need no local map.
                 del merged, incoming, old_rows, payload, final_rows
                 continue
-    
+
             final_payload = {
                 "account_id": account_id,
                 "month": month,
                 "updated_at": now,
                 "data": final_rows,
             }
-    
-            path = _account_month_file(
-                account_id,
-                month,
-            )
-    
+
             if stream_staged_writes:
                 temp_path = _write_temp_json(path, final_payload)
                 prepared_writes.append({
@@ -1129,23 +1407,16 @@ def _prepare_month_writes(
                     "keep_backup": False,
                 })
             else:
-                # The normal collector works in 7-day chunks, which touch no
-                # more than two month files. Keep these small batches in memory
-                # and use the established batch writer at the commit boundary.
                 prepared_writes.append((path, final_payload))
-    
-            # The prepared payload now owns final_rows. The month lookup table
-            # and duplicate local references are no longer needed while the other
-            # months are processed or while the atomic write is staged.
+
             del merged, incoming, old_rows, payload, final_rows, final_payload
-    
-    
+
         return prepared_writes, inserted, updated, unchanged, preserved
+
     except Exception:
-        # No destination has been replaced yet. Remove staged files if any
-        # later month fails validation or serialization.
-        if stream_staged_writes:
-            _cleanup_staged_writes(prepared_writes)
+        _cleanup_staged_writes(
+            [item for item in prepared_writes if isinstance(item, dict)]
+        )
         raise
 
 
@@ -1220,7 +1491,31 @@ def update_ads(
     # ---------------------------------
 
     if prepared_writes:
-        if stream_staged_writes:
+        if any(isinstance(item, dict) for item in prepared_writes):
+            # A large month may already be row-streamed while another month in
+            # the same task still uses the standard in-memory payload. Stage
+            # the latter before replacing any destination so rollback remains
+            # transactional across the full set.
+            staged_writes = []
+            try:
+                for item in prepared_writes:
+                    if isinstance(item, dict):
+                        staged_writes.append(item)
+                    else:
+                        path, payload = item
+                        temp_path = _write_temp_json(path, payload)
+                        staged_writes.append({
+                            "path": path,
+                            "temp": temp_path,
+                            "existed": False,
+                            "backup": None,
+                            "keep_backup": False,
+                        })
+            except Exception:
+                _cleanup_staged_writes(staged_writes)
+                raise
+            _atomic_replace_many(staged_writes)
+        elif stream_staged_writes:
             _atomic_replace_many(prepared_writes)
         else:
             _atomic_write_many(prepared_writes)

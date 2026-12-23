@@ -881,6 +881,188 @@ class UnchangedMonthNoWriteTests(unittest.TestCase):
             )
 
 
+class StreamedMonthUpdateTests(unittest.TestCase):
+
+    def _seed_large_month(self, temp_dir):
+        row = {
+            "account_id": "123456",
+            "level": "campaign",
+            "object_id": "campaign-1",
+            "date_start": "2026-12-01",
+            "date_stop": "2026-12-01",
+            "spend": 100.0,
+            "large_metadata": "x" * (2 * 1024 * 1024 + 32),
+        }
+        with patch.object(storage, "ADS_DATA_DIR", temp_dir):
+            storage.update_ads(
+                account={"account_id": "123456"},
+                new_rows=[row],
+                since="2026-12-01",
+                until="2026-12-01",
+                level="campaign",
+            )
+            path = storage._account_month_file("123456", "2026-12")
+        with open(path, "r", encoding="utf-8") as file:
+            before = json.load(file)
+        return row, path, before["updated_at"]
+
+    def test_large_sorted_noop_uses_stream_path_and_does_not_rewrite(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            row, path, original_updated_at = self._seed_large_month(temp_dir)
+            with (
+                patch.object(storage, "ADS_DATA_DIR", temp_dir),
+                patch.object(storage, "STREAM_MONTH_FILE_THRESHOLD_BYTES", 1),
+                patch.object(
+                    storage,
+                    "_load_month_payload",
+                    side_effect=AssertionError("stream path should not load a full payload"),
+                ),
+            ):
+                result = storage.update_ads(
+                    account={"account_id": "123456"},
+                    new_rows=[row],
+                    since="2026-12-01",
+                    until="2026-12-01",
+                    level="campaign",
+                )
+
+            with open(path, "r", encoding="utf-8") as file:
+                after = json.load(file)
+            self.assertEqual(result["unchanged"], 1)
+            self.assertEqual(result["months_written"], 0)
+            self.assertEqual(after["updated_at"], original_updated_at)
+            self.assertEqual(after["data"][0]["large_metadata"], row["large_metadata"])
+
+    def test_large_sorted_metric_update_uses_streamed_atomic_replace(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            row, path, _original_updated_at = self._seed_large_month(temp_dir)
+            changed_row = dict(row)
+            changed_row["spend"] = 125.0
+
+            with (
+                patch.object(storage, "ADS_DATA_DIR", temp_dir),
+                patch.object(storage, "STREAM_MONTH_FILE_THRESHOLD_BYTES", 1),
+                patch.object(storage, "_load_month_payload") as load_payload,
+                patch.object(storage, "_atomic_replace_many", wraps=storage._atomic_replace_many) as replace_many,
+            ):
+                result = storage.update_ads(
+                    account={"account_id": "123456"},
+                    new_rows=[changed_row],
+                    since="2026-12-01",
+                    until="2026-12-01",
+                    level="campaign",
+                )
+
+            load_payload.assert_not_called()
+            replace_many.assert_called_once()
+            self.assertEqual(result["updated"], 1)
+            self.assertEqual(result["months_written"], 1)
+            rows = storage.load_month_data("123456", "2026-12")
+            self.assertEqual(rows[0]["spend"], 125.0)
+            self.assertEqual(rows[0]["large_metadata"], row["large_metadata"])
+
+    def test_unsorted_large_month_falls_back_to_legacy_sort_repair(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            month_dir = os.path.join(temp_dir, "123456")
+            os.makedirs(month_dir)
+            path = os.path.join(month_dir, "2026-12.json")
+            rows = [
+                {
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "object_id": "campaign-2",
+                    "date_start": "2026-12-02",
+                    "date_stop": "2026-12-02",
+                    "spend": 20.0,
+                    "large_metadata": "y" * (2 * 1024 * 1024 + 32),
+                },
+                {
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "object_id": "campaign-1",
+                    "date_start": "2026-12-01",
+                    "date_stop": "2026-12-01",
+                    "spend": 10.0,
+                },
+            ]
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump({
+                    "account_id": "123456",
+                    "month": "2026-12",
+                    "updated_at": "before",
+                    "data": rows,
+                }, file)
+
+            with (
+                patch.object(storage, "ADS_DATA_DIR", temp_dir),
+                patch.object(storage, "STREAM_MONTH_FILE_THRESHOLD_BYTES", 1),
+                patch.object(storage, "_load_month_payload", wraps=storage._load_month_payload) as load_payload,
+            ):
+                result = storage.update_ads(
+                    account={"account_id": "123456"},
+                    new_rows=[{
+                        "account_id": "123456",
+                        "level": "campaign",
+                        "object_id": "campaign-1",
+                        "date_start": "2026-12-01",
+                        "date_stop": "2026-12-01",
+                        "spend": 11.0,
+                    }],
+                    since="2026-12-01",
+                    until="2026-12-02",
+                    level="campaign",
+                )
+
+            load_payload.assert_called_once()
+            self.assertEqual(result["updated"], 1)
+            saved = storage.load_month_data("123456", "2026-12")
+            self.assertEqual(
+                [row["object_id"] for row in saved],
+                ["campaign-1", "campaign-2"],
+            )
+            self.assertEqual(saved[0]["spend"], 11.0)
+
+    def test_streamed_reader_validates_month_identity_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            _row, path, _updated_at = self._seed_large_month(temp_dir)
+            with open(path, "r", encoding="utf-8") as file:
+                payload_text = file.read()
+
+            with self.assertRaisesRegex(RuntimeError, "Account mismatch"):
+                list(
+                    storage._iter_month_payload_rows_from_text(
+                        payload_text,
+                        "999999",
+                        "2026-12",
+                        path,
+                    )
+                )
+
+            with patch.object(storage, "ADS_DATA_DIR", temp_dir):
+                with self.assertRaisesRegex(RuntimeError, "Account mismatch"):
+                    storage.update_ads(
+                        account={"account_id": "123456"},
+                        new_rows=[{
+                            "account_id": "123456",
+                            "level": "campaign",
+                            "object_id": "campaign-1",
+                            "date_start": "2026-12-01",
+                            "date_stop": "2026-12-01",
+                            "spend": 101.0,
+                        }],
+                        since="2026-12-01",
+                        until="2026-12-01",
+                        level="campaign",
+                    )
+
+            leftovers = [
+                name
+                for name in os.listdir(os.path.dirname(path))
+                if name.startswith(".tmp_") or name.startswith(".bak_")
+            ]
+            self.assertEqual(leftovers, [])
+
+
 class ExistingRowListReuseTests(unittest.TestCase):
 
     def test_metric_only_update_reuses_loaded_month_row_list(self):
