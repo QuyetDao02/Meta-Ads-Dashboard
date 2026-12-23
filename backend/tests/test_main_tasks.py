@@ -60,5 +60,84 @@ class DeferredTaskIndexTests(unittest.TestCase):
         )
 
 
+
+
+class SyncCheckpointBatchingTests(unittest.TestCase):
+
+    def _run(self, task_count, commit_every):
+        tasks = [
+            {
+                "account_id": "123456",
+                "level": "campaign",
+                "since": "2026-12-01",
+                "until": "2026-12-01",
+            }
+            for _ in range(task_count)
+        ]
+        state = {}
+        events = []
+
+        with (
+            patch.object(main, "process_task"),
+            patch.object(
+                main,
+                "save_sync_state",
+                side_effect=lambda value: events.append(
+                    ("save", value.get("task_index"))
+                ),
+            ),
+            patch.object(
+                main,
+                "commit_progress",
+                side_effect=lambda message: events.append(
+                    ("commit", message)
+                ),
+            ),
+            patch.object(main, "COMMIT_EVERY_TASKS", commit_every),
+        ):
+            completed = main.run_tasks(
+                client=unittest.mock.Mock(),
+                accounts_map={"123456": {"account_id": "123456"}},
+                tasks=tasks,
+                start_index=0,
+                state=state,
+                index_key="task_index",
+                phase_name="test",
+                started_at=time.monotonic(),
+            )
+
+        return completed, state, events
+
+    def test_checkpoint_is_saved_once_per_batch_before_data_commit(self):
+        completed, state, events = self._run(5, 2)
+
+        self.assertTrue(completed)
+        self.assertEqual(state["task_index"], 5)
+        self.assertEqual(
+            events,
+            [
+                ("save", 2),
+                ("commit", "Meta Ads data sync - test"),
+                ("save", 4),
+                ("commit", "Meta Ads data sync - test"),
+                ("save", 5),
+            ],
+        )
+
+    def test_final_partial_batch_is_checkpointed_without_extra_commit(self):
+        completed, state, events = self._run(3, 2)
+
+        self.assertTrue(completed)
+        self.assertEqual(state["task_index"], 3)
+        self.assertEqual(
+            events,
+            [
+                ("save", 2),
+                ("commit", "Meta Ads data sync - test"),
+                ("save", 3),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
