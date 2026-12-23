@@ -51,7 +51,9 @@ jobs:
 
   browser-smoke:
     name: Dashboard browser smoke tests
-    runs-on: ubuntu-latest
+    # Playwright 1.57 supports the Ubuntu 24.04 browser image; ubuntu-latest
+    # currently resolves to 26.04, which that pinned browser release rejects.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Checkout browser test files
