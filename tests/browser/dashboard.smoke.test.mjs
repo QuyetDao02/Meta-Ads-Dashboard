@@ -542,6 +542,20 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       document.querySelector("#dateRangeDropdown")?.classList.contains("hidden")
     );
 
+    // Restore a fixture-backed period after the LRU test's January 2018 range.
+    await page.locator("#dateFrom").evaluate(element => {
+      element.value = "2026-12-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#dateTo").evaluate(element => {
+      element.value = "2026-12-02";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#applyBtn").click();
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+
     // Wide ad tables must scroll inside their own container, not the whole page.
     await page.locator("#managerNav").click();
     await page.waitForSelector("#dataTable [data-action='open-campaign']");
