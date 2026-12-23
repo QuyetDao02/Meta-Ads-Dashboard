@@ -43,14 +43,24 @@ function makeRows() {
   return rows;
 }
 
-function metricValues(row) {
-  return {
-    results: Number(row.action_totals?.messaging_conversation_started_7d) || 0,
-    lead_results: Number(row.action_totals?.lead) || 0
+// Match the dashboard's per-source-row metric cache: the first pass computes
+// the action totals, while the legacy chart pass reuses the cached value.
+function createMetricGetter() {
+  const cache = new WeakMap();
+  return row => {
+    let values = cache.get(row);
+    if (!values) {
+      values = {
+        results: Number(row.action_totals?.messaging_conversation_started_7d) || 0,
+        lead_results: Number(row.action_totals?.lead) || 0
+      };
+      cache.set(row, values);
+    }
+    return values;
   };
 }
 
-function collectKpis(rows) {
+function collectKpis(rows, metricValues) {
   const spend = {};
   let impressions = 0;
   let clicks = 0;
@@ -68,7 +78,7 @@ function collectKpis(rows) {
   return { spend, impressions, clicks, results, leads };
 }
 
-function collectCharts(rows) {
+function collectCharts(rows, metricValues) {
   const dateSet = new Set();
   const currencySet = new Set();
   const spendByCurrencyDate = new Map();
@@ -93,7 +103,7 @@ function collectCharts(rows) {
   return { dateSet, currencySet, spendByCurrencyDate, resultsByDate };
 }
 
-function collectCombined(rows) {
+function collectCombined(rows, metricValues) {
   const spend = {};
   let impressions = 0;
   let clicks = 0;
@@ -166,13 +176,15 @@ const oldTimes = [];
 const combinedTimes = [];
 
 for (let run = 0; run < WARMUPS + RUNS; run++) {
+  const oldMetricValues = createMetricGetter();
   let started = performance.now();
-  const oldKpis = collectKpis(rows);
-  const oldChart = collectCharts(rows);
+  const oldKpis = collectKpis(rows, oldMetricValues);
+  const oldChart = collectCharts(rows, oldMetricValues);
   const oldElapsed = performance.now() - started;
 
+  const combinedMetricValues = createMetricGetter();
   started = performance.now();
-  const combined = collectCombined(rows);
+  const combined = collectCombined(rows, combinedMetricValues);
   const combinedElapsed = performance.now() - started;
 
   assertEquivalent(oldKpis, oldChart, combined);
