@@ -103,7 +103,7 @@ class MetaPaginationTests(unittest.TestCase):
             [{"action_type": "purchase", "value": "1"}],
         )
 
-    def test_get_insights_final_dedupe_reuses_rows_and_merges_late_fields(self):
+    def test_get_insights_streams_paginated_rows_and_merges_duplicates(self):
         first = {
             "account_id": "123",
             "campaign_id": "campaign-1",
@@ -120,7 +120,7 @@ class MetaPaginationTests(unittest.TestCase):
         }
         report_rows = [first, duplicate]
         with (
-            patch.object(self.client, "_fetch_insight_field_set", return_value=report_rows),
+            patch.object(self.client, "_paginate", return_value=iter(report_rows)),
             patch.object(self.client, "_required_insight_fields", return_value=("account_id", "campaign_id")),
             patch.object(self.client, "_optional_insight_fields", return_value=("actions",)),
         ):

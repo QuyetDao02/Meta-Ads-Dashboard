@@ -904,11 +904,12 @@ class MetaAPIClient:
 
         try:
 
-            rows = list(
-                self._paginate(
-                    url,
-                    params,
-                )
+            # Merge directly from the page iterator. This avoids materializing
+            # a second full list of response-row references before the identity
+            # map is built; only the current API page and merged result are held.
+            rows = self._merge_insight_rows(
+                self._paginate(url, params),
+                level,
             )
 
             report["supported"].extend(
@@ -1154,7 +1155,7 @@ class MetaAPIClient:
             len(report["requested"]),
         )
 
-        rows = self._fetch_insight_field_set(
+        result = self._fetch_insight_field_set(
             url=url,
             base_params=base_params,
             required_fields=required_fields,
@@ -1162,11 +1163,6 @@ class MetaAPIClient:
             level=level,
             report=report,
         )
-
-        # Final identity merge also reuses the private API row dictionaries;
-        # this avoids a second shallow copy in the normal (non-split) path.
-        result = self._merge_insight_rows(rows, level)
-        del rows
 
         report["supported"] = sorted(
             set(report["supported"])
