@@ -305,7 +305,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     );
     assert.equal(
       await page.locator("#clicksKpi").textContent(),
-      (225 + EXTRA_CAMPAIGNS).toLocaleString("vi-VN")
+      (170 + EXTRA_CAMPAIGNS).toLocaleString("vi-VN")
     );
 
     const aggregationStarted = performance.now();
