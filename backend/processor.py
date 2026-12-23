@@ -415,20 +415,10 @@ def normalize_insight(
     # Hierarchy IDs and names
     # ---------------------------------
 
-    hierarchy_fields = (
-        "campaign_id",
-        "campaign_name",
-        "adset_id",
-        "adset_name",
-        "ad_id",
-        "ad_name",
-    )
-
-    for field in hierarchy_fields:
-
-        if field in row:
-            result[field] = row[field]
-
+    # The initial deepcopy already preserves every hierarchy field.
+    # Reassigning them from the input would reintroduce nested aliases and
+    # defeat the isolation guarantee, so only normalize the current-level ID.
+    
     # Đảm bảo ID của cấp hiện tại được giữ.
     if level == "campaign":
         result["campaign_id"] = object_id
