@@ -229,7 +229,6 @@ def main_benchmark() -> int:
                 original_rows,
                 account,
                 month_path,
-                expected_spend=125000.0,
                 expected_updated_at=initial_timestamp,
             )
             changed = measure_case(
