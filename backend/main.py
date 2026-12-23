@@ -454,7 +454,6 @@ def run_tasks(
 
         completed = index + 1
         state[index_key] = completed
-        save_sync_state(state)
 
         processed_since_commit += 1
 
@@ -467,11 +466,16 @@ def run_tasks(
         )
 
         if processed_since_commit >= COMMIT_EVERY_TASKS:
+            # Persist the exact task checkpoint before committing data. If the
+            # process stops between checkpoints, already completed tasks may
+            # replay; storage merges are idempotent and retain existing rows.
+            save_sync_state(state)
             commit_progress(
                 f"Meta Ads data sync - {phase_name}"
             )
             processed_since_commit = 0
 
+    # Also persist progress when a phase ends or the time budget is reached.
     save_sync_state(state)
 
     return completed >= total
