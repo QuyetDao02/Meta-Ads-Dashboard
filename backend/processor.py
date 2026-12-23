@@ -294,6 +294,31 @@ def _validate_date(value: Any) -> Optional[str]:
         return None
 
 
+def _copy_meta_response_value(value: Any) -> Any:
+    """
+    Copy JSON-shaped Meta response values without deepcopy's per-object memo.
+
+    Meta Graph response rows are decoded from JSON and therefore contain
+    ordinary dict/list containers with immutable scalar leaves. Non-JSON
+    values use deepcopy as a compatibility fallback.
+    """
+    value_type = type(value)
+
+    if value is None or value_type in (str, int, float, bool):
+        return value
+
+    if value_type is list:
+        return [_copy_meta_response_value(item) for item in value]
+
+    if value_type is dict:
+        return {
+            key: _copy_meta_response_value(item)
+            for key, item in value.items()
+        }
+
+    return copy.deepcopy(value)
+
+
 # =====================================
 # NORMALIZE ONE INSIGHT
 # =====================================
@@ -389,7 +414,11 @@ def _normalize_insight(
     # so retaining them as raw_insights avoids a second full recursive copy.
     original_row = row if reuse_raw_row else copy.deepcopy(row)
 
-    result = copy.deepcopy(row)
+    result = (
+        _copy_meta_response_value(row)
+        if reuse_raw_row
+        else copy.deepcopy(row)
+    )
 
     # ---------------------------------
     # Account information

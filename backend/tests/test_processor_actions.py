@@ -164,6 +164,9 @@ class ActionAggregationTests(unittest.TestCase):
             "actions": [
                 {"action_type": "lead", "value": "2"},
             ],
+            "custom_metadata": {
+                "nested": {"retained": True, "values": [0, 1, {"label": "raw"}]}
+            },
         }
         original = copy.deepcopy(row)
 
@@ -177,6 +180,7 @@ class ActionAggregationTests(unittest.TestCase):
         # The normalized graph is still isolated from the transferred raw row.
         result["campaign_name"]["label"] = "Changed normalized name"
         result["actions"][0]["value"] = "99"
+        result["custom_metadata"]["nested"]["values"][2]["label"] = "changed"
         self.assertEqual(row, original)
         self.assertEqual(result["raw_insights"], original)
 
