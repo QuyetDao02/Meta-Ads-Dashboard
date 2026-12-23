@@ -342,6 +342,47 @@ class PruneExpiredDataTests(unittest.TestCase):
 
 class SaveAccountsOwnershipTests(unittest.TestCase):
 
+    def test_removed_account_result_isolated_from_loaded_payload(self):
+        old_payload = {
+            "accounts": [
+                {
+                    "account_id": "123456",
+                    "id": "123456",
+                    "name": "Retired account",
+                    "status": "active",
+                    "nested": {"value": 1},
+                }
+            ]
+        }
+        written = {}
+
+        with (
+            patch.object(storage, "_read_json", return_value=old_payload),
+            patch.object(
+                storage,
+                "_atomic_write_json",
+                side_effect=lambda _path, payload: written.update(payload=payload),
+            ),
+        ):
+            result = storage.save_accounts([
+                {"account_id": "654321", "name": "Current account"}
+            ])
+
+        retired = next(
+            item for item in result["accounts"]
+            if item["account_id"] == "123456"
+        )
+        retired["nested"]["value"] = 99
+
+        self.assertEqual(
+            old_payload["accounts"][0]["nested"]["value"],
+            1,
+        )
+        self.assertEqual(
+            written["payload"]["accounts"][0]["nested"]["value"],
+            99,
+        )
+
     def test_save_accounts_does_not_mutate_loaded_payload(self):
         old_payload = {
             "updated_at": "2026-12-20T00:00:00+00:00",
