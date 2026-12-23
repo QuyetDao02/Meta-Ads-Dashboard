@@ -2166,11 +2166,26 @@ function renderCalendar() {
 
       let item = groups.get(key);
       if (!item) {
+        // Keep only fields consumed directly by the aggregate table.
+        // Every original Meta field remains available through the retained
+        // source row(s), including custom actions, video arrays and rankings.
         item = {
-          ...row,
+          account_id: row.account_id,
+          account_name: row.account_name,
+          account_currency: row.account_currency,
+          level: row.level,
+          campaign_id: row.campaign_id,
+          campaign_name: row.campaign_name,
+          adset_id: row.adset_id,
+          adset_name: row.adset_name,
+          ad_id: row.ad_id,
+          ad_name: row.ad_name,
+          date_start: row.date_start,
+          date_stop: row.date_stop,
+          frequency: row.frequency,
+          cost_per_thruplay: row.cost_per_thruplay,
+          result_type: row.result_type,
           _object_id: objectId,
-          _period_start: row.date_start || "",
-          _period_end: row.date_stop || row.date_start || "",
           spend: 0,
           impressions: 0,
           clicks: 0,
@@ -2179,7 +2194,6 @@ function renderCalendar() {
           reach: null,
           ctr: 0,
           cpc: null,
-          _daily_rows: 0,
           _source_row: row
         };
         groups.set(key, item);
@@ -2197,24 +2211,6 @@ function renderCalendar() {
       const actionMetrics = getMetricValues(row);
       item.results += actionMetrics.results;
       item.lead_results += actionMetrics.lead_results;
-      item._daily_rows++;
-
-      const dateStart = row.date_start || "";
-      const dateStop = row.date_stop || dateStart;
-
-      if (
-        dateStart &&
-        (!item._period_start || dateStart < item._period_start)
-      ) {
-        item._period_start = dateStart;
-      }
-
-      if (
-        dateStop &&
-        (!item._period_end || dateStop > item._period_end)
-      ) {
-        item._period_end = dateStop;
-      }
 
       for (const field of AGGREGATE_METADATA_FIELDS) {
         if (row[field]) {

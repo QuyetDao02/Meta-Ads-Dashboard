@@ -30,7 +30,9 @@ function campaignRow({
   inlineLinkClicks = 0,
   outboundClicks = 0,
   postEngagement = null,
-  videoPlays = null
+  videoPlays = null,
+  frequency = 1,
+  costPerThruplay = null
 }) {
   const rawActions = postEngagement === null
     ? actions
@@ -49,6 +51,8 @@ function campaignRow({
     clicks,
     inline_link_clicks: inlineLinkClicks,
     outbound_clicks: outboundClicks,
+    frequency,
+    ...(costPerThruplay === null ? {} : { cost_per_thruplay: costPerThruplay }),
     ...(actionTotals ? { action_totals: actionTotals } : {}),
     raw_insights: {
       actions: rawActions,
@@ -102,6 +106,8 @@ const accountRows = {
       outboundClicks: 5,
       postEngagement: 4,
       videoPlays: 100,
+      frequency: 2.5,
+      costPerThruplay: 5.5,
       actions: [
         { action_type: "messaging_conversation_started_7d", value: "2" },
         { action_type: "lead", value: "1" }
@@ -121,6 +127,8 @@ const accountRows = {
       outboundClicks: 10,
       postEngagement: 6,
       videoPlays: 200,
+      frequency: 3.5,
+      costPerThruplay: 8.5,
       actions: [
         { action_type: "messaging_conversation_started_7d", value: "3" },
         { action_type: "lead", value: "2" }
@@ -140,7 +148,9 @@ const accountRows = {
         inlineLinkClicks: 2,
         outboundClicks: 1,
         postEngagement: 3,
-        videoPlays: 4
+        videoPlays: 4,
+        frequency: 1.7,
+        costPerThruplay: 0.4
       })
     ),
     {
@@ -434,6 +444,12 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     const singletonRow = page.locator('#dataTable tr:has(button[data-id="cmp-extra-01"])');
     alphaCells = await singletonRow.locator("td").allTextContents();
     assert.equal(alphaCells[3].trim(), "4", "single-row video metrics must resolve the original source row");
+
+    await page.locator("#columnPreset").selectOption("delivery");
+    alphaCells = await alphaRow.locator("td").allTextContents();
+    assert.equal(alphaCells[6].trim(), "2.5", "frequency must retain the first source row value");
+    alphaCells = await singletonRow.locator("td").allTextContents();
+    assert.equal(alphaCells[6].trim(), "1.7", "singleton frequency must remain directly available");
 
     await page.locator("#columnPreset").selectOption("performance");
     console.log(
