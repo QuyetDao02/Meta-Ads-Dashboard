@@ -489,6 +489,98 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       "an evicted oldest monthly payload must be fetched again when revisited"
     );
 
+    // Verify the responsive mobile layout at a common phone width.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("#dashboardNav").click();
+    await page.waitForFunction(() =>
+      !document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+
+    const mobileShell = await page.evaluate(() => {
+      const sidebar = document.querySelector(".sidebar");
+      const navButtons = [...document.querySelectorAll(".sidebar .nav-item")];
+      return {
+        viewportWidth: document.documentElement.clientWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        sidebarPosition: getComputedStyle(sidebar).position,
+        sidebarBottom: sidebar.getBoundingClientRect().bottom,
+        navButtonsVisible: navButtons.length === 2 &&
+          navButtons.every(button => {
+            const rect = button.getBoundingClientRect();
+            return rect.width > 0 && rect.left >= 0 &&
+              rect.right <= document.documentElement.clientWidth;
+          })
+      };
+    });
+    assert.equal(mobileShell.viewportWidth, 390);
+    assert.ok(
+      mobileShell.documentWidth <= mobileShell.viewportWidth,
+      `mobile page must not overflow horizontally: ${JSON.stringify(mobileShell)}`
+    );
+    assert.equal(mobileShell.sidebarPosition, "fixed");
+    assert.ok(mobileShell.sidebarBottom >= 843, "mobile navigation must stay at the bottom edge");
+    assert.equal(mobileShell.navButtonsVisible, true, "both mobile navigation items must remain visible");
+
+    // The date picker is a fixed, viewport-bounded panel on narrow screens.
+    await page.locator("#dateRangeButton").click();
+    await page.waitForFunction(() =>
+      !document.querySelector("#dateRangeDropdown")?.classList.contains("hidden")
+    );
+    const dateDropdown = await page.locator("#dateRangeDropdown").boundingBox();
+    assert.ok(dateDropdown);
+    assert.ok(dateDropdown.x >= 0 && dateDropdown.y >= 0);
+    assert.ok(
+      dateDropdown.x + dateDropdown.width <= 390 &&
+      dateDropdown.y + dateDropdown.height <= 844,
+      `date picker must fit the mobile viewport: ${JSON.stringify(dateDropdown)}`
+    );
+    await page.locator("#dateRangeButton").click();
+
+    // Wide ad tables must scroll inside their own container, not the whole page.
+    await page.locator("#managerNav").click();
+    await page.waitForSelector("#dataTable [data-action='open-campaign']");
+    const mobileTable = await page.locator(".table-scroll").evaluate(element => ({
+      clientWidth: element.clientWidth,
+      scrollWidth: element.scrollWidth,
+      documentWidth: document.documentElement.scrollWidth
+    }));
+    assert.ok(
+      mobileTable.scrollWidth > mobileTable.clientWidth,
+      `the data table should retain horizontal scrolling on mobile: ${JSON.stringify(mobileTable)}`
+    );
+    assert.ok(
+      mobileTable.documentWidth <= 390,
+      `table overflow must stay inside its scroll container: ${JSON.stringify(mobileTable)}`
+    );
+
+    // The column editor must also stay within a phone viewport.
+    await page.locator("#customizeColumnsBtn").click();
+    await page.waitForSelector("#columnEditorModal.open");
+    const columnDialog = await page.locator(".column-editor-dialog").boundingBox();
+    assert.ok(columnDialog);
+    assert.ok(columnDialog.x >= 0 && columnDialog.y >= 0);
+    assert.ok(
+      columnDialog.x + columnDialog.width <= 390 &&
+      columnDialog.y + columnDialog.height <= 844,
+      `column editor must fit the mobile viewport: ${JSON.stringify(columnDialog)}`
+    );
+    await page.locator("[data-close-column-editor]").first().click();
+
+    // Also guard the 320 px minimum layout so controls do not force page overflow.
+    await page.setViewportSize({ width: 320, height: 740 });
+    const narrowPage = await page.evaluate(() => ({
+      viewportWidth: document.documentElement.clientWidth,
+      documentWidth: document.documentElement.scrollWidth
+    }));
+    assert.equal(narrowPage.viewportWidth, 320);
+    assert.ok(
+      narrowPage.documentWidth <= narrowPage.viewportWidth,
+      `320 px layout must not overflow horizontally: ${JSON.stringify(narrowPage)}`
+    );
+
     assert.deepEqual(pageErrors, []);
   } finally {
     await browser.close();
