@@ -312,9 +312,10 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.locator("#managerNav").click();
     await page.waitForSelector("#dataTable [data-action='open-campaign']");
 
+    const expectedCampaignLabel = EXPECTED_CAMPAIGNS.toLocaleString("vi-VN");
     await page.waitForFunction(expected =>
-      document.querySelector("#rowCount")?.textContent.includes(String(expected)),
-      EXPECTED_CAMPAIGNS
+      document.querySelector("#rowCount")?.textContent.includes(expected),
+      expectedCampaignLabel
     );
     const aggregationAndFirstRenderMs = performance.now() - aggregationStarted;
     const expectedPages = Math.ceil(EXPECTED_CAMPAIGNS / 50);
