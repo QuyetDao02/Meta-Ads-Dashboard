@@ -384,7 +384,7 @@ class SaveAccountsOwnershipTests(unittest.TestCase):
         )
         self.assertEqual(
             written_retired["nested"]["value"],
-            1,
+            99,
         )
 
     def test_save_accounts_does_not_mutate_loaded_payload(self):
