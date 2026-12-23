@@ -646,5 +646,147 @@ class SingleFileAtomicWriteTests(unittest.TestCase):
             )
 
 
+class InPlaceRecordMergeTests(unittest.TestCase):
+
+    def test_merge_updates_existing_owned_row_without_aliasing_incoming_values(self):
+        old_row = {
+            "spend": 12,
+            "raw_insights": {
+                "spend": "12",
+                "actions": [{"action_type": "lead", "value": "1"}],
+                "legacy": "keep",
+            },
+            "custom": {"zero": 0, "keep": "yes"},
+            "_collector": {"processor_version": "old"},
+        }
+        incoming = {
+            "spend": 0,
+            "raw_insights": {
+                "spend": "0",
+                "actions": [{"action_type": "lead", "value": "2"}],
+                "new_field": "added",
+                "ignored_none": None,
+            },
+            "custom": {"zero": 0, "new_nested": {"value": 0}},
+            "_collector": {"processor_version": "new"},
+        }
+
+        changed = storage._merge_record_in_place(old_row, incoming)
+
+        self.assertTrue(changed)
+        self.assertEqual(old_row["spend"], 0)
+        self.assertEqual(old_row["raw_insights"]["spend"], "0")
+        self.assertEqual(
+            old_row["raw_insights"]["actions"][0]["value"],
+            "2",
+        )
+        self.assertEqual(old_row["raw_insights"]["legacy"], "keep")
+        self.assertEqual(old_row["raw_insights"]["new_field"], "added")
+        self.assertNotIn("ignored_none", old_row["raw_insights"])
+        self.assertEqual(old_row["custom"]["zero"], 0)
+        self.assertEqual(old_row["custom"]["keep"], "yes")
+        self.assertEqual(old_row["custom"]["new_nested"]["value"], 0)
+        self.assertEqual(old_row["_collector"]["processor_version"], "new")
+
+        incoming["raw_insights"]["actions"][0]["value"] = "999"
+        incoming["custom"]["new_nested"]["value"] = 999
+        self.assertEqual(old_row["raw_insights"]["actions"][0]["value"], "2")
+        self.assertEqual(old_row["custom"]["new_nested"]["value"], 0)
+
+    def test_merge_returns_false_for_equivalent_record(self):
+        old_row = {
+            "spend": 0,
+            "raw_insights": {"spend": "0", "actions": []},
+            "_collector": {"processor_version": "v1"},
+        }
+        incoming = {
+            "spend": 0,
+            "raw_insights": {"spend": "0", "actions": []},
+            "_collector": {"processor_version": "v1"},
+        }
+
+        self.assertFalse(
+            storage._merge_record_in_place(old_row, incoming)
+        )
+        self.assertEqual(
+            old_row,
+            {
+                "spend": 0,
+                "raw_insights": {"spend": "0", "actions": []},
+                "_collector": {"processor_version": "v1"},
+            },
+        )
+
+    def test_update_ads_reports_changed_and_unchanged_after_in_place_merge(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            account_dir = os.path.join(temp_dir, "123456")
+            os.makedirs(account_dir)
+            path = os.path.join(account_dir, "2026-12.json")
+            old_rows = [
+                {
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "object_id": "changed",
+                    "date_start": "2026-12-01",
+                    "date_stop": "2026-12-01",
+                    "spend": 10,
+                    "raw_insights": {"spend": "10", "legacy": "keep"},
+                },
+                {
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "object_id": "same",
+                    "date_start": "2026-12-02",
+                    "date_stop": "2026-12-02",
+                    "spend": 20,
+                },
+            ]
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump({
+                    "account_id": "123456",
+                    "month": "2026-12",
+                    "updated_at": None,
+                    "data": old_rows,
+                }, file)
+
+            incoming = [
+                {
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "object_id": "changed",
+                    "date_start": "2026-12-01",
+                    "date_stop": "2026-12-01",
+                    "spend": 0,
+                    "raw_insights": {"spend": "0", "new": "value"},
+                },
+                {
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "object_id": "same",
+                    "date_start": "2026-12-02",
+                    "date_stop": "2026-12-02",
+                    "spend": 20,
+                },
+            ]
+
+            with patch.object(storage, "ADS_DATA_DIR", temp_dir):
+                stats = storage.update_ads(
+                    account={"account_id": "123456"},
+                    new_rows=incoming,
+                    since="2026-12-01",
+                    until="2026-12-02",
+                    level="campaign",
+                )
+                saved = storage.load_month_data("123456", "2026-12")
+
+            self.assertEqual(stats["updated"], 1)
+            self.assertEqual(stats["unchanged"], 1)
+            self.assertEqual(stats["inserted"], 0)
+            by_id = {row["object_id"]: row for row in saved}
+            self.assertEqual(by_id["changed"]["spend"], 0)
+            self.assertEqual(by_id["changed"]["raw_insights"]["legacy"], "keep")
+            self.assertEqual(by_id["changed"]["raw_insights"]["new"], "value")
+
+
 if __name__ == "__main__":
     unittest.main()

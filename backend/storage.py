@@ -480,63 +480,99 @@ def _merge_dict(
     return result
 
 
-def _merge_record(
-    old_row: Dict[str, Any],
-    new_row: Dict[str, Any],
-) -> Dict[str, Any]:
+def _merge_dict_in_place(
+    old: Dict[str, Any],
+    new: Dict[str, Any],
+) -> bool:
     """
-    Gộp bản ghi mới vào bản ghi cũ.
+    Merge into a freshly loaded, locally owned dictionary.
 
-    - Giá trị None không ghi đè dữ liệu cũ.
-    - Giá trị 0 vẫn được cập nhật.
-    - raw_insights được gộp theo từng trường.
-    - Các trường metadata mới được cập nhật.
+    Matches _merge_dict's None-skipping and empty-dictionary semantics,
+    but avoids copying the complete existing nested dictionary.
+    Returns whether any stored value changed.
     """
 
-    result = copy.deepcopy(old_row)
+    changed = False
 
-    for key, value in new_row.items():
+    # Preserve _merge_dict's first-merge fast path exactly: only top-level
+    # None values are skipped; nested values are copied as supplied.
+    if not old:
+        for key, value in new.items():
+            if value is None:
+                continue
+            old[key] = copy.deepcopy(value)
+            changed = True
+        return changed
 
+    for key, value in new.items():
         if value is None:
             continue
 
+        previous = old.get(key)
+
+        if isinstance(value, dict) and isinstance(previous, dict):
+            if _merge_dict_in_place(previous, value):
+                changed = True
+            continue
+
+        copied = copy.deepcopy(value)
+        if key not in old or copied != previous:
+            old[key] = copied
+            changed = True
+
+    return changed
+
+
+def _merge_record_in_place(
+    old_row: Dict[str, Any],
+    new_row: Dict[str, Any],
+) -> bool:
+    """
+    Merge into an existing row owned by the current monthly-file load.
+
+    The caller may safely mutate old_row because it came from the freshly
+    loaded JSON payload and is not shared with the incoming Meta rows.
+    Incoming nested values are still deep-copied to preserve isolation.
+    Returns whether the record changed.
+    """
+
+    changed = False
+
+    for key, value in new_row.items():
+        if value is None:
+            continue
+
+        previous = old_row.get(key)
+
         if key == "raw_insights":
-
-            old_raw = result.get("raw_insights")
-
-            if isinstance(old_raw, dict) and isinstance(value, dict):
-
-                result["raw_insights"] = _merge_dict(
-                    old_raw,
-                    value,
-                )
-
+            if isinstance(previous, dict) and isinstance(value, dict):
+                if _merge_dict_in_place(previous, value):
+                    changed = True
             else:
-
-                result["raw_insights"] = copy.deepcopy(value)
-
+                copied = copy.deepcopy(value)
+                if key not in old_row or copied != previous:
+                    old_row[key] = copied
+                    changed = True
             continue
 
         if key == "_collector":
-
-            result["_collector"] = copy.deepcopy(value)
+            copied = copy.deepcopy(value)
+            if key not in old_row or copied != previous:
+                old_row[key] = copied
+                changed = True
             continue
 
-        if (
-            isinstance(value, dict)
-            and isinstance(result.get(key), dict)
-        ):
+        if isinstance(value, dict) and isinstance(previous, dict):
+            if _merge_dict_in_place(previous, value):
+                changed = True
+            continue
 
-            result[key] = _merge_dict(
-                result[key],
-                value,
-            )
+        copied = copy.deepcopy(value)
+        if key not in old_row or copied != previous:
+            old_row[key] = copied
+            changed = True
 
-        else:
-
-            result[key] = copy.deepcopy(value)
-
-    return result
+    return changed
 
 
 # =====================================
@@ -1067,18 +1103,17 @@ def update_ads(
 
             else:
 
-                combined = _merge_record(
+                changed = _merge_record_in_place(
                     old_row,
                     new_row,
                 )
 
-                if combined == old_row:
+                if changed:
+                    updated += 1
+                else:
                     unchanged += 1
 
-                else:
-                    updated += 1
-
-                merged[key] = combined
+                # old_row is already the object stored in merged.
 
         # Every incoming key is present in merged after the insert/update
         # pass above. Count retained old rows without another full key scan.
