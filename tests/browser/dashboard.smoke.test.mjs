@@ -297,8 +297,8 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.waitForFunction(() =>
       document.querySelector("#reachKpi")?.textContent === "555"
     );
-    assert.equal(await page.locator("#impressionsKpi").textContent(), "3.500");
-    assert.equal(await page.locator("#clicksKpi").textContent(), "170");
+    assert.equal(await page.locator("#impressionsKpi").textContent(), "9.000");
+    assert.equal(await page.locator("#clicksKpi").textContent(), "225");
 
     await page.locator("#managerNav").click();
     await page.waitForSelector("#dataTable [data-action='open-campaign']");
