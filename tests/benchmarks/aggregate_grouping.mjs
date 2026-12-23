@@ -21,16 +21,18 @@ const LEVEL = "campaign";
 
 function makeRows({ accounts, objectsPerAccount, days }) {
   const rows = [];
-  for (let accountIndex = 0; accountIndex < accounts; accountIndex++) {
-    const accountId = String(100000000 + accountIndex);
-    for (let objectIndex = 0; objectIndex < objectsPerAccount; objectIndex++) {
-      const objectId = String(6000000000000000 + objectIndex);
+  // Interleave accounts so a nested-map implementation must preserve the
+  // original global first-seen order when account/object spend values tie.
+  for (let objectIndex = 0; objectIndex < objectsPerAccount; objectIndex++) {
+    const objectId = String(6000000000000000 + objectIndex);
+    for (let accountIndex = 0; accountIndex < accounts; accountIndex++) {
+      const accountId = String(100000000 + accountIndex);
       for (let day = 0; day < days; day++) {
         rows.push({
           account_id: accountId,
           level: LEVEL,
           object_id: objectId,
-          spend: ((accountIndex + 3) * (objectIndex + 11) * (day + 5)) % 200000 / 100
+          spend: ((objectIndex + 11) * (day + 5)) % 200000 / 100
         });
       }
     }
@@ -77,13 +79,15 @@ function aggregateComposite(rows, includeLevel) {
 function aggregateNested(rows) {
   const startedAt = performance.now();
   const accounts = new Map();
-  let groupCount = 0;
+  const ordered = [];
+
   for (const row of rows) {
     let objects = accounts.get(row.account_id);
     if (!objects) {
       objects = new Map();
       accounts.set(row.account_id, objects);
     }
+
     let item = objects.get(row.object_id);
     if (!item) {
       item = {
@@ -93,32 +97,67 @@ function aggregateNested(rows) {
         rows: 0
       };
       objects.set(row.object_id, item);
-      groupCount++;
+      ordered.push(item);
     }
     item.spend += row.spend;
     item.rows++;
   }
 
   const groupedAt = performance.now();
-  const output = [];
-  for (const objects of accounts.values()) {
-    for (const item of objects.values()) output.push(item);
-  }
-  const flattenedAt = performance.now();
+  // The ordered output array preserves the same global insertion order as a
+  // composite Map; flattening account maps would reorder ties across accounts.
+  const output = ordered;
   output.sort((a, b) => b.spend - a.spend);
   const sortedAt = performance.now();
-  assert.equal(output.length, groupCount);
   return {
     output,
-    groupAndFlattenMs: groupedAt - startedAt + (flattenedAt - groupedAt),
-    sortMs: sortedAt - flattenedAt
+    groupAndFlattenMs: groupedAt - startedAt,
+    sortMs: sortedAt - groupedAt
+  };
+}
+
+function aggregateDirectObjectId(rows) {
+  assert.equal(
+    new Set(rows.map(row => row.account_id)).size,
+    1,
+    "direct object-ID keys are valid only for a single selected account"
+  );
+
+  const startedAt = performance.now();
+  const groups = new Map();
+  const ordered = [];
+  for (const row of rows) {
+    let item = groups.get(row.object_id);
+    if (!item) {
+      item = {
+        account_id: row.account_id,
+        object_id: row.object_id,
+        spend: 0,
+        rows: 0
+      };
+      groups.set(row.object_id, item);
+      ordered.push(item);
+    }
+    item.spend += row.spend;
+    item.rows++;
+  }
+
+  const groupedAt = performance.now();
+  const output = ordered;
+  output.sort((a, b) => b.spend - a.spend);
+  const sortedAt = performance.now();
+  return {
+    output,
+    groupAndFlattenMs: groupedAt - startedAt,
+    sortMs: sortedAt - groupedAt
   };
 }
 
 const strategies = [
   ["composite_account_level_object", rows => aggregateComposite(rows, true)],
   ["composite_account_object", rows => aggregateComposite(rows, false)],
-  ["nested_account_object_maps", aggregateNested]
+  ["nested_account_object_maps", aggregateNested],
+  ["direct_object_id_map_single_account", aggregateDirectObjectId]
 ];
 
 function median(values) {
@@ -126,10 +165,12 @@ function median(values) {
   return sorted[Math.floor(sorted.length / 2)];
 }
 
-function summarize(rows, scenario) {
+function summarize(rows, scenario, allowDirectObjectId = false) {
   const expected = aggregateComposite(rows, true).output;
   const results = {};
-  const strategyOrder = [...strategies];
+  const strategyOrder = strategies.filter(([name]) =>
+    name !== "direct_object_id_map_single_account" || allowDirectObjectId
+  );
 
   for (let run = 0; run < WARMUPS + RUNS; run++) {
     // Rotate run order to reduce systematic first/last strategy bias.
@@ -204,7 +245,11 @@ const report = {
   runs_per_strategy: RUNS,
   warmup_runs: WARMUPS,
   scenarios: scenarios.map(scenario =>
-    summarize(makeRows(scenario), scenario.name)
+    summarize(
+      makeRows(scenario),
+      scenario.name,
+      scenario.accounts === 1
+    )
   ),
   scope_note:
     "Synthetic JavaScript Map-index benchmark. Compares grouping/flattening and sorting separately; output equality is required. Does not measure real dashboard DOM rendering, actual Meta data shape, API/network, storage, browser memory, or production workload."

@@ -34,7 +34,7 @@
     aggregateCache: {
       sourceRows: null,
       level: null,
-      accountKey: null,
+      accountId: null,
       value: null
     },
 
@@ -2122,49 +2122,42 @@ function renderCalendar() {
     return cached;
   }
 
-  function aggregateByObject(rows, alreadyFiltered = false) {
-    const activeAccounts = alreadyFiltered ? null : getActiveAccounts();
-    const activeAccountIds = alreadyFiltered
-      ? null
-      : new Set(
-          activeAccounts.map(account =>
-            normalizeAccountId(account.account_id)
-          )
-        );
-    const activeAccountKey = alreadyFiltered
-      ? ""
-      : [...activeAccountIds].join("|");
+  // Ads Manager loads a single selected account before aggregation. Use the
+  // object ID itself as the Map key instead of allocating a composite string.
+  function aggregateByObject(rows) {
+    const selectedAccountId = normalizeAccountId(
+      state.selectedManagerAccountId || getSelectedAccountId()
+    );
     const cached = state.aggregateCache;
 
     if (
       cached.sourceRows === rows &&
       cached.level === state.level &&
-      cached.accountKey === activeAccountKey &&
+      cached.accountId === selectedAccountId &&
       cached.value
     ) {
       return cached.value;
     }
 
     const groups = new Map();
+    // Record first-seen order directly. This preserves stable spend ties and
+    // avoids copying Map.values() into another array after grouping.
+    const aggregated = [];
 
     // Filter account scope during grouping to avoid allocating a second
     // array containing every selected row.
     for (const row of rows) {
       if (!row || typeof row !== "object") continue;
-      if (
-        !alreadyFiltered &&
-        !activeAccountIds.has(getRowAccountId(row))
-      ) continue;
       if (row.level !== state.level) continue;
 
-      const accountId = getRowAccountId(row);
+      // loadRows() scopes the manager view to the selected account; retain an
+      // explicit guard so mixed-account input can never merge same-ID objects.
+      if (getRowAccountId(row) !== selectedAccountId) continue;
+
       const objectId = getObjectId(row);
+      if (!objectId) continue;
 
-      if (!accountId || !objectId) continue;
-
-      const key = `${accountId}|${state.level}|${objectId}`;
-
-      let item = groups.get(key);
+      let item = groups.get(objectId);
       if (!item) {
         // Keep only fields consumed directly by the aggregate table.
         // Every original Meta field remains available through the retained
@@ -2196,7 +2189,8 @@ function renderCalendar() {
           cpc: null,
           _source_row: row
         };
-        groups.set(key, item);
+        groups.set(objectId, item);
+        aggregated.push(item);
       } else if (item._source_row) {
         // Promote the single-row reference to an array only when necessary.
         item._source_rows = [item._source_row, row];
@@ -2219,26 +2213,26 @@ function renderCalendar() {
       }
     }
 
-    const aggregated = [...groups.values()]
-      .map(item => {
-        item.ctr = item.impressions
-          ? (item.clicks / item.impressions) * 100
-          : 0;
+    // Finalize in place: no Map.values() copy and no second map() array.
+    for (const item of aggregated) {
+      item.ctr = item.impressions
+        ? (item.clicks / item.impressions) * 100
+        : 0;
 
-        item.cpc = item.clicks
-          ? item.spend / item.clicks
-          : null;
+      item.cpc = item.clicks
+        ? item.spend / item.clicks
+        : null;
 
-        item.reach = null;
+      item.reach = null;
+    }
 
-        return item;
-      })
-      .sort((a, b) => b.spend - a.spend);
+    // Array#sort is stable, so equal-spend rows keep their first-seen order.
+    aggregated.sort((a, b) => b.spend - a.spend);
 
     state.aggregateCache = {
       sourceRows: rows,
       level: state.level,
-      accountKey: activeAccountKey,
+      accountId: selectedAccountId,
       value: aggregated
     };
 
@@ -2654,7 +2648,7 @@ function renderCalendar() {
     // Standalone table refreshes still apply the account filter safely.
     // state.rows is account-scoped in loadRows(); avoid rebuilding the
     // active-account Set and scanning every source row a second time.
-    const sourceRows = aggregateByObject(state.rows, true);
+    const sourceRows = aggregateByObject(state.rows);
 
     // When search is empty, use the cached aggregate array directly instead
     // of allocating a same-size filtered copy on every table render.

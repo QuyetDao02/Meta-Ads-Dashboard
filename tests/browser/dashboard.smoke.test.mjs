@@ -426,6 +426,14 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       await page.locator("#pageInfo").textContent(),
       new RegExp(`Trang 1\\/${expectedPages}`)
     );
+    const firstPageCampaignIds = await page.locator(
+      '#dataTable button[data-action="open-campaign"]'
+    ).evaluateAll(buttons => buttons.map(button => button.dataset.id));
+    assert.deepEqual(
+      firstPageCampaignIds.slice(0, 3),
+      ["cmp-1", "cmp-extra-01", "cmp-extra-02"],
+      "equal-spend aggregate rows must keep their first-seen order after sorting"
+    );
 
     const alphaRow = page.locator('#dataTable tr:has(button[data-id="cmp-1"])');
     await page.locator("#columnPreset").selectOption("performance_clicks");
