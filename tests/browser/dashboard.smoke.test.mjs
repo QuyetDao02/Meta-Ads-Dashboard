@@ -282,6 +282,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
   const reachRequests = [];
   const creativeRequests = [];
   const monthlyFileRequests = new Map();
+  let monthlyFixtureMode = "large";
 
   page.on("pageerror", error => pageErrors.push(error.message));
 
@@ -317,14 +318,30 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     const month = new URL(route.request().url()).pathname.match(/\/(\d{4}-\d{2})\.json$/)?.[1];
     const requestKey = `${accountId}/${month}`;
     monthlyFileRequests.set(requestKey, (monthlyFileRequests.get(requestKey) || 0) + 1);
-    const data = accountRows[accountId];
-    if (!data) {
+    const sourceData = accountRows[accountId];
+    if (!sourceData) {
       return route.fulfill({ status: 404, json: { error: "unknown account" } });
     }
+
+    const selectedCampaignId = accountId === "654321" ? "cmp-2" : "cmp-1";
+    const selectedRows = monthlyFixtureMode === "large"
+      ? sourceData
+      : sourceData.filter(row =>
+          row.level !== "campaign" || row.campaign_id === selectedCampaignId
+        );
+    const [year, monthNumber] = month.split("-").map(Number);
+    const data = selectedRows.map(row => {
+      const day = Number(String(row.date_start || "").slice(-2)) || 1;
+      const dateStart = new Date(Date.UTC(year, monthNumber - 1, day))
+        .toISOString()
+        .slice(0, 10);
+      return { ...row, date_start: dateStart, date_stop: dateStart };
+    });
+
     return route.fulfill({
       json: {
         account_id: accountId,
-        month: "2026-12",
+        month,
         updated_at: "2026-12-23T00:00:00+00:00",
         data
       }
@@ -577,11 +594,11 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     // The two accounts expose only 24 month files in this range, but their
     // combined payload rows exceed the 100,000-row budget.
     await page.locator("#dateFrom").evaluate(element => {
-      element.value = "2026-01-01";
+      element.value = "2027-01-01";
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await page.locator("#dateTo").evaluate(element => {
-      element.value = "2026-12-31";
+      element.value = "2027-12-31";
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await page.locator("#applyBtn").click();
@@ -589,7 +606,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       document.querySelector("#loading")?.classList.contains("hidden")
     );
 
-    const weightedCacheKey = "123456/2026-01";
+    const weightedCacheKey = "123456/2027-01";
     const weightedCacheRequestsBefore =
       monthlyFileRequests.get(weightedCacheKey) || 0;
     assert.equal(
@@ -597,13 +614,23 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       1,
       "the January file should have been requested once before the row-budget eviction check"
     );
+    assert.equal(
+      await page.locator("#resultsKpi").textContent(),
+      "288",
+      "Dashboard summaries must add the 12 monthly partitions once each"
+    );
+    assert.equal(
+      await page.locator("#leadKpi").textContent(),
+      "156",
+      "Dashboard lead summaries must retain the same monthly partition totals"
+    );
 
     await page.locator("#dateTo").evaluate(element => {
-      element.value = "2026-01-01";
+      element.value = "2027-01-01";
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
     const weightedCacheReload = page.waitForResponse(response =>
-      new URL(response.url()).pathname.endsWith("/ads/123456/2026-01.json")
+      new URL(response.url()).pathname.endsWith("/ads/123456/2027-01.json")
     );
     await page.locator("#applyBtn").click();
     await weightedCacheReload;
@@ -618,6 +645,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
 
     // Exercise the file-count LRU too: load more than 96 account/month files,
     // then revisit the oldest month and verify it is fetched again.
+    monthlyFixtureMode = "small";
     await page.locator("#dateFrom").evaluate(element => {
       element.value = "2018-01-01";
       element.dispatchEvent(new Event("change", { bubbles: true }));
@@ -636,6 +664,16 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     assert.ok(
       monthlyFileRequests.size > 96,
       `Expected more than 96 monthly files, got ${monthlyFileRequests.size}`
+    );
+    assert.equal(
+      await page.locator("#resultsKpi").textContent(),
+      "2.592",
+      "each account/month summary must contribute once across the 108-month range"
+    );
+    assert.equal(
+      await page.locator("#leadKpi").textContent(),
+      "1.404",
+      "monthly lead summaries must merge without multiplying by concurrent job count"
     );
 
     const oldestMonthKey = "123456/2018-01";
