@@ -428,5 +428,49 @@ class SaveAccountsOwnershipTests(unittest.TestCase):
         self.assertEqual(written["payload"], result)
 
 
+class AtomicWriteManyRollbackTests(unittest.TestCase):
+
+    def test_failed_replace_restores_previous_files_without_memory_backups(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            first = os.path.join(temp_dir, "first.json")
+            second = os.path.join(temp_dir, "second.json")
+
+            with open(first, "wb") as file:
+                file.write(b'{"old":1}')
+            with open(second, "wb") as file:
+                file.write(b'{"old":2}')
+
+            real_replace = os.replace
+            calls = {"count": 0}
+
+            def fail_second_replace(source, destination):
+                calls["count"] += 1
+                if calls["count"] == 2:
+                    raise OSError("simulated replace failure")
+                return real_replace(source, destination)
+
+            with patch.object(
+                storage.os,
+                "replace",
+                side_effect=fail_second_replace,
+            ):
+                with self.assertRaises(OSError):
+                    storage._atomic_write_many([
+                        (first, {"new": 1}),
+                        (second, {"new": 2}),
+                    ])
+
+            with open(first, "rb") as file:
+                self.assertEqual(file.read(), b'{"old":1}')
+            with open(second, "rb") as file:
+                self.assertEqual(file.read(), b'{"old":2}')
+
+            leftovers = [
+                name for name in os.listdir(temp_dir)
+                if name.startswith(".tmp_") or name.startswith(".bak_")
+            ]
+            self.assertEqual(leftovers, [])
+
+
 if __name__ == "__main__":
     unittest.main()
