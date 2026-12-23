@@ -66,6 +66,32 @@ def legacy_merge(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(merged.values())
 
 
+def iter_api_pages(
+    rows: list[dict[str, Any]],
+    page_size: int = 500,
+):
+    """Yield response rows page by page, as the Graph API paginator does."""
+    for start in range(0, len(rows), page_size):
+        page = rows[start:start + page_size]
+        yield from page
+
+
+def materialized_page_merge(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # Model the previous list(_paginate()) path: retain an extra full list of
+    # row references before the identity map is constructed.
+    response_rows = list(iter_api_pages(rows))
+    return MetaAPIClient._merge_insight_rows(response_rows, "campaign")
+
+
+def streamed_page_merge(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # Model the optimized path: feed each API page directly into the identity
+    # map and avoid one extra list containing every row reference.
+    return MetaAPIClient._merge_insight_rows(
+        iter_api_pages(rows),
+        "campaign",
+    )
+
+
 def measure(function, rows):
     # API payload memory is established before starting measurement.
     # The optimized routine takes ownership of its private API row list and
@@ -98,8 +124,18 @@ def main() -> int:
         lambda source: MetaAPIClient._merge_insight_rows(source, "campaign"),
         rows,
     )
-    if legacy_rows != optimized_rows:
-        raise RuntimeError("Legacy and optimized row merge outputs differ.")
+    materialized_seconds, materialized_peak, materialized_rows = measure(
+        materialized_page_merge,
+        rows,
+    )
+    streamed_seconds, streamed_peak, streamed_rows = measure(
+        streamed_page_merge,
+        rows,
+    )
+    if not (
+        legacy_rows == optimized_rows == materialized_rows == streamed_rows
+    ):
+        raise RuntimeError("Legacy, optimized, and streamed merge outputs differ.")
 
     print(json.dumps({
         "benchmark": "meta_insights_duplicate_row_merge",
@@ -114,10 +150,25 @@ def main() -> int:
         "legacy_peak_traced_bytes": legacy_peak,
         "optimized_peak_traced_bytes": optimized_peak,
         "peak_reduction_percent": reduction(legacy_peak, optimized_peak),
+        "pagination_page_size": 500,
+        "materialized_page_merge_seconds": round(materialized_seconds, 4),
+        "streamed_page_merge_seconds": round(streamed_seconds, 4),
+        "page_stream_time_reduction_percent": reduction(
+            materialized_seconds,
+            streamed_seconds,
+        ),
+        "materialized_page_merge_peak_traced_bytes": materialized_peak,
+        "streamed_page_merge_peak_traced_bytes": streamed_peak,
+        "page_stream_peak_reduction_percent": reduction(
+            materialized_peak,
+            streamed_peak,
+        ),
         "scope_note": (
-            "Synthetic in-memory field-group deduplication only. Does not "
-            "measure Meta API latency, pagination/network memory, storage, "
-            "full 365-day sync, or production data."
+            "Synthetic in-memory field-group deduplication and page-iterator "
+            "comparison. The page test isolates the extra full row-reference "
+            "list previously built by list(_paginate()). It does not measure "
+            "Meta API latency, real HTTP response buffers, storage, full "
+            "365-day sync, or production data."
         ),
     }, ensure_ascii=False, indent=2))
     return 0
