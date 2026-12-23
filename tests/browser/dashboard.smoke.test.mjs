@@ -208,6 +208,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
   const pageErrors = [];
   const reachRequests = [];
   const creativeRequests = [];
+  const monthlyFileRequests = new Map();
 
   page.on("pageerror", error => pageErrors.push(error.message));
 
@@ -240,6 +241,9 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       /\/data\/ads\/(\d+)\/\d{4}-\d{2}\.json$/
     );
     const accountId = match?.[1];
+    const month = new URL(route.request().url()).pathname.match(/\\/(\\d{4}-\\d{2})\\.json$/)?.[1];
+    const requestKey = `${accountId}/${month}`;
+    monthlyFileRequests.set(requestKey, (monthlyFileRequests.get(requestKey) || 0) + 1);
     const data = accountRows[accountId];
     if (!data) {
       return route.fulfill({ status: 404, json: { error: "unknown account" } });
@@ -437,6 +441,44 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       ),
       "adset-level Reach request must be scoped to selected ad set"
     );
+    // Exercise the monthly payload LRU: load more than 96 account/month
+    // files, then revisit the oldest month and verify it is fetched again.
+    await page.locator("#dateFrom").evaluate(element => {
+      element.value = "2018-01-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#dateTo").evaluate(element => {
+      element.value = "2026-12-31";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#applyBtn").click();
+    await page.waitForFunction(expected =>
+      document.querySelector("#impressionsKpi")?.textContent === expected,
+      (3500 + EXTRA_CAMPAIGNS * 100).toLocaleString("vi-VN")
+    );
+    assert.ok(
+      monthlyFileRequests.size > 96,
+      `Expected more than 96 monthly files, got ${monthlyFileRequests.size}`
+    );
+
+    const oldestMonthKey = "123456/2018-01";
+    const oldestMonthRequestsBefore = monthlyFileRequests.get(oldestMonthKey) || 0;
+    assert.equal(oldestMonthRequestsBefore, 1);
+
+    await page.locator("#dateTo").evaluate(element => {
+      element.value = "2018-01-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#applyBtn").click();
+    await page.waitForFunction(() =>
+      document.querySelector("#impressionsKpi")?.textContent === "0"
+    );
+    assert.equal(
+      monthlyFileRequests.get(oldestMonthKey),
+      oldestMonthRequestsBefore + 1,
+      "an evicted oldest monthly payload must be fetched again when revisited"
+    );
+
     assert.deepEqual(pageErrors, []);
   } finally {
     await browser.close();
