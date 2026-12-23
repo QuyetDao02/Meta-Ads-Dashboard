@@ -54,7 +54,11 @@ class SyntheticMetaClient:
             or until != UNTIL
         ):
             raise AssertionError("process_task called the fake client with an unexpected scope")
-        return self.rows
+        rows = self.rows
+        # Ownership of the returned rows transfers to process_task; the client
+        # should not retain a second list container after returning the payload.
+        self.rows = []
+        return rows
 
 
 def make_rows(count: int, *, metric_delta: int = 0) -> list[dict[str, Any]]:
@@ -119,22 +123,56 @@ def measure_case(
     expected_updated_at: str | None = None,
 ) -> dict[str, Any]:
     client = SyntheticMetaClient(rows)
+    phase_metrics: dict[str, int] = {}
+    original_normalizer = main.normalize_insights_owned
+    original_update = main.update_ads
+
+    def measured_normalizer(*args, **kwargs):
+        normalized = original_normalizer(*args, **kwargs)
+        current_bytes, peak_bytes = tracemalloc.get_traced_memory()
+        phase_metrics["normalization_peak_bytes"] = peak_bytes
+        phase_metrics["bytes_after_normalization"] = current_bytes
+        # Start a fresh high-water window for the storage phase. The caller's
+        # normalized rows remain live and form the baseline for its incremental
+        # storage allocation measurement.
+        tracemalloc.reset_peak()
+        return normalized
+
+    def measured_update(*args, **kwargs):
+        baseline_bytes, _ = tracemalloc.get_traced_memory()
+        result = original_update(*args, **kwargs)
+        current_bytes, peak_bytes = tracemalloc.get_traced_memory()
+        phase_metrics["storage_peak_bytes"] = peak_bytes
+        phase_metrics["storage_incremental_peak_bytes"] = max(
+            0,
+            peak_bytes - baseline_bytes,
+        )
+        phase_metrics["bytes_after_storage"] = current_bytes
+        return result
 
     tracemalloc.start()
     started = time.perf_counter()
-    received = main.process_task(
-        client=client,
-        account=account,
-        task={
-            "account_id": ACCOUNT_ID,
-            "level": LEVEL,
-            "since": SINCE,
-            "until": UNTIL,
-        },
-        audit=False,
-    )
+    with (
+        patch.object(main, "normalize_insights_owned", side_effect=measured_normalizer),
+        patch.object(main, "update_ads", side_effect=measured_update),
+    ):
+        received = main.process_task(
+            client=client,
+            account=account,
+            task={
+                "account_id": ACCOUNT_ID,
+                "level": LEVEL,
+                "since": SINCE,
+                "until": UNTIL,
+            },
+            audit=False,
+        )
     elapsed_seconds = time.perf_counter() - started
-    _, peak_traced_bytes = tracemalloc.get_traced_memory()
+    _, final_peak_bytes = tracemalloc.get_traced_memory()
+    peak_traced_bytes = max(
+        final_peak_bytes,
+        phase_metrics.get("normalization_peak_bytes", 0),
+    )
     tracemalloc.stop()
 
     if received != len(rows):
@@ -184,6 +222,12 @@ def measure_case(
         "file_bytes": month_path.stat().st_size,
         "elapsed_seconds": round(elapsed_seconds, 4),
         "peak_traced_bytes": peak_traced_bytes,
+        "normalization_peak_bytes": phase_metrics.get("normalization_peak_bytes"),
+        "storage_incremental_peak_bytes": phase_metrics.get(
+            "storage_incremental_peak_bytes"
+        ),
+        "storage_peak_bytes": phase_metrics.get("storage_peak_bytes"),
+        "bytes_after_storage": phase_metrics.get("bytes_after_storage"),
         "outputs_validated": True,
         "updated_at": payload.get("updated_at"),
     }
