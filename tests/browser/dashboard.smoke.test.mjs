@@ -425,6 +425,10 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     );
 
     assert.deepEqual(creativeRequests, [{ ad_id: "30001" }]);
+    // Close the creative overlay before interacting with date controls.
+    await page.locator("#adCreativeModal").evaluate(element => {
+      element.classList.add("hidden");
+    });
     assert.ok(
       reachRequests.some(request =>
         request.level === "campaign" &&
