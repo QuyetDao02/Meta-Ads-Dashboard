@@ -1123,7 +1123,14 @@ def update_ads(
         # there were no inserts and the stored rows are already ordered,
         # preserve their order instead of sorting the entire month again.
         # New inserts or legacy unsorted files still take the full sort path.
-        final_rows = list(merged.values())
+        # When no new identities were inserted, merged preserves the
+        # original row order and its values were updated in place. Reuse the
+        # loaded list instead of allocating another O(n) list of row refs.
+        final_rows = (
+            list(merged.values())
+            if month_inserted
+            else old_rows
+        )
         if month_inserted or any(
             (
                 previous.get("date_start", ""),

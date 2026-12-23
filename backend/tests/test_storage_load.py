@@ -646,6 +646,72 @@ class SingleFileAtomicWriteTests(unittest.TestCase):
             )
 
 
+class ExistingRowListReuseTests(unittest.TestCase):
+
+    def test_metric_only_update_reuses_loaded_month_row_list(self):
+        old_rows = [
+            {
+                "account_id": "123456",
+                "level": "campaign",
+                "object_id": "campaign-1",
+                "date_start": "2026-12-01",
+                "date_stop": "2026-12-01",
+                "spend": 10,
+            },
+            {
+                "account_id": "123456",
+                "level": "campaign",
+                "object_id": "campaign-2",
+                "date_start": "2026-12-02",
+                "date_stop": "2026-12-02",
+                "spend": 20,
+            },
+        ]
+        captured = {}
+
+        def capture_write(items):
+            captured["items"] = items
+
+        with (
+            patch.object(
+                storage,
+                "_load_month_payload",
+                return_value={
+                    "account_id": "123456",
+                    "month": "2026-12",
+                    "updated_at": None,
+                    "data": old_rows,
+                },
+            ),
+            patch.object(
+                storage,
+                "_atomic_write_many",
+                side_effect=capture_write,
+            ),
+        ):
+            stats = storage.update_ads(
+                account={"account_id": "123456"},
+                new_rows=[
+                    {
+                        "account_id": "123456",
+                        "level": "campaign",
+                        "object_id": "campaign-1",
+                        "date_start": "2026-12-01",
+                        "date_stop": "2026-12-01",
+                        "spend": 0,
+                    }
+                ],
+                since="2026-12-01",
+                until="2026-12-02",
+                level="campaign",
+            )
+
+        self.assertEqual(stats["updated"], 1)
+        self.assertEqual(stats["inserted"], 0)
+        self.assertIs(captured["items"][0][1]["data"], old_rows)
+        self.assertEqual(old_rows[0]["spend"], 0)
+
+
 class InPlaceRecordMergeTests(unittest.TestCase):
 
     def test_merge_updates_existing_owned_row_without_aliasing_incoming_values(self):
