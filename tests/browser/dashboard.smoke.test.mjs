@@ -326,7 +326,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
 
     await page.waitForSelector("#dataTable [data-action='open-adset']");
     assert.equal(
-      await page.locator("#dataTable [data-action='open-adset']").textContent(),
+      (await page.locator("#dataTable [data-action='open-adset']").textContent()).trim(),
       "Alpha Adset ↗"
     );
     await page.waitForFunction(() =>
@@ -336,7 +336,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.locator("#dataTable [data-action='open-adset']").click();
     await page.waitForSelector("#dataTable [data-action='open-ad']");
     assert.equal(
-      await page.locator("#dataTable [data-action='open-ad']").textContent(),
+      (await page.locator("#dataTable [data-action='open-ad']").textContent()).trim(),
       "Alpha Ad ↗"
     );
     await page.waitForFunction(() =>
