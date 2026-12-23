@@ -964,8 +964,9 @@ def _prepare_month_writes(
     months: List[str],
     grouped: Dict[str, Dict[str, Dict[str, Any]]],
     now: str,
-) -> Tuple[List[Dict[str, Any]], int, int, int, int]:
-    """Merge all requested months and stage JSON files before any replacement."""
+    stream_staged_writes: bool,
+) -> Tuple[List[Any], int, int, int, int]:
+    """Merge requested months; optionally stage each wide-range month immediately."""
     prepared_writes = []
     inserted = 0
     updated = 0
@@ -1118,14 +1119,20 @@ def _prepare_month_writes(
                 month,
             )
     
-            temp_path = _write_temp_json(path, final_payload)
-            prepared_writes.append({
-                "path": path,
-                "temp": temp_path,
-                "existed": False,
-                "backup": None,
-                "keep_backup": False,
-            })
+            if stream_staged_writes:
+                temp_path = _write_temp_json(path, final_payload)
+                prepared_writes.append({
+                    "path": path,
+                    "temp": temp_path,
+                    "existed": False,
+                    "backup": None,
+                    "keep_backup": False,
+                })
+            else:
+                # The normal collector works in 7-day chunks, which touch no
+                # more than two month files. Keep these small batches in memory
+                # and use the established batch writer at the commit boundary.
+                prepared_writes.append((path, final_payload))
     
             # The prepared payload now owns final_rows. The month lookup table
             # and duplicate local references are no longer needed while the other
@@ -1137,7 +1144,8 @@ def _prepare_month_writes(
     except Exception:
         # No destination has been replaced yet. Remove staged files if any
         # later month fails validation or serialization.
-        _cleanup_staged_writes(prepared_writes)
+        if stream_staged_writes:
+            _cleanup_staged_writes(prepared_writes)
         raise
 
 
@@ -1191,12 +1199,17 @@ def update_ads(
         timezone.utc
     ).isoformat()
 
+    # Initial sync tasks are normally 7 days long and can touch at most two
+    # monthly files. Preserve the existing batch-write path for those common
+    # tasks; stream wider requests to cap retained payload memory.
+    stream_staged_writes = len(months) > 2
     prepared_writes, inserted, updated, unchanged, preserved = (
         _prepare_month_writes(
             account_id=account_id,
             months=months,
             grouped=grouped,
             now=now,
+            stream_staged_writes=stream_staged_writes,
         )
     )
     del grouped
@@ -1207,9 +1220,10 @@ def update_ads(
     # ---------------------------------
 
     if prepared_writes:
-        _atomic_replace_many(
-            prepared_writes
-        )
+        if stream_staged_writes:
+            _atomic_replace_many(prepared_writes)
+        else:
+            _atomic_write_many(prepared_writes)
 
     result = {
         "account_id": account_id,

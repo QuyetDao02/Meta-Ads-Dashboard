@@ -203,7 +203,7 @@ class UpdateAdsStagedWriteCleanupTests(unittest.TestCase):
             account_dir = os.path.join(temp_dir, "123456")
             os.makedirs(account_dir)
             january_path = os.path.join(account_dir, "2026-01.json")
-            february_path = os.path.join(account_dir, "2026-02.json")
+            april_path = os.path.join(account_dir, "2026-04.json")
 
             january_payload = {
                 "account_id": "123456",
@@ -220,7 +220,7 @@ class UpdateAdsStagedWriteCleanupTests(unittest.TestCase):
             }
             with open(january_path, "w", encoding="utf-8") as file:
                 json.dump(january_payload, file)
-            with open(february_path, "wb") as file:
+            with open(april_path, "wb") as file:
                 file.write(b"{invalid-json")
 
             with patch.object(storage, "ADS_DATA_DIR", temp_dir):
@@ -236,13 +236,13 @@ class UpdateAdsStagedWriteCleanupTests(unittest.TestCase):
                             "spend": 20,
                         }],
                         since="2026-01-31",
-                        until="2026-02-01",
+                        until="2026-04-01",
                         level="campaign",
                     )
 
             with open(january_path, "r", encoding="utf-8") as file:
                 self.assertEqual(json.load(file), january_payload)
-            with open(february_path, "rb") as file:
+            with open(april_path, "rb") as file:
                 self.assertEqual(file.read(), b"{invalid-json")
 
             leftovers = []
@@ -904,6 +904,9 @@ class ExistingRowListReuseTests(unittest.TestCase):
         ]
         captured = {}
 
+        def capture_write(items):
+            captured["items"] = items
+
         with (
             patch.object(
                 storage,
@@ -917,12 +920,9 @@ class ExistingRowListReuseTests(unittest.TestCase):
             ),
             patch.object(
                 storage,
-                "_write_temp_json",
-                side_effect=lambda _path, payload: (
-                    captured.update(payload=payload) or "temporary-month.json"
-                ),
+                "_atomic_write_many",
+                side_effect=capture_write,
             ),
-            patch.object(storage, "_atomic_replace_many") as replace_many,
         ):
             stats = storage.update_ads(
                 account={"account_id": "123456"},
@@ -943,8 +943,7 @@ class ExistingRowListReuseTests(unittest.TestCase):
 
         self.assertEqual(stats["updated"], 1)
         self.assertEqual(stats["inserted"], 0)
-        replace_many.assert_called_once()
-        self.assertIs(captured["payload"]["data"], old_rows)
+        self.assertIs(captured["items"][0][1]["data"], old_rows)
         self.assertEqual(old_rows[0]["spend"], 0)
 
 
