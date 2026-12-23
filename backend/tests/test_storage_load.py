@@ -952,12 +952,12 @@ class StreamedMonthUpdateTests(unittest.TestCase):
                     until="2026-12-01",
                     level="campaign",
                 )
+                rows = storage.load_month_data("123456", "2026-12")
 
             load_payload.assert_not_called()
             replace_many.assert_called_once()
             self.assertEqual(result["updated"], 1)
             self.assertEqual(result["months_written"], 1)
-            rows = storage.load_month_data("123456", "2026-12")
             self.assertEqual(rows[0]["spend"], 125.0)
             self.assertEqual(rows[0]["large_metadata"], row["large_metadata"])
 
@@ -1012,10 +1012,10 @@ class StreamedMonthUpdateTests(unittest.TestCase):
                     until="2026-12-02",
                     level="campaign",
                 )
+                saved = storage.load_month_data("123456", "2026-12")
 
             load_payload.assert_called_once()
             self.assertEqual(result["updated"], 1)
-            saved = storage.load_month_data("123456", "2026-12")
             self.assertEqual(
                 [row["object_id"] for row in saved],
                 ["campaign-1", "campaign-2"],
@@ -1028,23 +1028,25 @@ class StreamedMonthUpdateTests(unittest.TestCase):
             with open(path, "r", encoding="utf-8") as file:
                 payload_text = file.read()
 
-            with self.assertRaisesRegex(RuntimeError, "Account mismatch"):
-                list(
-                    storage._iter_month_payload_rows_from_text(
-                        payload_text,
-                        "999999",
-                        "2026-12",
-                        path,
-                    )
-                )
-
-            # Corrupt the stored envelope identity so the production
-            # streaming path must reject it after decoding the data rows.
+            # Corrupt the envelope identity before testing both the
+            # parser and the production storage path.
             payload_text = payload_text.replace(
                 '"account_id":"123456"',
                 '"account_id":"999999"',
                 1,
             )
+            with self.assertRaisesRegex(RuntimeError, "Account mismatch"):
+                list(
+                    storage._iter_month_payload_rows_from_text(
+                        payload_text,
+                        "123456",
+                        "2026-12",
+                        path,
+                    )
+                )
+
+            # The production storage path must reject the same mismatch
+            # after decoding the data rows and clean its temporary output.
             with open(path, "w", encoding="utf-8") as file:
                 file.write(payload_text)
 
