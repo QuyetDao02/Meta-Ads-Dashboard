@@ -211,21 +211,22 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
 
   page.on("pageerror", error => pageErrors.push(error.message));
 
-  await page.route("https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js", route =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: `
-        window.__chartConfigs = [];
-        window.Chart = class {
-          constructor(context, config) {
-            this.context = context;
-            this.config = config;
-            window.__chartConfigs.push(config);
-          }
-          destroy() {}
-        };
-      `
-    })
+  // Install a deterministic Chart stub before page scripts run. Blocking
+  // the external CDN prevents the real library from overwriting the stub.
+  await page.addInitScript(() => {
+    window.__chartConfigs = [];
+    window.Chart = class {
+      constructor(context, config) {
+        this.context = context;
+        this.config = config;
+        window.__chartConfigs.push(config);
+      }
+      destroy() {}
+    };
+  });
+  await page.route(
+    "https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js",
+    route => route.abort()
   );
   await page.route("https://fonts.googleapis.com/**", route => route.abort());
   await page.route("https://fonts.gstatic.com/**", route => route.abort());
@@ -315,10 +316,16 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.waitForFunction(() =>
       document.querySelectorAll("#spendKpis .currency-line").length === 2
     );
+    await page.waitForFunction(() =>
+      Array.isArray(window.__chartConfigs) &&
+      window.__chartConfigs.some(config =>
+        Array.isArray(config?.data?.labels)
+      )
+    );
     const chartDates = await page.evaluate(() =>
       window.__chartConfigs
         .find(config => Array.isArray(config?.data?.labels))
-        ?.data.labels
+        .data.labels
     );
     assert.deepEqual(
       chartDates,
