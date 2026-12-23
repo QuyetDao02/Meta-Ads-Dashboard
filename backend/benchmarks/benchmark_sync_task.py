@@ -116,7 +116,6 @@ def measure_case(
     rows: list[dict[str, Any]],
     account: dict[str, Any],
     month_path: Path,
-    expected_spend: float,
     expected_updated_at: str | None = None,
 ) -> dict[str, Any]:
     client = SyntheticMetaClient(rows)
@@ -166,14 +165,11 @@ def measure_case(
         )
         if match is None:
             raise RuntimeError(f"{name}: missing persisted sample {key}")
-        if match.get("spend") != expected_spend + (int(source["spend"]) - 125000):
-            # Expected spend is expressed as the metric delta; derive against
-            # the source row to avoid accepting a stale stored value.
-            expected_row_spend = float(source["spend"])
-            if match.get("spend") != expected_row_spend:
-                raise RuntimeError(
-                    f"{name}: spend mismatch for campaign/date {key}"
-                )
+        expected_row_spend = float(source["spend"])
+        if match.get("spend") != expected_row_spend:
+            raise RuntimeError(
+                f"{name}: spend mismatch for campaign/date {key}"
+            )
 
     if expected_updated_at is not None and payload.get("updated_at") != expected_updated_at:
         raise RuntimeError(
@@ -224,7 +220,6 @@ def main_benchmark() -> int:
                 original_rows,
                 account,
                 month_path,
-                expected_spend=125000.0,
             )
             payload_after_initial = read_month_payload(month_path)
             initial_timestamp = payload_after_initial["updated_at"]
@@ -242,13 +237,31 @@ def main_benchmark() -> int:
                 changed_rows,
                 account,
                 month_path,
-                expected_spend=125001.0,
             )
 
             final_payload = read_month_payload(month_path)
-            sample = final_payload["data"][0]
-            if sample.get("spend") != float(changed_rows[0]["spend"]):
+            sample = next(
+                (
+                    row for row in final_payload["data"]
+                    if row.get("object_id") == changed_rows[0]["campaign_id"]
+                    and row.get("date_start") == changed_rows[0]["date_start"]
+                ),
+                None,
+            )
+            if sample is None or sample.get("spend") != float(changed_rows[0]["spend"]):
                 raise RuntimeError("Final metric update was not persisted.")
+
+            leftovers = [
+                path.name
+                for path in Path(temp_dir).rglob("*")
+                if path.is_file()
+                and (
+                    path.name.startswith(".tmp_")
+                    or path.name.startswith(".bak_")
+                )
+            ]
+            if leftovers:
+                raise RuntimeError(f"Temporary storage files remain: {leftovers}")
 
             report = {
                 "benchmark": "end_to_end_seven_day_sync_task",
