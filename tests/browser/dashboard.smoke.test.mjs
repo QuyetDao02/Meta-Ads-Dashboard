@@ -323,7 +323,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       return route.fulfill({ status: 404, json: { error: "unknown account" } });
     }
 
-    const selectedCampaignId = accountId === "654321" ? "cmp-2" : "cmp-1";
+    const selectedCampaignId = "cmp-1";
     const selectedRows = monthlyFixtureMode === "large"
       ? sourceData
       : sourceData.filter(row =>
