@@ -196,6 +196,65 @@ class UpdateAdsCountingTests(unittest.TestCase):
 
 
 
+class UpdateAdsStagedWriteCleanupTests(unittest.TestCase):
+
+    def test_later_month_validation_error_cleans_earlier_staged_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            account_dir = os.path.join(temp_dir, "123456")
+            os.makedirs(account_dir)
+            january_path = os.path.join(account_dir, "2026-01.json")
+            february_path = os.path.join(account_dir, "2026-02.json")
+
+            january_payload = {
+                "account_id": "123456",
+                "month": "2026-01",
+                "updated_at": "original",
+                "data": [{
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "object_id": "campaign-1",
+                    "date_start": "2026-01-31",
+                    "date_stop": "2026-01-31",
+                    "spend": 10,
+                }],
+            }
+            with open(january_path, "w", encoding="utf-8") as file:
+                json.dump(january_payload, file)
+            with open(february_path, "wb") as file:
+                file.write(b"{invalid-json")
+
+            with patch.object(storage, "ADS_DATA_DIR", temp_dir):
+                with self.assertRaisesRegex(RuntimeError, "Corrupted JSON file"):
+                    storage.update_ads(
+                        account={"account_id": "123456"},
+                        new_rows=[{
+                            "account_id": "123456",
+                            "level": "campaign",
+                            "object_id": "campaign-1",
+                            "date_start": "2026-01-31",
+                            "date_stop": "2026-01-31",
+                            "spend": 20,
+                        }],
+                        since="2026-01-31",
+                        until="2026-02-01",
+                        level="campaign",
+                    )
+
+            with open(january_path, "r", encoding="utf-8") as file:
+                self.assertEqual(json.load(file), january_payload)
+            with open(february_path, "rb") as file:
+                self.assertEqual(file.read(), b"{invalid-json")
+
+            leftovers = []
+            for root, _directories, filenames in os.walk(temp_dir):
+                leftovers.extend(
+                    os.path.join(root, name)
+                    for name in filenames
+                    if name.startswith(".tmp_") or name.startswith(".bak_")
+                )
+            self.assertEqual(leftovers, [])
+
+
 class UpdateAdsEmptyResponseTests(unittest.TestCase):
 
     def test_empty_meta_response_does_not_rewrite_existing_month(self):
@@ -215,7 +274,7 @@ class UpdateAdsEmptyResponseTests(unittest.TestCase):
 
             with (
                 patch.object(storage, "ADS_DATA_DIR", temp_dir),
-                patch.object(storage, "_atomic_write_many") as write_many,
+                patch.object(storage, "_atomic_replace_many") as write_many,
             ):
                 stats = storage.update_ads(
                     account={"account_id": "123456"},
@@ -259,7 +318,7 @@ class EmptyResponseValidationTests(unittest.TestCase):
 
             with (
                 patch.object(storage, "ADS_DATA_DIR", temp_dir),
-                patch.object(storage, "_atomic_write_many") as write_many,
+                patch.object(storage, "_atomic_replace_many") as write_many,
             ):
                 with self.assertRaisesRegex(
                     RuntimeError,
@@ -754,7 +813,7 @@ class UnchangedMonthNoWriteTests(unittest.TestCase):
 
             with (
                 patch.object(storage, "ADS_DATA_DIR", temp_dir),
-                patch.object(storage, "_atomic_write_many") as write_many,
+                patch.object(storage, "_atomic_replace_many") as write_many,
             ):
                 stats = storage.update_ads(
                     account={"account_id": "123456"},
@@ -845,9 +904,6 @@ class ExistingRowListReuseTests(unittest.TestCase):
         ]
         captured = {}
 
-        def capture_write(items):
-            captured["items"] = items
-
         with (
             patch.object(
                 storage,
@@ -861,9 +917,12 @@ class ExistingRowListReuseTests(unittest.TestCase):
             ),
             patch.object(
                 storage,
-                "_atomic_write_many",
-                side_effect=capture_write,
+                "_write_temp_json",
+                side_effect=lambda _path, payload: (
+                    captured.update(payload=payload) or "temporary-month.json"
+                ),
             ),
+            patch.object(storage, "_atomic_replace_many") as replace_many,
         ):
             stats = storage.update_ads(
                 account={"account_id": "123456"},
@@ -884,7 +943,8 @@ class ExistingRowListReuseTests(unittest.TestCase):
 
         self.assertEqual(stats["updated"], 1)
         self.assertEqual(stats["inserted"], 0)
-        self.assertIs(captured["items"][0][1]["data"], old_rows)
+        replace_many.assert_called_once()
+        self.assertIs(captured["payload"]["data"], old_rows)
         self.assertEqual(old_rows[0]["spend"], 0)
 
 
