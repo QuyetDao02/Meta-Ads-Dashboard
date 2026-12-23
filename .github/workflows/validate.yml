@@ -77,6 +77,12 @@ jobs:
           npm init -y
           npm install --no-save playwright@1.57.0
 
+      - name: Cache Playwright browser binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-ubuntu-24.04-1.57.0-chromium
+
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
 
