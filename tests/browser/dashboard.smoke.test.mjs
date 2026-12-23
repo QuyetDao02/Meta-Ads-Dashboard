@@ -215,10 +215,12 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     route.fulfill({
       contentType: "text/javascript",
       body: `
+        window.__chartConfigs = [];
         window.Chart = class {
           constructor(context, config) {
             this.context = context;
             this.config = config;
+            window.__chartConfigs.push(config);
           }
           destroy() {}
         };
@@ -291,10 +293,37 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       element.value = "2026-12-02";
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
+    const expectedImpressionsLabel =
+      (3500 + EXTRA_CAMPAIGNS * 100).toLocaleString("vi-VN");
+    const sourceLoadStarted = performance.now();
     await page.locator("#applyBtn").click();
+
+    await page.waitForFunction(expected =>
+      document.querySelector("#impressionsKpi")?.textContent === expected,
+      expectedImpressionsLabel
+    );
+    const sourceLoadAndDashboardRenderMs =
+      performance.now() - sourceLoadStarted;
+    console.log(
+      `[frontend-load-perf] source_rows=${EXTRA_CAMPAIGNS + 3} load_and_dashboard_render_ms=${sourceLoadAndDashboardRenderMs.toFixed(1)}`
+    );
+    assert.ok(
+      sourceLoadAndDashboardRenderMs < 10000,
+      `Loading and rendering source rows took ${sourceLoadAndDashboardRenderMs.toFixed(1)} ms`
+    );
 
     await page.waitForFunction(() =>
       document.querySelectorAll("#spendKpis .currency-line").length === 2
+    );
+    const chartDates = await page.evaluate(() =>
+      window.__chartConfigs
+        .find(config => Array.isArray(config?.data?.labels))
+        ?.data.labels
+    );
+    assert.deepEqual(
+      chartDates,
+      ["2026-12-01", "2026-12-02"],
+      "dashboard charts must keep chronological date labels"
     );
     await page.waitForFunction(() =>
       document.querySelector("#reachKpi")?.textContent === "555"

@@ -1743,14 +1743,10 @@ function renderCalendar() {
 
       state.rows = [...dedupe.values()];
 
-      // ISO dates are fixed-width YYYY-MM-DD strings, so direct
-      // lexical comparison preserves chronological ordering without
-      // invoking locale collation for every comparison.
-      state.rows.sort((a, b) => {
-        const left = a.date_start || "";
-        const right = b.date_start || "";
-        return left < right ? 1 : left > right ? -1 : 0;
-      });
+      // Do not sort source Insight rows here: KPIs are additive, charts
+      // sort their distinct date labels, and manager rows are aggregated
+      // and sorted by spend. Keeping the source order avoids an O(n log n)
+      // pass over every selected daily record on each date-range refresh.
 
       state.page = 1;
       state.reach = null;
