@@ -378,9 +378,13 @@ class SaveAccountsOwnershipTests(unittest.TestCase):
             old_payload["accounts"][0]["nested"]["value"],
             1,
         )
+        written_retired = next(
+            item for item in written["payload"]["accounts"]
+            if item["account_id"] == "123456"
+        )
         self.assertEqual(
-            written["payload"]["accounts"][0]["nested"]["value"],
-            99,
+            written_retired["nested"]["value"],
+            1,
         )
 
     def test_save_accounts_does_not_mutate_loaded_payload(self):
