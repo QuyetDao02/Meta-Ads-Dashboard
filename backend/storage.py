@@ -1064,10 +1064,10 @@ def update_ads(
 
         old_rows = payload["data"]
 
-        incoming = grouped.get(
-            month,
-            {},
-        )
+        # Each month is processed exactly once. Pop its incoming index so
+        # the temporary record-key strings are released as soon as this
+        # month's merge is complete instead of being retained until commit.
+        incoming = grouped.pop(month, {})
 
         # Empty API responses are common for paused/removed objects and
         # date ranges with no delivery. Validate record identities with a
@@ -1092,6 +1092,7 @@ def update_ads(
                 seen_old_keys.add(key)
 
             preserved += len(old_rows)
+            del seen_old_keys, incoming, old_rows, payload
             continue
 
         merged = {}
@@ -1182,6 +1183,9 @@ def update_ads(
         # monthly file (including updated_at) untouched and avoid JSON encode,
         # temp-file fsync, backup, and atomic replacement.
         if not month_inserted and not month_updated and not needs_sort:
+            # The month was a true no-op. Release its lookup table now; the
+            # source rows remain owned by the caller and need no local map.
+            del merged, incoming, old_rows, payload, final_rows
             continue
 
         final_payload = {
@@ -1200,6 +1204,15 @@ def update_ads(
             path,
             final_payload,
         ))
+
+        # The prepared payload now owns final_rows. The month lookup table
+        # and duplicate local references are no longer needed while the other
+        # months are processed or while the atomic write is staged.
+        del merged, incoming, old_rows, payload, final_rows, final_payload
+
+    # Every valid incoming date belongs to the requested range, so all
+    # populated month indexes have now been consumed.
+    del grouped
 
     # ---------------------------------
     # Commit: chỉ ghi sau khi preflight
