@@ -953,7 +953,8 @@ class StreamedMonthUpdateTests(unittest.TestCase):
                     level="campaign",
                 )
                 load_payload.assert_not_called()
-                rows = storage.load_month_data("123456", "2026-12")
+                with open(path, "r", encoding="utf-8") as file:
+                    rows = json.load(file)["data"]
 
             replace_many.assert_called_once()
             self.assertEqual(result["updated"], 1)
@@ -1013,7 +1014,8 @@ class StreamedMonthUpdateTests(unittest.TestCase):
                     level="campaign",
                 )
                 load_payload.assert_called_once()
-                saved = storage.load_month_data("123456", "2026-12")
+                with open(path, "r", encoding="utf-8") as file:
+                    saved = json.load(file)["data"]
 
             self.assertEqual(result["updated"], 1)
             self.assertEqual(
