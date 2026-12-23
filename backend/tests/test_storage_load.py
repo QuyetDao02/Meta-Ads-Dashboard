@@ -952,9 +952,9 @@ class StreamedMonthUpdateTests(unittest.TestCase):
                     until="2026-12-01",
                     level="campaign",
                 )
+                load_payload.assert_not_called()
                 rows = storage.load_month_data("123456", "2026-12")
 
-            load_payload.assert_not_called()
             replace_many.assert_called_once()
             self.assertEqual(result["updated"], 1)
             self.assertEqual(result["months_written"], 1)
@@ -1012,9 +1012,9 @@ class StreamedMonthUpdateTests(unittest.TestCase):
                     until="2026-12-02",
                     level="campaign",
                 )
+                load_payload.assert_called_once()
                 saved = storage.load_month_data("123456", "2026-12")
 
-            load_payload.assert_called_once()
             self.assertEqual(result["updated"], 1)
             self.assertEqual(
                 [row["object_id"] for row in saved],

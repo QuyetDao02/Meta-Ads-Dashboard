@@ -1147,7 +1147,6 @@ def _stage_streamed_month_update(
     preserved = 0
     incoming_index = 0
     previous_old_sort_key = None
-    previous_old_key = None
     first_output_row = True
 
     def write_json_value(file, value) -> None:
@@ -1201,7 +1200,6 @@ def _stage_streamed_month_update(
                         )
 
                 previous_old_sort_key = old_sort_key
-                previous_old_key = old_key
 
                 matched = False
                 while incoming_index < len(incoming_items):
@@ -1512,7 +1510,18 @@ def update_ads(
                             "keep_backup": False,
                         })
             except Exception:
-                _cleanup_staged_writes(staged_writes)
+                already_staged = {
+                    item.get("temp")
+                    for item in staged_writes
+                    if isinstance(item, dict)
+                }
+                not_yet_collected = [
+                    item
+                    for item in prepared_writes
+                    if isinstance(item, dict)
+                    and item.get("temp") not in already_staged
+                ]
+                _cleanup_staged_writes(staged_writes + not_yet_collected)
                 raise
             _atomic_replace_many(staged_writes)
         elif stream_staged_writes:
