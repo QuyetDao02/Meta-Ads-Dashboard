@@ -241,7 +241,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       /\/data\/ads\/(\d+)\/\d{4}-\d{2}\.json$/
     );
     const accountId = match?.[1];
-    const month = new URL(route.request().url()).pathname.match(/\\/(\\d{4}-\\d{2})\\.json$/)?.[1];
+    const month = new URL(route.request().url()).pathname.match(/\/(\d{4}-\d{2})\.json$/)?.[1];
     const requestKey = `${accountId}/${month}`;
     monthlyFileRequests.set(requestKey, (monthlyFileRequests.get(requestKey) || 0) + 1);
     const data = accountRows[accountId];
