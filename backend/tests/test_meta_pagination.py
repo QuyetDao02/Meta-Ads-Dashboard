@@ -10,7 +10,7 @@ BACKEND_DIR = os.path.abspath(
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from meta_api import MetaAPIClient, MetaAPIError
+from meta_api import MetaAPIClient, MetaAPIError, INSIGHTS_FIELD_SET_RETRIES
 
 
 class MetaPaginationTests(unittest.TestCase):
@@ -81,6 +81,54 @@ class MetaPaginationTests(unittest.TestCase):
                 "pagination loop detected",
             ):
                 list(self.client._paginate(first_url))
+
+    def test_transient_insights_failure_does_not_drop_optional_fields(self):
+        error = MetaAPIError(
+            "Meta service temporarily unavailable",
+            status_code=503,
+        )
+        report = {
+            "requested": [],
+            "supported": [],
+            "unsupported": [],
+            "failed": [],
+        }
+
+        with (
+            patch.object(
+                self.client,
+                "_paginate",
+                side_effect=error,
+            ) as paginate,
+            patch("meta_api.time.sleep"),
+        ):
+            with self.assertRaises(MetaAPIError) as raised:
+                self.client._fetch_insight_field_set(
+                    url=(
+                        "https://graph.facebook.com/v25.0/"
+                        "act_123/insights"
+                    ),
+                    base_params={
+                        "time_range": (
+                            '{"since":"2026-12-01",'
+                            '"until":"2026-12-07"}'
+                        ),
+                    },
+                    required_fields=(
+                        "account_id",
+                        "campaign_id",
+                        "date_start",
+                    ),
+                    optional_fields=("clicks", "actions"),
+                    level="campaign",
+                    report=report,
+                    transient_retry=INSIGHTS_FIELD_SET_RETRIES,
+                )
+
+        self.assertIs(raised.exception, error)
+        self.assertEqual(paginate.call_count, 1)
+        self.assertEqual(report["unsupported"], [])
+        self.assertEqual(report["supported"], [])
 
     def test_paginate_rejects_non_object_rows(self):
         first_url = (
