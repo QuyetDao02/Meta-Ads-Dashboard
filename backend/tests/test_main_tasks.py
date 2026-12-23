@@ -14,6 +14,44 @@ import main
 from meta_api import MetaAPIError
 
 
+class ProcessTaskOwnershipTests(unittest.TestCase):
+
+    def test_regular_task_transfers_normalized_rows_to_storage(self):
+        raw_rows = [{"campaign_id": "campaign-1"}]
+        normalized_rows = [{"object_id": "campaign-1", "raw_insights": raw_rows[0]}]
+        client = unittest.mock.Mock()
+        client.get_insights.return_value = raw_rows
+
+        with (
+            patch.object(
+                main,
+                "normalize_insights_owned",
+                return_value=normalized_rows,
+            ),
+            patch.object(main, "update_ads", return_value=1) as update_ads,
+        ):
+            received = main.process_task(
+                client=client,
+                account={"account_id": "123456"},
+                task={
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "since": "2026-12-01",
+                    "until": "2026-12-07",
+                },
+            )
+
+        self.assertEqual(received, 1)
+        update_ads.assert_called_once_with(
+            {"account_id": "123456"},
+            normalized_rows,
+            "2026-12-01",
+            "2026-12-07",
+            "campaign",
+            _take_ownership=True,
+        )
+
+
 class DeferredTaskIndexTests(unittest.TestCase):
 
     def test_repeated_transient_failure_updates_one_pending_entry(self):

@@ -1149,6 +1149,64 @@ class StreamedMonthUpdateTests(unittest.TestCase):
             self.assertEqual(leftovers, [])
 
 
+class UpdateAdsInputOwnershipTests(unittest.TestCase):
+
+    def _capture_insert_payload(self, *, take_ownership):
+        row = {
+            "account_id": "123456",
+            "level": "campaign",
+            "object_id": "campaign-new",
+            "date_start": "2026-12-01",
+            "date_stop": "2026-12-01",
+            "spend": 12.0,
+            "raw_insights": {
+                "spend": "12",
+                "actions": [{"action_type": "lead", "value": "1"}],
+            },
+        }
+        captured = {}
+
+        def capture_write(items):
+            captured["payload"] = items[0][1]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(storage, "ADS_DATA_DIR", temp_dir),
+                patch.object(
+                    storage,
+                    "_atomic_write_many",
+                    side_effect=capture_write,
+                ),
+            ):
+                storage.update_ads(
+                    account={"account_id": "123456"},
+                    new_rows=[row],
+                    since="2026-12-01",
+                    until="2026-12-01",
+                    level="campaign",
+                    _take_ownership=take_ownership,
+                )
+
+        return row, captured["payload"]["data"][0]
+
+    def test_public_update_ads_keeps_input_rows_independent(self):
+        row, saved_row = self._capture_insert_payload(take_ownership=False)
+
+        self.assertIsNot(saved_row, row)
+        self.assertIsNot(saved_row["raw_insights"], row["raw_insights"])
+        row["raw_insights"]["actions"][0]["value"] = "changed"
+        self.assertEqual(
+            saved_row["raw_insights"]["actions"][0]["value"],
+            "1",
+        )
+
+    def test_internal_owned_update_ads_reuses_fresh_input_rows(self):
+        row, saved_row = self._capture_insert_payload(take_ownership=True)
+
+        self.assertIs(saved_row, row)
+        self.assertIs(saved_row["raw_insights"], row["raw_insights"])
+
+
 class ExistingRowListReuseTests(unittest.TestCase):
 
     def test_metric_only_update_reuses_loaded_month_row_list(self):

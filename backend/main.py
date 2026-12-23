@@ -323,12 +323,16 @@ def process_task(client, account, task, audit=False):
             level,
         )
     else:
+        # normalize_insights_owned() produced a fresh row graph for this
+        # task. Storage consumes it synchronously and the caller does not
+        # reuse the normalized rows after persistence.
         saved = update_ads(
             account,
             normalized,
             since,
             until,
             level,
+            _take_ownership=True,
         )
 
     LOGGER.info(

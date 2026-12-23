@@ -1550,8 +1550,9 @@ def _prepare_month_writes(
     grouped: Dict[str, Dict[str, Dict[str, Any]]],
     now: str,
     stream_staged_writes: bool,
+    take_ownership: bool = False,
 ) -> Tuple[List[Any], int, int, int, int]:
-    """Merge requested months, streaming large sorted existing files when safe."""
+    """Merge requested months, optionally taking ownership of fresh input rows."""
     prepared_writes = []
     inserted = 0
     updated = 0
@@ -1626,7 +1627,11 @@ def _prepare_month_writes(
             for key, new_row in incoming.items():
                 old_row = merged.get(key)
                 if old_row is None:
-                    merged[key] = copy.deepcopy(new_row)
+                    merged[key] = (
+                        new_row
+                        if take_ownership
+                        else copy.deepcopy(new_row)
+                    )
                     inserted += 1
                     month_inserted += 1
                 else:
@@ -1695,6 +1700,8 @@ def update_ads(
     since: str,
     until: str,
     level: str,
+    *,
+    _take_ownership: bool = False,
 ) -> Dict[str, Any]:
     """
     Cập nhật dữ liệu quảng cáo theo tài khoản,
@@ -1704,6 +1711,9 @@ def update_ads(
     trả chúng trong lần truy vấn hiện tại.
 
     Chỉ gộp các bản ghi có cùng record key.
+
+    Internal callers may set _take_ownership=True only when new_rows contains
+    freshly normalized rows that are no longer needed after this call.
     """
 
     if not isinstance(account, dict):
@@ -1746,6 +1756,7 @@ def update_ads(
             grouped=grouped,
             now=now,
             stream_staged_writes=stream_staged_writes,
+            take_ownership=_take_ownership,
         )
     )
     del grouped
