@@ -646,6 +646,102 @@ class SingleFileAtomicWriteTests(unittest.TestCase):
             )
 
 
+class UnchangedMonthNoWriteTests(unittest.TestCase):
+
+    def test_identical_meta_rows_do_not_rewrite_monthly_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            account_dir = os.path.join(temp_dir, "123456")
+            os.makedirs(account_dir)
+            path = os.path.join(account_dir, "2026-12.json")
+            original = (
+                b'{"account_id":"123456","month":"2026-12",'
+                b'"updated_at":"original-timestamp","data":['
+                b'{"account_id":"123456","level":"campaign",'
+                b'"object_id":"campaign-1","date_start":"2026-12-01",'
+                b'"date_stop":"2026-12-01","spend":10}]}'
+            )
+            with open(path, "wb") as file:
+                file.write(original)
+
+            incoming = [{
+                "account_id": "123456",
+                "level": "campaign",
+                "object_id": "campaign-1",
+                "date_start": "2026-12-01",
+                "date_stop": "2026-12-01",
+                "spend": 10,
+            }]
+
+            with (
+                patch.object(storage, "ADS_DATA_DIR", temp_dir),
+                patch.object(storage, "_atomic_write_many") as write_many,
+            ):
+                stats = storage.update_ads(
+                    account={"account_id": "123456"},
+                    new_rows=incoming,
+                    since="2026-12-01",
+                    until="2026-12-01",
+                    level="campaign",
+                )
+
+            write_many.assert_not_called()
+            with open(path, "rb") as file:
+                self.assertEqual(file.read(), original)
+
+            self.assertEqual(stats["months_written"], 0)
+            self.assertEqual(stats["unchanged"], 1)
+            self.assertEqual(stats["updated"], 0)
+            self.assertEqual(stats["inserted"], 0)
+
+    def test_identical_rows_still_repair_legacy_unsorted_month(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            account_dir = os.path.join(temp_dir, "123456")
+            os.makedirs(account_dir)
+            path = os.path.join(account_dir, "2026-12.json")
+            rows = [
+                {
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "object_id": "later",
+                    "date_start": "2026-12-02",
+                    "date_stop": "2026-12-02",
+                    "spend": 20,
+                },
+                {
+                    "account_id": "123456",
+                    "level": "campaign",
+                    "object_id": "earlier",
+                    "date_start": "2026-12-01",
+                    "date_stop": "2026-12-01",
+                    "spend": 10,
+                },
+            ]
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump({
+                    "account_id": "123456",
+                    "month": "2026-12",
+                    "updated_at": None,
+                    "data": rows,
+                }, file)
+
+            with patch.object(storage, "ADS_DATA_DIR", temp_dir):
+                stats = storage.update_ads(
+                    account={"account_id": "123456"},
+                    new_rows=[dict(rows[0])],
+                    since="2026-12-01",
+                    until="2026-12-02",
+                    level="campaign",
+                )
+                saved = storage.load_month_data("123456", "2026-12")
+
+            self.assertEqual(stats["unchanged"], 1)
+            self.assertEqual(stats["months_written"], 1)
+            self.assertEqual(
+                [row["object_id"] for row in saved],
+                ["earlier", "later"],
+            )
+
+
 class ExistingRowListReuseTests(unittest.TestCase):
 
     def test_metric_only_update_reuses_loaded_month_row_list(self):

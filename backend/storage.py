@@ -1090,6 +1090,7 @@ def update_ads(
             continue
 
         month_inserted = 0
+        month_updated = 0
 
         for key, new_row in incoming.items():
 
@@ -1110,6 +1111,7 @@ def update_ads(
 
                 if changed:
                     updated += 1
+                    month_updated += 1
                 else:
                     unchanged += 1
 
@@ -1131,7 +1133,7 @@ def update_ads(
             if month_inserted
             else old_rows
         )
-        if month_inserted or any(
+        needs_sort = bool(month_inserted) or any(
             (
                 previous.get("date_start", ""),
                 previous.get("level", ""),
@@ -1142,7 +1144,8 @@ def update_ads(
                 current.get("object_id", ""),
             )
             for previous, current in zip(final_rows, final_rows[1:])
-        ):
+        )
+        if needs_sort:
             final_rows.sort(
                 key=lambda row: (
                     row.get("date_start", ""),
@@ -1150,6 +1153,13 @@ def update_ads(
                     row.get("object_id", ""),
                 )
             )
+
+        # Existing rows can be returned by Insights unchanged on every sync.
+        # If neither their metrics nor their ordering changed, leave the
+        # monthly file (including updated_at) untouched and avoid JSON encode,
+        # temp-file fsync, backup, and atomic replacement.
+        if not month_inserted and not month_updated and not needs_sort:
+            continue
 
         final_payload = {
             "account_id": account_id,
