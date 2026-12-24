@@ -1686,39 +1686,39 @@ function renderCalendar() {
     return value;
   }
 
-  function matchesHierarchy(row) {
-    if (state.level === "campaign") {
-      return true;
+  function createHierarchyMatcher(
+    level,
+    campaignIdValue,
+    adsetIdValue
+  ) {
+    // Resolve the selected hierarchy once per load, not once per source row.
+    // The resulting predicate also gives each load a stable selection snapshot
+    // if the user changes levels while an earlier request is still resolving.
+    const campaignId = campaignIdValue ? String(campaignIdValue) : "";
+    const adsetId = adsetIdValue ? String(adsetIdValue) : "";
+
+    if (level === "campaign") return () => true;
+
+    if (level === "adset") {
+      return campaignId
+        ? row => getRowCampaignId(row) === campaignId
+        : () => true;
     }
 
-    const selectedCampaignId = state.selectedCampaignId
-      ? String(state.selectedCampaignId)
-      : "";
-    const selectedAdsetId = state.selectedAdsetId
-      ? String(state.selectedAdsetId)
-      : "";
-
-    if (state.level === "adset" && selectedCampaignId) {
-      return getRowCampaignId(row) === selectedCampaignId;
-    }
-
-    if (state.level === "ad") {
-      if (
-        selectedCampaignId &&
-        getRowCampaignId(row) !== selectedCampaignId
-      ) {
-        return false;
+    if (level === "ad") {
+      if (!campaignId && !adsetId) return () => true;
+      if (!campaignId) {
+        return row => getRowAdsetId(row) === adsetId;
       }
-
-      if (
-        selectedAdsetId &&
-        getRowAdsetId(row) !== selectedAdsetId
-      ) {
-        return false;
+      if (!adsetId) {
+        return row => getRowCampaignId(row) === campaignId;
       }
+      return row =>
+        getRowCampaignId(row) === campaignId &&
+        getRowAdsetId(row) === adsetId;
     }
 
-    return true;
+    return () => true;
   }
 
   // =====================================
@@ -1777,6 +1777,12 @@ function renderCalendar() {
         }))
       );
 
+      const loadLevel = state.level;
+      const matchesSelectedHierarchy = createHierarchyMatcher(
+        loadLevel,
+        state.selectedCampaignId,
+        state.selectedAdsetId
+      );
       const isDashboardLoad = state.viewMode === "dashboard";
       // Dashboard merges small KPI/chart summaries after all files finish.
       // Manager merges object summaries incrementally in deterministic job order
@@ -1818,7 +1824,7 @@ function renderCalendar() {
             }
 
             if (row.level !== state.level) continue;
-            if (!matchesHierarchy(row)) continue;
+            if (!matchesSelectedHierarchy(row)) continue;
 
             const objectId = getObjectId(row);
             const dateStart = String(row.date_start || "").trim();

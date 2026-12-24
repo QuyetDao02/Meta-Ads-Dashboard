@@ -197,6 +197,24 @@ const accountRows = {
       raw_insights: { actions: [] }
     },
     {
+      // Same campaign, different ad set: this ad must disappear after the
+      // user drills into set-1.
+      account_id: "123456",
+      account_name: "Smoke VND",
+      account_currency: "VND",
+      level: "adset",
+      campaign_id: "cmp-1",
+      campaign_name: "Campaign Alpha",
+      adset_id: "set-2",
+      adset_name: "Beta Adset",
+      date_start: "2026-12-01",
+      date_stop: "2026-12-01",
+      spend: 90,
+      impressions: 900,
+      clicks: 45,
+      raw_insights: { actions: [] }
+    },
+    {
       account_id: "123456",
       account_name: "Smoke VND",
       account_currency: "VND",
@@ -212,6 +230,25 @@ const accountRows = {
       spend: 100,
       impressions: 1000,
       clicks: 50,
+      raw_insights: { actions: [] }
+    },
+    {
+      // Same campaign, different ad set: excluded when set-1 is selected.
+      account_id: "123456",
+      account_name: "Smoke VND",
+      account_currency: "VND",
+      level: "ad",
+      campaign_id: "cmp-1",
+      campaign_name: "Campaign Alpha",
+      adset_id: "set-2",
+      adset_name: "Beta Adset",
+      ad_id: "30002",
+      ad_name: "Beta Ad",
+      date_start: "2026-12-01",
+      date_stop: "2026-12-01",
+      spend: 90,
+      impressions: 900,
+      clicks: 45,
       raw_insights: { actions: [] }
     },
     // Duplicate campaign/day row: the later source row must replace the
@@ -620,8 +657,23 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       document.querySelector("#reachKpi")?.textContent === "111"
     );
 
-    await page.locator("#dataTable [data-action='open-adset']").click();
+    const adsetButtons = page.locator("#dataTable [data-action='open-adset']");
+    assert.equal(
+      await adsetButtons.count(),
+      2,
+      "all ad sets belonging to the selected campaign must remain visible"
+    );
+    await adsetButtons.filter({ hasText: "Alpha Adset" }).click();
     await page.waitForSelector("#dataTable [data-action='open-ad']");
+    assert.equal(
+      await page.locator("#dataTable [data-action='open-ad']").count(),
+      1,
+      "drilling into set-1 must exclude ads belonging to another ad set"
+    );
+    assert.equal(
+      await page.locator("#rowCount").textContent(),
+      "1 đối tượng quảng cáo (đã cộng dồn theo ID)"
+    );
     assert.equal(
       (await page.locator("#dataTable [data-action='open-ad']").textContent()).trim(),
       "Alpha Ad ↗"
