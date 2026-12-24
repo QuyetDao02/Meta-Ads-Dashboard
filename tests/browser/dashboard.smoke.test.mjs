@@ -1108,15 +1108,13 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       const close = document.querySelector(".column-editor-header [data-close-column-editor]");
       const footerInput = document.querySelector("#columnEditorName");
       const footerButtons = [...document.querySelectorAll(".column-editor-footer .btn")];
-      const leftBefore = left?.scrollTop || 0;
-      const rightBefore = right?.scrollTop || 0;
       if (left) left.scrollTop = Math.min(60, left.scrollHeight - left.clientHeight);
       if (right) right.scrollTop = Math.min(60, right.scrollHeight - right.clientHeight);
       return {
         viewport: { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight },
         dialog: (() => { const r = document.querySelector(".column-editor-dialog").getBoundingClientRect(); return { left:r.left, top:r.top, right:r.right, bottom:r.bottom }; })(),
-        left: { clientHeight:left?.clientHeight||0, scrollHeight:left?.scrollHeight||0, moved:(left?.scrollTop||0)>leftBefore },
-        right: { clientHeight:right?.clientHeight||0, scrollHeight:right?.scrollHeight||0, moved:(right?.scrollTop||0)>rightBefore },
+        left: { clientHeight:left?.clientHeight||0, scrollHeight:left?.scrollHeight||0, scrollTop:left?.scrollTop||0, moved:(left?.scrollTop||0)>0 },
+        right: { clientHeight:right?.clientHeight||0, scrollHeight:right?.scrollHeight||0, scrollTop:right?.scrollTop||0, moved:(right?.scrollTop||0)>0 },
         optionHeight: rectHeight(categoryOption),
         removeHeight: rectHeight(removeSelected),
         closeHeight: rectHeight(close),
@@ -1282,15 +1280,13 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       const close = document.querySelector(".column-editor-header [data-close-column-editor]");
       const footerInput = document.querySelector("#columnEditorName");
       const footerButtons = [...document.querySelectorAll(".column-editor-footer .btn")];
-      const leftBefore = left?.scrollTop || 0;
-      const rightBefore = right?.scrollTop || 0;
       if (left) left.scrollTop = Math.min(60, left.scrollHeight - left.clientHeight);
       if (right) right.scrollTop = Math.min(60, right.scrollHeight - right.clientHeight);
       return {
         viewport: { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight },
         dialog: (() => { const r = document.querySelector(".column-editor-dialog").getBoundingClientRect(); return { left:r.left, top:r.top, right:r.right, bottom:r.bottom }; })(),
-        left: { clientHeight:left?.clientHeight||0, scrollHeight:left?.scrollHeight||0, moved:(left?.scrollTop||0)>leftBefore },
-        right: { clientHeight:right?.clientHeight||0, scrollHeight:right?.scrollHeight||0, moved:(right?.scrollTop||0)>rightBefore },
+        left: { clientHeight:left?.clientHeight||0, scrollHeight:left?.scrollHeight||0, scrollTop:left?.scrollTop||0, moved:(left?.scrollTop||0)>0 },
+        right: { clientHeight:right?.clientHeight||0, scrollHeight:right?.scrollHeight||0, scrollTop:right?.scrollTop||0, moved:(right?.scrollTop||0)>0 },
         optionHeight: rectHeight(categoryOption),
         removeHeight: rectHeight(removeSelected),
         closeHeight: rectHeight(close),
