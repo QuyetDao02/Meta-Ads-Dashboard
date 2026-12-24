@@ -649,21 +649,23 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     ).filter({ hasText: "Campaign Alpha" }).click();
 
     await page.waitForSelector("#dataTable [data-action='open-adset']");
+    const adsetButtons = page.locator("#dataTable [data-action='open-adset']");
     assert.equal(
-      (await page.locator("#dataTable [data-action='open-adset']").textContent()).trim(),
+      await adsetButtons.count(),
+      2,
+      "both ad sets in the selected campaign must be visible"
+    );
+    const alphaAdsetButton = adsetButtons.filter({ hasText: "Alpha Adset" });
+    assert.equal(await alphaAdsetButton.count(), 1);
+    assert.equal(
+      (await alphaAdsetButton.textContent()).trim(),
       "Alpha Adset ↗"
     );
     await page.waitForFunction(() =>
       document.querySelector("#reachKpi")?.textContent === "111"
     );
 
-    const adsetButtons = page.locator("#dataTable [data-action='open-adset']");
-    assert.equal(
-      await adsetButtons.count(),
-      2,
-      "all ad sets belonging to the selected campaign must remain visible"
-    );
-    await adsetButtons.filter({ hasText: "Alpha Adset" }).click();
+    await alphaAdsetButton.click();
     await page.waitForSelector("#dataTable [data-action='open-ad']");
     assert.equal(
       await page.locator("#dataTable [data-action='open-ad']").count(),
