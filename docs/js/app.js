@@ -27,6 +27,8 @@
     rows: [],
     filteredRows: [],
     dashboardMetrics: null,
+    managerAggregates: null,
+    managerMetrics: null,
     page: 1,
 
     spendCharts: [],
@@ -1731,6 +1733,8 @@ function renderCalendar() {
     state.rows = [];
     state.filteredRows = [];
     state.dashboardMetrics = null;
+    state.managerAggregates = null;
+    state.managerMetrics = null;
     state.aggregateCache = {
       sourceRows: null,
       level: null,
@@ -1779,15 +1783,9 @@ function renderCalendar() {
         )
       );
       const isDashboardLoad = state.viewMode === "dashboard";
-      const jobSummaries = isDashboardLoad
-        ? new Array(jobs.length)
-        : null;
-      // Dashboard reduces each account/month file immediately. Ads Manager
-      // retains compact daily metric rows for exact custom-column aggregation.
-      // Manager mode always scopes the load to one selected account, so its
-      // dedupe index can use object ID directly instead of an account Map layer.
-      const dedupeByObject = isDashboardLoad ? null : new Map();
-      const orderedRows = isDashboardLoad ? null : [];
+      // Both views reduce each monthly payload immediately. The Manager
+      // summary retains one compact aggregate per object, not each daily row.
+      const jobSummaries = new Array(jobs.length);
       const errors = [];
 
       let completed = 0;
@@ -1850,7 +1848,11 @@ function renderCalendar() {
               jobSummaries[jobIndex] = collectDashboardMetrics(jobRows);
             }
           } else {
-            // Ads Manager requires the full source row for custom columns.
+            // A monthly file is the dedupe boundary. Keep last-row-wins behavior
+            // inside this file, then reduce its daily rows to per-object metrics.
+            const jobDedupeByObject = new Map();
+            const jobRows = [];
+
             for (const row of data) {
               if (!row || typeof row !== "object") continue;
 
@@ -1869,20 +1871,26 @@ function renderCalendar() {
               const dateStart = String(row.date_start || "").trim();
               if (!accountId || !objectId || !dateStart) continue;
 
-              let byDate = dedupeByObject.get(objectId);
+              let byDate = jobDedupeByObject.get(objectId);
               if (!byDate) {
                 byDate = new Map();
-                dedupeByObject.set(objectId, byDate);
+                jobDedupeByObject.set(objectId, byDate);
               }
 
               const existingIndex = byDate.get(dateStart);
               if (existingIndex === undefined) {
-                byDate.set(dateStart, orderedRows.length);
-                orderedRows.push(row);
+                byDate.set(dateStart, jobRows.length);
+                jobRows.push(row);
               } else {
-                orderedRows[existingIndex] = row;
+                jobRows[existingIndex] = row;
               }
             }
+
+            if (jobRows.length) {
+              jobSummaries[jobIndex] = createManagerJobSummary(jobRows);
+            }
+            jobRows.length = 0;
+            jobDedupeByObject.clear();
           }
         } catch (error) {
           errors.push(
@@ -1915,8 +1923,21 @@ function renderCalendar() {
         state.rows = [];
         state.dashboardMetrics = combinedMetrics;
       } else {
-        state.rows = orderedRows;
+        const combinedManager = createEmptyManagerJobSummary();
+
+        // Merge in account/month job order regardless of fetch completion order.
+        // Daily source rows are not retained by the resulting object aggregates.
+        for (const summary of jobSummaries) {
+          if (summary) mergeManagerJobSummary(combinedManager, summary);
+        }
+        jobSummaries.length = 0;
+
+        state.rows = [];
         state.dashboardMetrics = null;
+        state.managerAggregates = finalizeManagerAggregates(
+          combinedManager.groups
+        );
+        state.managerMetrics = combinedManager.metrics;
       }
 
       // Do not sort source Insight rows here: KPIs are additive, charts
@@ -1938,7 +1959,12 @@ function renderCalendar() {
       ).then(() => {
         if (version !== state.loadVersion) return;
 
-        renderKPIs(state.rows, state.dashboardMetrics);
+        renderKPIs(
+          state.rows,
+          state.viewMode === "manager"
+            ? state.managerMetrics
+            : state.dashboardMetrics
+        );
       });
 
       if (errors.length) {
@@ -1953,6 +1979,8 @@ function renderCalendar() {
       if (version === state.loadVersion) {
         state.rows = [];
         state.dashboardMetrics = null;
+        state.managerAggregates = null;
+        state.managerMetrics = null;
         state.filteredRows = [];
         state.reach = null;
         state.reachError = error.message;
@@ -2347,6 +2375,13 @@ function renderCalendar() {
   // Ads Manager loads a single selected account before aggregation. Use its
   // object ID directly as the Map key; no composite key string is needed.
   function aggregateByObject(rows) {
+    if (
+      state.viewMode === "manager" &&
+      Array.isArray(state.managerAggregates)
+    ) {
+      return state.managerAggregates;
+    }
+
     const selectedAccountId = normalizeAccountId(
       state.selectedManagerAccountId || getSelectedAccountId()
     );
@@ -2600,6 +2635,10 @@ function renderCalendar() {
   }
 
   function computeTableMetricValue(row, key) {
+    if (row._managerMetricAccumulator) {
+      return computeManagerAggregateMetric(row, key);
+    }
+
     // Tính CTR/CPC liên kết trên tổng dữ liệu gốc để đúng khi cộng dồn nhiều ngày.
     if (
       key === "inline_link_click_ctr" ||
@@ -2762,6 +2801,339 @@ function renderCalendar() {
     }
 
     return compact;
+  }
+
+  // Ads Manager reduces each account/month payload to object-level summaries.
+  // These summaries retain every selectable metric but never hold daily source rows.
+  const MANAGER_SPECIAL_METRIC_KEYS = new Set([
+    "spend", "impressions", "clicks",
+    "results", "lead_results", "reach", "frequency",
+    "ctr", "cpc", "cpm", "cost_per_thruplay",
+    "inline_link_click_ctr", "cost_per_inline_link_click",
+    "outbound_clicks_ctr", "cost_per_outbound_click"
+  ]);
+
+  const MANAGER_GENERIC_SUM_KEYS = [
+    ...new Set(COLUMN_CATALOG.map(column => column.key))
+  ].filter(key =>
+    key &&
+    !IDENTITY_METRIC_KEYS.has(key) &&
+    !MANAGER_SPECIAL_METRIC_KEYS.has(key) &&
+    !key.startsWith("action:") &&
+    !key.startsWith("video_") &&
+    !RANKING_METRIC_KEYS.has(key)
+  );
+
+  const MANAGER_ACTION_METRIC_KEYS = COLUMN_CATALOG
+    .map(column => column.key)
+    .filter(key => key && key.startsWith("action:"));
+
+  function createEmptyManagerMetrics() {
+    return {
+      spend: {},
+      impressions: 0,
+      clicks: 0,
+      results: 0,
+      leads: 0
+    };
+  }
+
+  function addManagerKpiRow(metrics, row) {
+    const currency = row.account_currency || "UNKNOWN";
+    metrics.spend[currency] =
+      (metrics.spend[currency] || 0) + (Number(row.spend) || 0);
+    metrics.impressions += Number(row.impressions) || 0;
+    metrics.clicks += Number(row.clicks) || 0;
+    const actionMetrics = getMetricValues(row);
+    metrics.results += actionMetrics.results;
+    metrics.leads += actionMetrics.lead_results;
+  }
+
+  function createManagerMetricAccumulator() {
+    return {
+      genericTotals: Object.create(null),
+      actionTotals: Object.create(null),
+      actionFound: Object.create(null),
+      videoTotals: Object.create(null),
+      videoFound: Object.create(null),
+      rankingValues: Object.create(null)
+    };
+  }
+
+  function createManagerAggregateRow(row, objectId) {
+    return {
+      account_id: row.account_id,
+      account_name: row.account_name,
+      account_currency: row.account_currency,
+      level: row.level,
+      campaign_id: row.campaign_id,
+      campaign_name: row.campaign_name,
+      adset_id: row.adset_id,
+      adset_name: row.adset_name,
+      ad_id: row.ad_id,
+      ad_name: row.ad_name,
+      date_start: row.date_start,
+      date_stop: row.date_stop,
+      frequency: row.frequency,
+      cost_per_thruplay: row.cost_per_thruplay,
+      result_type: row.result_type,
+      _object_id: objectId,
+      spend: 0,
+      impressions: 0,
+      clicks: 0,
+      results: 0,
+      lead_results: 0,
+      reach: null,
+      ctr: 0,
+      cpc: null,
+      _managerMetricAccumulator: createManagerMetricAccumulator()
+    };
+  }
+
+  function addManagerSourceRow(item, row) {
+    item.spend += Number(row.spend) || 0;
+    item.impressions += Number(row.impressions) || 0;
+    item.clicks += Number(row.clicks) || 0;
+
+    const actionMetrics = getMetricValues(row);
+    item.results += actionMetrics.results;
+    item.lead_results += actionMetrics.lead_results;
+
+    // Match existing metadata semantics: the last truthy daily value wins,
+    // while frequency and cost-per-ThruPlay retain the first source value.
+    for (const field of AGGREGATE_METADATA_FIELDS) {
+      if (row[field]) item[field] = row[field];
+    }
+
+    const summary = item._managerMetricAccumulator;
+
+    for (const key of MANAGER_GENERIC_SUM_KEYS) {
+      const value = Number(row[key]) || 0;
+      if (value) {
+        summary.genericTotals[key] =
+          (summary.genericTotals[key] || 0) + value;
+      }
+    }
+
+    const actions = row.raw_insights?.actions || row.actions || [];
+    if (Array.isArray(actions)) {
+      for (const action of actions) {
+        if (!action || action.action_type == null) continue;
+        const type = String(action.action_type);
+        summary.actionFound[type] = true;
+        summary.actionTotals[type] =
+          (summary.actionTotals[type] || 0) + (Number(action.value) || 0);
+      }
+    }
+
+    for (const key of VIDEO_METRIC_KEYS) {
+      const values = row.raw_insights?.[key] || row[key] || [];
+      if (!Array.isArray(values)) continue;
+      summary.videoFound[key] = true;
+      let total = summary.videoTotals[key] || 0;
+      for (const value of values) {
+        total += Number(value?.value) || 0;
+      }
+      summary.videoTotals[key] = total;
+    }
+
+    for (const key of RANKING_METRIC_KEYS) {
+      if (hasOwnInsightField(summary.rankingValues, key)) continue;
+      const candidate = row[key] ?? row.raw_insights?.[key];
+      if (candidate === undefined || candidate === null) continue;
+      summary.rankingValues[key] = Array.isArray(candidate)
+        ? (candidate[0]?.value ?? null)
+        : candidate;
+    }
+  }
+
+  function createManagerJobSummary(rows) {
+    const summary = {
+      groups: new Map(),
+      metrics: createEmptyManagerMetrics()
+    };
+
+    for (const row of rows) {
+      addManagerKpiRow(summary.metrics, row);
+
+      const objectId = getObjectId(row);
+      if (!objectId) continue;
+      let item = summary.groups.get(objectId);
+      if (!item) {
+        item = createManagerAggregateRow(row, objectId);
+        summary.groups.set(objectId, item);
+      }
+      addManagerSourceRow(item, row);
+    }
+
+    return summary;
+  }
+
+  function mergeManagerMetricAccumulator(target, source) {
+    for (const key of Object.keys(source.genericTotals)) {
+      target.genericTotals[key] =
+        (target.genericTotals[key] || 0) + source.genericTotals[key];
+    }
+    for (const key of Object.keys(source.actionTotals)) {
+      target.actionTotals[key] =
+        (target.actionTotals[key] || 0) + source.actionTotals[key];
+    }
+    for (const key of Object.keys(source.actionFound)) {
+      target.actionFound[key] = true;
+    }
+    for (const key of Object.keys(source.videoTotals)) {
+      target.videoTotals[key] =
+        (target.videoTotals[key] || 0) + source.videoTotals[key];
+    }
+    for (const key of Object.keys(source.videoFound)) {
+      target.videoFound[key] = true;
+    }
+    for (const key of Object.keys(source.rankingValues)) {
+      if (!hasOwnInsightField(target.rankingValues, key)) {
+        target.rankingValues[key] = source.rankingValues[key];
+      }
+    }
+  }
+
+  function mergeManagerAggregateRow(target, source) {
+    target.spend += source.spend;
+    target.impressions += source.impressions;
+    target.clicks += source.clicks;
+    target.results += source.results;
+    target.lead_results += source.lead_results;
+
+    for (const field of AGGREGATE_METADATA_FIELDS) {
+      if (source[field]) target[field] = source[field];
+    }
+
+    mergeManagerMetricAccumulator(
+      target._managerMetricAccumulator,
+      source._managerMetricAccumulator
+    );
+  }
+
+  function mergeManagerMetrics(target, source) {
+    for (const [currency, value] of Object.entries(source.spend)) {
+      target.spend[currency] =
+        (target.spend[currency] || 0) + value;
+    }
+    target.impressions += source.impressions;
+    target.clicks += source.clicks;
+    target.results += source.results;
+    target.leads += source.leads;
+  }
+
+  function createEmptyManagerJobSummary() {
+    return {
+      groups: new Map(),
+      metrics: createEmptyManagerMetrics()
+    };
+  }
+
+  function mergeManagerJobSummary(target, source) {
+    mergeManagerMetrics(target.metrics, source.metrics);
+
+    for (const [objectId, sourceRow] of source.groups) {
+      const targetRow = target.groups.get(objectId);
+      if (!targetRow) {
+        target.groups.set(objectId, sourceRow);
+      } else {
+        mergeManagerAggregateRow(targetRow, sourceRow);
+      }
+    }
+
+    // Source groups no longer own any rows after this deterministic merge.
+    source.groups.clear();
+  }
+
+  function finalizeManagerAggregates(groups) {
+    const aggregated = [...groups.values()];
+    groups.clear();
+
+    for (const item of aggregated) {
+      item.ctr = item.impressions
+        ? (item.clicks / item.impressions) * 100
+        : 0;
+      item.cpc = item.clicks
+        ? item.spend / item.clicks
+        : null;
+      item.reach = null;
+    }
+
+    // Keep the same stable spend-descending ordering as the daily-row path.
+    aggregated.sort((a, b) => b.spend - a.spend);
+    return aggregated;
+  }
+
+  function computeManagerAggregateMetric(row, key) {
+    const summary = row._managerMetricAccumulator;
+    if (!summary) return null;
+
+    if (
+      key === "inline_link_click_ctr" ||
+      key === "cost_per_inline_link_click"
+    ) {
+      const linkClicks = summary.genericTotals.inline_link_clicks || 0;
+      if (key === "inline_link_click_ctr") {
+        return row.impressions > 0
+          ? linkClicks / row.impressions * 100
+          : null;
+      }
+      return linkClicks > 0 ? row.spend / linkClicks : null;
+    }
+
+    if (key.startsWith("action:")) {
+      const type = key.slice(7);
+      return summary.actionFound[type]
+        ? (summary.actionTotals[type] || 0)
+        : null;
+    }
+
+    if (
+      key === "outbound_clicks_ctr" ||
+      key === "cost_per_outbound_click"
+    ) {
+      const outboundClicks = summary.genericTotals.outbound_clicks || 0;
+      if (key === "outbound_clicks_ctr") {
+        return row.impressions > 0
+          ? outboundClicks / row.impressions * 100
+          : null;
+      }
+      return outboundClicks > 0 ? row.spend / outboundClicks : null;
+    }
+
+    if (
+      key === "results" || key === "lead_results" ||
+      key === "reach" || key === "frequency"
+    ) {
+      return row[key] ?? null;
+    }
+    if (key === "ctr") {
+      return row.impressions ? row.clicks / row.impressions * 100 : null;
+    }
+    if (key === "cpc") {
+      return row.clicks ? row.spend / row.clicks : null;
+    }
+    if (key === "cpm") {
+      return row.impressions ? row.spend / row.impressions * 1000 : null;
+    }
+    if (key === "cost_per_thruplay") {
+      return row.cost_per_thruplay ?? null;
+    }
+
+    if (key.startsWith("video_")) {
+      return summary.videoFound[key]
+        ? (summary.videoTotals[key] || 0)
+        : null;
+    }
+
+    if (RANKING_METRIC_KEYS.has(key)) {
+      return hasOwnInsightField(summary.rankingValues, key)
+        ? summary.rankingValues[key]
+        : null;
+    }
+
+    return summary.genericTotals[key] || 0;
   }
 
   const COLUMN_PRESET_STORE = "metaAdsCustomColumnPresets:v1";
@@ -3234,7 +3606,7 @@ function renderCalendar() {
     $("managerModeHint").classList.toggle("hidden", !isManager);
 
     if (isManager) {
-      renderKPIs(rows);
+      renderKPIs(rows, state.managerMetrics);
 
       $("tableTitle").textContent =
         "Hiệu quả cộng dồn theo đối tượng";

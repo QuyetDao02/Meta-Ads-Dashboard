@@ -838,6 +838,54 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       `320 px layout must not overflow horizontally: ${JSON.stringify(narrowPage)}`
     );
 
+    // Exercise Ads Manager with a full 12-month range. Each monthly file has
+    // the same object on two distinct days plus a last-row-wins duplicate.
+    // The Manager UI must keep exact aggregated KPIs and every advanced metric
+    // without retaining all daily source rows in the Manager state.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("#dateFrom").evaluate(element => {
+      element.value = "2026-01-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#dateTo").evaluate(element => {
+      element.value = "2026-12-31";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#applyBtn").click();
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    await page.waitForSelector('#dataTable button[data-action="open-campaign"]');
+    assert.equal(
+      await page.locator("#rowCount").textContent(),
+      "1 đối tượng quảng cáo (đã cộng dồn theo ID)"
+    );
+    assert.equal(await page.locator("#impressionsKpi").textContent(), "36.600");
+    assert.equal(await page.locator("#resultsKpi").textContent(), "276");
+    assert.equal(await page.locator("#leadKpi").textContent(), "144");
+
+    let yearlyCells = await page.locator("#dataTable tr").first().locator("td").allTextContents();
+    assert.equal(yearlyCells[3].trim(), (350 * 12).toLocaleString("vi-VN"), "12 monthly partitions must merge spend once each");
+
+    await page.locator("#columnPreset").selectOption("performance_clicks");
+    yearlyCells = await page.locator("#dataTable tr").first().locator("td").allTextContents();
+    assert.equal(yearlyCells[8].trim(), "108", "12 monthly partitions must preserve unique-click totals");
+    assert.equal(yearlyCells[9].trim(), "360", "12 monthly partitions must preserve inline-link click totals");
+    assert.equal(yearlyCells[10].trim(), "0,98%", "link CTR must use summed monthly click and impression totals");
+
+    await page.locator("#columnPreset").selectOption("engagement");
+    yearlyCells = await page.locator("#dataTable tr").first().locator("td").allTextContents();
+    assert.equal(yearlyCells[3].trim(), "120", "action metrics must sum from raw actions across all months");
+
+    await page.locator("#columnPreset").selectOption("video");
+    yearlyCells = await page.locator("#dataTable tr").first().locator("td").allTextContents();
+    assert.equal(yearlyCells[3].trim(), "3.600", "video action arrays must aggregate across all monthly partitions");
+
+    await page.locator("#columnPreset").selectOption("sales");
+    yearlyCells = await page.locator("#dataTable tr").first().locator("td").allTextContents();
+    assert.equal(yearlyCells[6].trim(), "2,4", "ranking-style ROAS must retain the first available source value across months");
+
+    await page.locator("#columnPreset").selectOption("performance");
     assert.deepEqual(pageErrors, []);
   } finally {
     await browser.close();
