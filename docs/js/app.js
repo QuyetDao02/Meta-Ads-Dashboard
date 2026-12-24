@@ -2833,12 +2833,19 @@ function renderCalendar() {
     };
   }
 
-  function addManagerKpiRow(metrics, row, actionMetrics) {
+  function addManagerKpiRow(
+    metrics,
+    row,
+    spend,
+    impressions,
+    clicks,
+    actionMetrics
+  ) {
     const currency = row.account_currency || "UNKNOWN";
     metrics.spend[currency] =
-      (metrics.spend[currency] || 0) + (Number(row.spend) || 0);
-    metrics.impressions += Number(row.impressions) || 0;
-    metrics.clicks += Number(row.clicks) || 0;
+      (metrics.spend[currency] || 0) + spend;
+    metrics.impressions += impressions;
+    metrics.clicks += clicks;
     metrics.results += actionMetrics.results;
     metrics.leads += actionMetrics.lead_results;
   }
@@ -2889,10 +2896,17 @@ function renderCalendar() {
     };
   }
 
-  function addManagerSourceRow(item, row, actionMetrics) {
-    item.spend += Number(row.spend) || 0;
-    item.impressions += Number(row.impressions) || 0;
-    item.clicks += Number(row.clicks) || 0;
+  function addManagerSourceRow(
+    item,
+    row,
+    spend,
+    impressions,
+    clicks,
+    actionMetrics
+  ) {
+    item.spend += spend;
+    item.impressions += impressions;
+    item.clicks += clicks;
     item.results += actionMetrics.results;
     item.lead_results += actionMetrics.lead_results;
 
@@ -2952,8 +2966,20 @@ function renderCalendar() {
     };
 
     for (const row of rows) {
+      // Read the three shared numeric KPIs once; both the page KPIs and each
+      // object aggregate consume the same normalized values.
+      const spend = Number(row.spend) || 0;
+      const impressions = Number(row.impressions) || 0;
+      const clicks = Number(row.clicks) || 0;
       const actionMetrics = getMetricValues(row);
-      addManagerKpiRow(summary.metrics, row, actionMetrics);
+      addManagerKpiRow(
+        summary.metrics,
+        row,
+        spend,
+        impressions,
+        clicks,
+        actionMetrics
+      );
 
       const objectId = getObjectId(row);
       if (!objectId) continue;
@@ -2962,7 +2988,14 @@ function renderCalendar() {
         item = createManagerAggregateRow(row, objectId);
         summary.groups.set(objectId, item);
       }
-      addManagerSourceRow(item, row, actionMetrics);
+      addManagerSourceRow(
+        item,
+        row,
+        spend,
+        impressions,
+        clicks,
+        actionMetrics
+      );
     }
 
     return summary;
