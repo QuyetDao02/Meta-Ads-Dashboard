@@ -867,6 +867,72 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       `320 px layout must not overflow horizontally: ${JSON.stringify(narrowPage)}`
     );
 
+    // At the minimum supported width, keep the bottom navigation, table
+    // scrolling, date picker and column editor inside the phone viewport.
+    const narrowMobileState = await page.evaluate(() => {
+      const sidebar = document.querySelector(".sidebar");
+      const navItems = [...document.querySelectorAll(".sidebar .nav-item")];
+      const table = document.querySelector(".table-scroll");
+      if (table) {
+        table.scrollLeft = Math.min(140, table.scrollWidth - table.clientWidth);
+      }
+      return {
+        documentWidth: document.documentElement.scrollWidth,
+        sidebarPosition: getComputedStyle(sidebar).position,
+        sidebarBottom: sidebar.getBoundingClientRect().bottom,
+        navItemsVisible: navItems.length === 2 && navItems.every(item => {
+          const rect = item.getBoundingClientRect();
+          return rect.width > 0 && rect.left >= 0 &&
+            rect.right <= document.documentElement.clientWidth &&
+            rect.height >= 44;
+        }),
+        tableClientWidth: table?.clientWidth || 0,
+        tableScrollWidth: table?.scrollWidth || 0,
+        tableScrollLeft: table?.scrollLeft || 0
+      };
+    });
+    assert.ok(
+      narrowMobileState.documentWidth <= 320,
+      `320 px layout must keep page overflow contained: ${JSON.stringify(narrowMobileState)}`
+    );
+    assert.equal(narrowMobileState.sidebarPosition, "fixed");
+    assert.ok(narrowMobileState.sidebarBottom >= 739, "bottom navigation must remain pinned to the phone viewport");
+    assert.equal(narrowMobileState.navItemsVisible, true, "both mobile navigation targets must remain usable");
+    assert.ok(
+      narrowMobileState.tableScrollWidth > narrowMobileState.tableClientWidth &&
+      narrowMobileState.tableScrollLeft > 0,
+      `wide table must scroll horizontally inside its own container at 320 px: ${JSON.stringify(narrowMobileState)}`
+    );
+
+    await page.locator("#dateRangeButton").click();
+    await page.waitForFunction(() =>
+      !document.querySelector("#dateRangeDropdown")?.classList.contains("hidden")
+    );
+    const narrowDateDropdown = await page.locator("#dateRangeDropdown").boundingBox();
+    assert.ok(narrowDateDropdown);
+    assert.ok(
+      narrowDateDropdown.x >= 0 && narrowDateDropdown.y >= 0 &&
+      narrowDateDropdown.x + narrowDateDropdown.width <= 320 &&
+      narrowDateDropdown.y + narrowDateDropdown.height <= 740,
+      `date picker must fit a 320 x 740 viewport: ${JSON.stringify(narrowDateDropdown)}`
+    );
+    await page.locator("#dateRangeButton").click();
+    await page.waitForFunction(() =>
+      document.querySelector("#dateRangeDropdown")?.classList.contains("hidden")
+    );
+
+    await page.locator("#customizeColumnsBtn").click();
+    await page.waitForSelector("#columnEditorModal.open");
+    const narrowColumnDialog = await page.locator(".column-editor-dialog").boundingBox();
+    assert.ok(narrowColumnDialog);
+    assert.ok(
+      narrowColumnDialog.x >= 0 && narrowColumnDialog.y >= 0 &&
+      narrowColumnDialog.x + narrowColumnDialog.width <= 320 &&
+      narrowColumnDialog.y + narrowColumnDialog.height <= 740,
+      `column editor must fit a 320 x 740 viewport: ${JSON.stringify(narrowColumnDialog)}`
+    );
+    await page.locator("[data-close-column-editor]").first().click();
+
     // Exercise Ads Manager with a full 12-month range and 10,001 campaigns
     // per monthly payload. The combined row volume crosses the 100,000-row
     // cache budget while the table still retains only one row per object.
