@@ -42,6 +42,7 @@
       accountId: null,
       value: null
     },
+    lastLoadSignature: null,
 
     loading: false,
     reach: null,
@@ -1740,8 +1741,50 @@ function renderCalendar() {
   // LOAD DATA
   // =====================================
 
-  async function loadRows() {
+  async function loadRows(forceReload = false) {
     const version = ++state.loadVersion;
+    const start = $("dateFrom").value;
+    const end = $("dateTo").value;
+    const activeAccounts = getActiveAccounts();
+    const loadLevel = state.level;
+    const isDashboardLoad = state.viewMode === "dashboard";
+    const loadSignature = JSON.stringify({
+      start,
+      end,
+      viewMode: state.viewMode,
+      level: loadLevel,
+      accountIds: activeAccounts.map(account =>
+        normalizeAccountId(account.account_id)
+      ),
+      campaignId: state.selectedCampaignId || null,
+      adsetId: state.selectedAdsetId || null
+    });
+    const hasReusableSummary = isDashboardLoad
+      ? state.dashboardMetrics !== null
+      : Array.isArray(state.managerAggregates) &&
+        state.managerMetrics !== null;
+
+    // Applying the exact same selection again does not require another
+    // 120k-row scan or monthly-file fetch. The dedicated Refresh action
+    // passes forceReload=true to deliberately bypass this fast path.
+    if (
+      !forceReload &&
+      start && end && start <= end && activeAccounts.length &&
+      state.lastLoadSignature === loadSignature &&
+      hasReusableSummary
+    ) {
+      hideNotice();
+      loadReachForSelection(activeAccounts, start, end, version).then(() => {
+        if (version !== state.loadVersion) return;
+        renderKPIs(
+          state.rows,
+          isDashboardLoad ? state.dashboardMetrics : state.managerMetrics
+        );
+      });
+      return;
+    }
+
+    state.lastLoadSignature = null;
 
     // Release the previous view's detailed source rows before the next
     // account/range load starts. The Manager view rebuilds its aggregates.
@@ -1766,14 +1809,9 @@ function renderCalendar() {
     hideNotice();
 
     try {
-      const start = $("dateFrom").value;
-      const end = $("dateTo").value;
-
       if (!start || !end || start > end) {
         throw new Error("Khoảng ngày không hợp lệ.");
       }
-
-      const activeAccounts = getActiveAccounts();
 
       if (!activeAccounts.length) {
         throw new Error(
@@ -1792,13 +1830,11 @@ function renderCalendar() {
         }))
       );
 
-      const loadLevel = state.level;
       const matchesSelectedHierarchy = createHierarchyMatcher(
         loadLevel,
         state.selectedCampaignId,
         state.selectedAdsetId
       );
-      const isDashboardLoad = state.viewMode === "dashboard";
       // Dashboard merges small KPI/chart summaries after all files finish.
       // Manager merges object summaries incrementally in deterministic job order
       // so completed months do not accumulate in a second full summary array.
@@ -1966,6 +2002,10 @@ function renderCalendar() {
             : state.dashboardMetrics
         );
       });
+
+      if (errors.length === 0) {
+        state.lastLoadSignature = loadSignature;
+      }
 
       if (errors.length) {
         showNotice(
@@ -3937,7 +3977,7 @@ function renderCalendar() {
   $("refreshBtn").addEventListener("click", async () => {
     state.cache.clear();
     state.cacheRowCount = 0;
-    await loadRows();
+    await loadRows(true);
   });
 
   document.querySelectorAll(".level-tab")

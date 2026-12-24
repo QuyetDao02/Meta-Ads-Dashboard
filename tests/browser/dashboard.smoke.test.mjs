@@ -1166,6 +1166,33 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     assert.equal(yearlyCells[6].trim(), "2,4", "ranking-style ROAS must retain the first available source value across months");
 
     await page.locator("#columnPreset").selectOption("performance");
+
+    // Re-applying the exact same account/level/date range reuses the
+    // completed Manager summary instead of rescanning 120,060 cached rows.
+    // Reach is still refreshed independently for the current selection.
+    const monthlyRequestsBeforeRepeat = new Map(monthlyFileRequests);
+    const reachRequestsBeforeRepeat = reachRequests.length;
+    const repeatLoadStarted = await page.evaluate(() => performance.now());
+    const repeatedReachResponse = page.waitForResponse(response =>
+      response.url().includes("meta-ads-reach-api.quyetdao02.workers.dev/api/reach")
+    );
+    await page.locator("#applyBtn").click();
+    await repeatedReachResponse;
+    await page.waitForLoadState("networkidle");
+    const repeatLoadMs = await page.evaluate(
+      started => performance.now() - started,
+      repeatLoadStarted
+    );
+    assert.ok(reachRequests.length > reachRequestsBeforeRepeat, "same-range Apply must still refresh exact Reach");
+    assert.deepEqual(
+      [...monthlyFileRequests.entries()],
+      [...monthlyRequestsBeforeRepeat.entries()],
+      "same-range Apply must reuse the completed summary without refetching evicted monthly files"
+    );
+    assert.equal(await page.locator("#rowCount").textContent(), "10.001 đối tượng quảng cáo (đã cộng dồn theo ID)");
+    assert.equal(await page.locator("#impressionsKpi").textContent(), "12.036.600");
+    console.log(`[same-range-load-perf] reused_summary=true elapsed_ms=${repeatLoadMs.toFixed(1)}`);
+    assert.ok(repeatLoadMs < 1500, `same-range summary reuse took ${repeatLoadMs.toFixed(1)} ms`);
     assert.deepEqual(pageErrors, []);
 
     // Reach has its own 5-account concurrency queue. Use a separate page
