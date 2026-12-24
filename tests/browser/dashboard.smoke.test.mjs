@@ -649,7 +649,9 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       element.value = "2028-01-02";
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await page.locator("#applyBtn").click();
+    // The preceding small-fixture run cached this month. Use the real Refresh
+    // action so the large fixture is fetched again rather than reusing it.
+    await page.locator("#refreshBtn").click();
     // Cached month responses can finish before Playwright observes the brief
     // loading-panel transition. Wait for the new data, not the transient spinner.
     await page.waitForFunction(expected =>
