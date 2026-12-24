@@ -1099,6 +1099,49 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       columnDialog.y + columnDialog.height <= 844,
       `column editor must fit the mobile viewport: ${JSON.stringify(columnDialog)}`
     );
+    const editorTouchState = await page.evaluate(() => {
+      const rectHeight = element => element ? element.getBoundingClientRect().height : 0;
+      const left = document.querySelector(".column-editor-left");
+      const right = document.querySelector(".column-editor-right");
+      const categoryOption = document.querySelector("#columnEditorCategories .column-option");
+      const removeSelected = document.querySelector("#columnEditorSelected [data-remove-column]");
+      const close = document.querySelector(".column-editor-header [data-close-column-editor]");
+      const footerInput = document.querySelector("#columnEditorName");
+      const footerButtons = [...document.querySelectorAll(".column-editor-footer .btn")];
+      const leftBefore = left?.scrollTop || 0;
+      const rightBefore = right?.scrollTop || 0;
+      if (left) left.scrollTop = Math.min(60, left.scrollHeight - left.clientHeight);
+      if (right) right.scrollTop = Math.min(60, right.scrollHeight - right.clientHeight);
+      return {
+        viewport: { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight },
+        dialog: (() => { const r = document.querySelector(".column-editor-dialog").getBoundingClientRect(); return { left:r.left, top:r.top, right:r.right, bottom:r.bottom }; })(),
+        left: { clientHeight:left?.clientHeight||0, scrollHeight:left?.scrollHeight||0, moved:(left?.scrollTop||0)>leftBefore },
+        right: { clientHeight:right?.clientHeight||0, scrollHeight:right?.scrollHeight||0, moved:(right?.scrollTop||0)>rightBefore },
+        optionHeight: rectHeight(categoryOption),
+        removeHeight: rectHeight(removeSelected),
+        closeHeight: rectHeight(close),
+        inputHeight: rectHeight(footerInput),
+        footerButtonHeights: footerButtons.map(rectHeight)
+      };
+    });
+    assert.ok(
+      editorTouchState.left.scrollHeight > editorTouchState.left.clientHeight &&
+      editorTouchState.left.moved,
+      `column choices must scroll inside the left pane: ${JSON.stringify(editorTouchState)}`
+    );
+    assert.ok(
+      editorTouchState.right.scrollHeight > editorTouchState.right.clientHeight &&
+      editorTouchState.right.moved,
+      `selected columns must scroll inside the right pane: ${JSON.stringify(editorTouchState)}`
+    );
+    assert.ok(
+      editorTouchState.optionHeight >= 44 &&
+      editorTouchState.removeHeight >= 44 &&
+      editorTouchState.closeHeight >= 44 &&
+      editorTouchState.inputHeight >= 44 &&
+      editorTouchState.footerButtonHeights.every(height => height >= 44),
+      `column editor controls must have 44 px touch targets: ${JSON.stringify(editorTouchState)}`
+    );
     await page.locator("[data-close-column-editor]").first().click();
 
     // Exercise the narrow side of the 380 px breakpoint, not only 320/390 px.
@@ -1229,6 +1272,46 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       narrowColumnDialog.x + narrowColumnDialog.width <= 320 &&
       narrowColumnDialog.y + narrowColumnDialog.height <= 740,
       `column editor must fit a 320 x 740 viewport: ${JSON.stringify(narrowColumnDialog)}`
+    );
+    const narrowEditorTouchState = await page.evaluate(() => {
+      const rectHeight = element => element ? element.getBoundingClientRect().height : 0;
+      const left = document.querySelector(".column-editor-left");
+      const right = document.querySelector(".column-editor-right");
+      const categoryOption = document.querySelector("#columnEditorCategories .column-option");
+      const removeSelected = document.querySelector("#columnEditorSelected [data-remove-column]");
+      const close = document.querySelector(".column-editor-header [data-close-column-editor]");
+      const footerInput = document.querySelector("#columnEditorName");
+      const footerButtons = [...document.querySelectorAll(".column-editor-footer .btn")];
+      const leftBefore = left?.scrollTop || 0;
+      const rightBefore = right?.scrollTop || 0;
+      if (left) left.scrollTop = Math.min(60, left.scrollHeight - left.clientHeight);
+      if (right) right.scrollTop = Math.min(60, right.scrollHeight - right.clientHeight);
+      return {
+        viewport: { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight },
+        dialog: (() => { const r = document.querySelector(".column-editor-dialog").getBoundingClientRect(); return { left:r.left, top:r.top, right:r.right, bottom:r.bottom }; })(),
+        left: { clientHeight:left?.clientHeight||0, scrollHeight:left?.scrollHeight||0, moved:(left?.scrollTop||0)>leftBefore },
+        right: { clientHeight:right?.clientHeight||0, scrollHeight:right?.scrollHeight||0, moved:(right?.scrollTop||0)>rightBefore },
+        optionHeight: rectHeight(categoryOption),
+        removeHeight: rectHeight(removeSelected),
+        closeHeight: rectHeight(close),
+        inputHeight: rectHeight(footerInput),
+        footerButtonHeights: footerButtons.map(rectHeight)
+      };
+    });
+    assert.ok(
+      narrowEditorTouchState.left.scrollHeight > narrowEditorTouchState.left.clientHeight &&
+      narrowEditorTouchState.left.moved &&
+      narrowEditorTouchState.right.scrollHeight > narrowEditorTouchState.right.clientHeight &&
+      narrowEditorTouchState.right.moved,
+      `both column editor panes must scroll independently at 320 px: ${JSON.stringify(narrowEditorTouchState)}`
+    );
+    assert.ok(
+      narrowEditorTouchState.optionHeight >= 44 &&
+      narrowEditorTouchState.removeHeight >= 44 &&
+      narrowEditorTouchState.closeHeight >= 44 &&
+      narrowEditorTouchState.inputHeight >= 44 &&
+      narrowEditorTouchState.footerButtonHeights.every(height => height >= 44),
+      `all column editor controls must retain 44 px targets at 320 px: ${JSON.stringify(narrowEditorTouchState)}`
     );
     await page.locator("[data-close-column-editor]").first().click();
 

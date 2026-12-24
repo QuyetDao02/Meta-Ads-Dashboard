@@ -709,6 +709,100 @@ body { min-width: 320px; overflow-x: hidden; }
   .creative-dialog-body { padding: 12px; }
 }
 
+
+/* Column editor: usable, independently scrollable panes on touch screens. */
+@media (max-width: 680px) {
+  .column-editor-modal {
+    align-items: stretch;
+    padding: max(5px, env(safe-area-inset-top)) 5px max(5px, env(safe-area-inset-bottom));
+  }
+  .column-editor-dialog {
+    height: calc(100dvh - 10px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    min-height: 0;
+  }
+  .column-editor-header {
+    flex: 0 0 auto;
+    min-height: 60px;
+    padding: 8px 12px;
+  }
+  .column-editor-header > button {
+    width: 44px;
+    height: 44px;
+    flex: 0 0 44px;
+  }
+  .column-editor-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1.15fr) minmax(0, .85fr);
+    overflow: hidden;
+  }
+  .column-editor-left,
+  .column-editor-right {
+    min-width: 0;
+    min-height: 0;
+    max-height: none;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .column-editor-left {
+    position: relative;
+    padding: 10px 12px;
+  }
+  .column-editor-left > input {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    min-height: 44px;
+    background: #fff;
+  }
+  .column-option {
+    min-height: 44px;
+    padding: 10px 6px;
+  }
+  .column-option input {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
+  }
+  .column-editor-right {
+    padding: 10px 12px;
+  }
+  .column-selected-item {
+    min-height: 44px;
+    align-items: center;
+  }
+  .column-selected-item button,
+  .column-saved-row button:last-child {
+    min-width: 44px;
+    min-height: 44px;
+    flex: 0 0 44px;
+    display: grid;
+    place-items: center;
+  }
+  .column-saved-row button:first-child {
+    min-height: 44px;
+    flex: 1 1 auto;
+  }
+  .column-editor-footer {
+    flex: 0 0 auto;
+    gap: 8px;
+    padding: 10px;
+    flex-wrap: wrap;
+  }
+  .column-editor-footer > input {
+    flex: 1 1 100%;
+    min-height: 44px;
+    max-width: none;
+  }
+  .column-editor-footer .btn {
+    min-width: 76px;
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 380px) {
   .main-content { padding-left: 9px; padding-right: 9px; }
   .topbar h1 { font-size: 19px; }
