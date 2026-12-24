@@ -2833,13 +2833,12 @@ function renderCalendar() {
     };
   }
 
-  function addManagerKpiRow(metrics, row) {
+  function addManagerKpiRow(metrics, row, actionMetrics) {
     const currency = row.account_currency || "UNKNOWN";
     metrics.spend[currency] =
       (metrics.spend[currency] || 0) + (Number(row.spend) || 0);
     metrics.impressions += Number(row.impressions) || 0;
     metrics.clicks += Number(row.clicks) || 0;
-    const actionMetrics = getMetricValues(row);
     metrics.results += actionMetrics.results;
     metrics.leads += actionMetrics.lead_results;
   }
@@ -2890,20 +2889,21 @@ function renderCalendar() {
     };
   }
 
-  function addManagerSourceRow(item, row) {
+  function addManagerSourceRow(item, row, actionMetrics) {
     item.spend += Number(row.spend) || 0;
     item.impressions += Number(row.impressions) || 0;
     item.clicks += Number(row.clicks) || 0;
-
-    const actionMetrics = getMetricValues(row);
     item.results += actionMetrics.results;
     item.lead_results += actionMetrics.lead_results;
 
-    // Match existing metadata semantics: the last truthy daily value wins,
-    // while frequency and cost-per-ThruPlay retain the first source value.
-    for (const field of AGGREGATE_METADATA_FIELDS) {
-      if (row[field]) item[field] = row[field];
-    }
+    // Last truthy daily metadata wins; frequency and cost-per-ThruPlay keep
+    // the first source value, matching the original aggregate path.
+    if (row.account_name) item.account_name = row.account_name;
+    if (row.campaign_name) item.campaign_name = row.campaign_name;
+    if (row.adset_name) item.adset_name = row.adset_name;
+    if (row.ad_name) item.ad_name = row.ad_name;
+    if (row.account_currency) item.account_currency = row.account_currency;
+    if (row.result_type) item.result_type = row.result_type;
 
     const summary = item._managerMetricAccumulator;
 
@@ -2919,7 +2919,7 @@ function renderCalendar() {
       for (const action of actions) {
         if (!action || action.action_type == null) continue;
         const type = String(action.action_type);
-                summary.actionTotals[type] =
+        summary.actionTotals[type] =
           (summary.actionTotals[type] || 0) + (Number(action.value) || 0);
       }
     }
@@ -2952,7 +2952,8 @@ function renderCalendar() {
     };
 
     for (const row of rows) {
-      addManagerKpiRow(summary.metrics, row);
+      const actionMetrics = getMetricValues(row);
+      addManagerKpiRow(summary.metrics, row, actionMetrics);
 
       const objectId = getObjectId(row);
       if (!objectId) continue;
@@ -2961,7 +2962,7 @@ function renderCalendar() {
         item = createManagerAggregateRow(row, objectId);
         summary.groups.set(objectId, item);
       }
-      addManagerSourceRow(item, row);
+      addManagerSourceRow(item, row, actionMetrics);
     }
 
     return summary;
@@ -2992,9 +2993,12 @@ function renderCalendar() {
     target.results += source.results;
     target.lead_results += source.lead_results;
 
-    for (const field of AGGREGATE_METADATA_FIELDS) {
-      if (source[field]) target[field] = source[field];
-    }
+    if (source.account_name) target.account_name = source.account_name;
+    if (source.campaign_name) target.campaign_name = source.campaign_name;
+    if (source.adset_name) target.adset_name = source.adset_name;
+    if (source.ad_name) target.ad_name = source.ad_name;
+    if (source.account_currency) target.account_currency = source.account_currency;
+    if (source.result_type) target.result_type = source.result_type;
 
     mergeManagerMetricAccumulator(
       target._managerMetricAccumulator,
