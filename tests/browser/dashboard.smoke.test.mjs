@@ -355,6 +355,12 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
   let heldMonthlyResponses = 0;
   let staleBatchMonthlyRequests = 0;
   const releaseHeldMonthlyResponses = [];
+  let reachPage = null;
+  let holdStaleReachResponses = false;
+  let heldReachResponses = 0;
+  let staleReachRequestCount = 0;
+  let staleReachKey = null;
+  const releaseHeldReachResponses = [];
 
   page.on("pageerror", error => pageErrors.push(error.message));
 
@@ -1160,8 +1166,112 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
 
     await page.locator("#columnPreset").selectOption("performance");
     assert.deepEqual(pageErrors, []);
+
+    // Reach has its own 5-account concurrency queue. Use a separate page
+    // with 12 active accounts to verify that a superseded Reach batch stops
+    // after its first 5 in-flight requests instead of draining all 12.
+    reachPage = await browser.newPage();
+    const reachPageErrors = [];
+    reachPage.on("pageerror", error => reachPageErrors.push(error.message));
+    const reachOnlyAccounts = {
+      accounts: Array.from({ length: 12 }, (_, index) => ({
+        account_id: String(900001 + index),
+        id: String(900001 + index),
+        name: `Reach account ${index + 1}`,
+        currency: "USD",
+        status: "active"
+      }))
+    };
+    await reachPage.addInitScript(() => {
+      window.Chart = class { constructor() {} destroy() {} };
+    });
+    await reachPage.route(
+      "https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js",
+      route => route.abort()
+    );
+    await reachPage.route("https://fonts.googleapis.com/**", route => route.abort());
+    await reachPage.route("https://fonts.gstatic.com/**", route => route.abort());
+    await reachPage.route("**/data/accounts.json", route =>
+      route.fulfill({ json: reachOnlyAccounts })
+    );
+    await reachPage.route(/\\/data\\/ads\\/\\d+\\/\\d{4}-\\d{2}\\.json$/, async route => {
+      const match = new URL(route.request().url()).pathname.match(
+        /\\/data\\/ads\\/(\\d+)\\/(\\d{4}-\\d{2})\\.json$/
+      );
+      return route.fulfill({
+        json: { account_id: match?.[1], month: match?.[2], data: [] }
+      });
+    });
+    holdStaleReachResponses = true;
+    await reachPage.route(
+      "https://meta-ads-reach-api.quyetdao02.workers.dev/api/reach",
+      async route => {
+        const request = route.request().postDataJSON();
+        const requestKey = `${request.since}/${request.until}`;
+        if (staleReachKey === null) staleReachKey = requestKey;
+        if (requestKey === staleReachKey) {
+          staleReachRequestCount++;
+          if (holdStaleReachResponses) {
+            heldReachResponses++;
+            await new Promise(resolve => releaseHeldReachResponses.push(resolve));
+          }
+        }
+        await route.fulfill({ json: { success: true, reach: 1 } });
+      }
+    );
+    await reachPage.goto(url, { waitUntil: "domcontentloaded" });
+    await new Promise((resolve, reject) => {
+      const startedAt = Date.now();
+      const poll = () => {
+        if (heldReachResponses >= 5) return resolve();
+        if (Date.now() - startedAt > 5000) {
+          return reject(new Error(
+            `Expected 5 held Reach requests, got ${heldReachResponses}`
+          ));
+        }
+        setTimeout(poll, 10);
+      };
+      poll();
+    });
+    assert.equal(heldReachResponses, 5);
+    assert.equal(staleReachRequestCount, 5);
+
+    holdStaleReachResponses = false;
+    await reachPage.locator("#dateFrom").evaluate(element => {
+      element.value = "2026-12-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await reachPage.locator("#dateTo").evaluate(element => {
+      element.value = "2026-12-02";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await reachPage.locator("#applyBtn").click();
+    await reachPage.waitForFunction(() =>
+      !document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    await reachPage.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    await reachPage.waitForFunction(() =>
+      document.querySelector("#reachKpi")?.textContent.trim() === "12"
+    );
+
+    releaseHeldReachResponses.splice(0).forEach(resolve => resolve());
+    await reachPage.waitForLoadState("networkidle");
+    assert.equal(
+      staleReachRequestCount,
+      5,
+      "a superseded Reach batch must not issue the remaining 7 account requests"
+    );
+    assert.equal(
+      await reachPage.locator("#reachKpi").textContent(),
+      "12",
+      "completion of stale Reach requests must not overwrite the current total"
+    );
+    assert.deepEqual(reachPageErrors, []);
   } finally {
     releaseHeldMonthlyResponses.splice(0).forEach(resolve => resolve());
+    releaseHeldReachResponses.splice(0).forEach(resolve => resolve());
     await browser.close();
     await new Promise(resolve => server.close(resolve));
   }

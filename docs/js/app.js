@@ -1495,30 +1495,39 @@ function renderCalendar() {
     let totalReach = 0;
     const errors = [];
 
+    // Keep every account request in this Reach batch on the same hierarchy
+    // snapshot, even if the user changes the Ads Manager selection mid-flight.
+    const viewMode = state.viewMode;
+    const selectedLevel = state.level;
+    const selectedCampaignId = state.selectedCampaignId;
+    const selectedAdsetId = state.selectedAdsetId;
+
+    let level = "account";
+    let filterField = null;
+    let filterId = null;
+
+    if (
+      viewMode === "manager" &&
+      selectedLevel === "adset" &&
+      selectedCampaignId
+    ) {
+      level = "campaign";
+      filterField = "campaign.id";
+      filterId = selectedCampaignId;
+    }
+
+    if (
+      viewMode === "manager" &&
+      selectedLevel === "ad" &&
+      selectedAdsetId
+    ) {
+      level = "adset";
+      filterField = "adset.id";
+      filterId = selectedAdsetId;
+    }
+
     await Limit(accounts, REACH_CONCURRENCY, async account => {
-      let level = "account";
-      let filterField = null;
-      let filterId = null;
-
-      if (
-        state.viewMode === "manager" &&
-        state.level === "adset" &&
-        state.selectedCampaignId
-      ) {
-        level = "campaign";
-        filterField = "campaign.id";
-        filterId = state.selectedCampaignId;
-      }
-
-      if (
-        state.viewMode === "manager" &&
-        state.level === "ad" &&
-        state.selectedAdsetId
-      ) {
-        level = "adset";
-        filterField = "adset.id";
-        filterId = state.selectedAdsetId;
-      }
+      if (version !== state.loadVersion) return;
 
       try {
         const value = await fetchReach(
@@ -1530,13 +1539,16 @@ function renderCalendar() {
           filterId
         );
 
+        if (version !== state.loadVersion) return;
         totalReach += value;
       } catch (error) {
-        errors.push(
-          `${account.account_id}: ${error.message}`
-        );
+        if (version === state.loadVersion) {
+          errors.push(
+            `${account.account_id}: ${error.message}`
+          );
+        }
       }
-    });
+    }, () => version === state.loadVersion);
 
     if (version !== state.loadVersion) return;
 
