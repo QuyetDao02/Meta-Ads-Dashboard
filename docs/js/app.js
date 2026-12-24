@@ -2823,29 +2823,6 @@ function renderCalendar() {
 
   // Ads Manager reduces each account/month payload to object-level summaries.
   // These summaries retain every selectable metric but never hold daily source rows.
-  const MANAGER_SPECIAL_METRIC_KEYS = new Set([
-    "spend", "impressions", "clicks",
-    "results", "lead_results", "reach", "frequency",
-    "ctr", "cpc", "cpm", "cost_per_thruplay",
-    "inline_link_click_ctr", "cost_per_inline_link_click",
-    "outbound_clicks_ctr", "cost_per_outbound_click"
-  ]);
-
-  const MANAGER_GENERIC_SUM_KEYS = [
-    ...new Set(COLUMN_CATALOG.map(column => column.key))
-  ].filter(key =>
-    key &&
-    !IDENTITY_METRIC_KEYS.has(key) &&
-    !MANAGER_SPECIAL_METRIC_KEYS.has(key) &&
-    !key.startsWith("action:") &&
-    !key.startsWith("video_") &&
-    !RANKING_METRIC_KEYS.has(key)
-  );
-
-  const MANAGER_ACTION_METRIC_KEYS = COLUMN_CATALOG
-    .map(column => column.key)
-    .filter(key => key && key.startsWith("action:"));
-
   function createEmptyManagerMetrics() {
     return {
       spend: {},
@@ -2868,14 +2845,17 @@ function renderCalendar() {
   }
 
   function createManagerMetricAccumulator() {
-    // Generic totals live directly on this accumulator. Own-property presence
-    // for action/video values replaces two separate per-object found maps.
+    // Every video metric keeps the same zero/present semantics as the legacy
+    // source-row path, but its key is allocated only once per object/month.
+    const videoTotals = Object.create(null);
+    for (const key of VIDEO_METRIC_KEYS) videoTotals[key] = 0;
+
     return {
       unique_clicks: 0,
       inline_link_clicks: 0,
       outbound_clicks: 0,
       actionTotals: Object.create(null),
-      videoTotals: Object.create(null),
+      videoTotals,
       rankingValues: Object.create(null)
     };
   }
@@ -2927,12 +2907,12 @@ function renderCalendar() {
 
     const summary = item._managerMetricAccumulator;
 
-    for (const key of MANAGER_GENERIC_SUM_KEYS) {
-      const value = Number(row[key]) || 0;
-      if (value) {
-        summary[key] = (summary[key] || 0) + value;
-      }
-    }
+    const uniqueClicks = Number(row.unique_clicks) || 0;
+    const inlineLinkClicks = Number(row.inline_link_clicks) || 0;
+    const outboundClicks = Number(row.outbound_clicks) || 0;
+    if (uniqueClicks) summary.unique_clicks += uniqueClicks;
+    if (inlineLinkClicks) summary.inline_link_clicks += inlineLinkClicks;
+    if (outboundClicks) summary.outbound_clicks += outboundClicks;
 
     const actions = row.raw_insights?.actions || row.actions || [];
     if (Array.isArray(actions)) {
@@ -2946,10 +2926,9 @@ function renderCalendar() {
 
     for (const key of VIDEO_METRIC_KEYS) {
       const values = row.raw_insights?.[key] || row[key] || [];
-      if (!Array.isArray(values)) continue;
-            let total = hasOwnInsightField(summary.videoTotals, key)
-          ? summary.videoTotals[key]
-          : 0;
+      if (!Array.isArray(values) || values.length === 0) continue;
+
+      let total = summary.videoTotals[key];
       for (const value of values) {
         total += Number(value?.value) || 0;
       }
@@ -2989,18 +2968,15 @@ function renderCalendar() {
   }
 
   function mergeManagerMetricAccumulator(target, source) {
-    for (const key of MANAGER_GENERIC_SUM_KEYS) {
-      target[key] = (target[key] || 0) + (source[key] || 0);
-    }
+    target.unique_clicks += source.unique_clicks;
+    target.inline_link_clicks += source.inline_link_clicks;
+    target.outbound_clicks += source.outbound_clicks;
     for (const key of Object.keys(source.actionTotals)) {
       target.actionTotals[key] =
         (target.actionTotals[key] || 0) + source.actionTotals[key];
     }
-    for (const key of Object.keys(source.videoTotals)) {
-      const current = hasOwnInsightField(target.videoTotals, key)
-        ? target.videoTotals[key]
-        : 0;
-      target.videoTotals[key] = current + source.videoTotals[key];
+    for (const key of VIDEO_METRIC_KEYS) {
+      target.videoTotals[key] += source.videoTotals[key];
     }
     for (const key of Object.keys(source.rankingValues)) {
       if (!hasOwnInsightField(target.rankingValues, key)) {

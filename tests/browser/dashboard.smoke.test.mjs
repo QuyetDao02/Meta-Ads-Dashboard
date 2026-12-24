@@ -882,11 +882,23 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     });
     // Clear earlier small-month fixtures so all 12 files are loaded with the
     // 10,001-campaign payload and the 100,000-row cache budget is exercised.
+    const manager365Started = await page.evaluate(() => performance.now());
     await page.locator("#refreshBtn").click();
     await page.waitForFunction(() =>
       document.querySelector("#loading")?.classList.contains("hidden")
     );
     await page.waitForSelector('#dataTable button[data-action="open-campaign"]');
+    const manager365LoadMs = await page.evaluate(
+      started => performance.now() - started,
+      manager365Started
+    );
+    console.log(
+      `[manager-365d-perf] payload_rows=120060 objects=10001 load_and_first_render_ms=${manager365LoadMs.toFixed(1)}`
+    );
+    assert.ok(
+      manager365LoadMs < 30000,
+      `365-day Ads Manager load took ${manager365LoadMs.toFixed(1)} ms`
+    );
     assert.equal(
       await page.locator("#rowCount").textContent(),
       "10.001 đối tượng quảng cáo (đã cộng dồn theo ID)"
@@ -911,6 +923,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.locator("#columnPreset").selectOption("video");
     yearlyCells = await page.locator("#dataTable tr").first().locator("td").allTextContents();
     assert.equal(yearlyCells[3].trim(), "3.600", "video action arrays must aggregate across all monthly partitions");
+    assert.equal(yearlyCells[5].trim(), "0", "video metrics with no source array must retain explicit zero semantics");
 
     await page.locator("#columnPreset").selectOption("sales");
     yearlyCells = await page.locator("#dataTable tr").first().locator("td").allTextContents();
