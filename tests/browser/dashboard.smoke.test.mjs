@@ -359,6 +359,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
   let holdStaleReachResponses = false;
   let heldReachResponses = 0;
   let staleReachRequestCount = 0;
+  let freshReachRequestCount = 0;
   let staleReachKey = null;
   const releaseHeldReachResponses = [];
 
@@ -1215,6 +1216,8 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
             heldReachResponses++;
             await new Promise(resolve => releaseHeldReachResponses.push(resolve));
           }
+        } else {
+          freshReachRequestCount++;
         }
         await route.fulfill({ json: { success: true, reach: 1 } });
       }
@@ -1246,9 +1249,20 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await reachPage.locator("#applyBtn").click();
-    await reachPage.waitForFunction(() =>
-      !document.querySelector("#loading")?.classList.contains("hidden")
-    );
+    await new Promise((resolve, reject) => {
+      const startedAt = Date.now();
+      const poll = () => {
+        if (freshReachRequestCount === 12) return resolve();
+        if (Date.now() - startedAt > 10000) {
+          return reject(new Error(
+            `Expected 12 fresh Reach requests, got ${freshReachRequestCount}; ` +
+            `old=${staleReachRequestCount}, held=${heldReachResponses}`
+          ));
+        }
+        setTimeout(poll, 10);
+      };
+      poll();
+    });
     await reachPage.waitForFunction(() =>
       document.querySelector("#loading")?.classList.contains("hidden")
     );
