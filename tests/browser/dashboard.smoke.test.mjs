@@ -1194,9 +1194,9 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await reachPage.route("**/data/accounts.json", route =>
       route.fulfill({ json: reachOnlyAccounts })
     );
-    await reachPage.route(/\\/data\\/ads\\/\\d+\\/\\d{4}-\\d{2}\\.json$/, async route => {
+    await reachPage.route(/\/data\/ads\/\d+\/\d{4}-\d{2}\.json$/, async route => {
       const match = new URL(route.request().url()).pathname.match(
-        /\\/data\\/ads\\/(\\d+)\\/(\\d{4}-\\d{2})\\.json$/
+        /\/data\/ads\/(\d+)\/(\d{4}-\d{2})\.json$/
       );
       return route.fulfill({
         json: { account_id: match?.[1], month: match?.[2], data: [] }
