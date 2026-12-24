@@ -642,16 +642,16 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     monthlyFixtureMode = "large";
     holdMonthlyResponses = false;
     await page.locator("#dateFrom").evaluate(element => {
-      element.value = "2028-01-01";
+      element.value = "2029-01-01";
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await page.locator("#dateTo").evaluate(element => {
-      element.value = "2028-01-02";
+      element.value = "2029-01-02";
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    // The preceding small-fixture run cached this month. Use the real Refresh
-    // action so the large fixture is fetched again rather than reusing it.
-    await page.locator("#refreshBtn").click();
+    // Use a fresh month so this selection exercises the normal Apply path
+    // without reusing the small-fixture month cached by the previous scenario.
+    await page.locator("#applyBtn").click();
     // Cached month responses can finish before Playwright observes the brief
     // loading-panel transition. Wait for the new data, not the transient spinner.
     await page.waitForFunction(expected =>
