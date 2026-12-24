@@ -1419,13 +1419,16 @@ function renderCalendar() {
   // CONCURRENT WORKER
   // =====================================
 
-  async function Limit(items, limit, worker) {
+  async function Limit(items, limit, worker, shouldContinue = null) {
     let index = 0;
 
     const workers = Array.from(
       { length: Math.min(limit, items.length) },
       async () => {
-        while (index < items.length) {
+        while (
+          index < items.length &&
+          (!shouldContinue || shouldContinue())
+        ) {
           const current = index++;
           await worker(items[current], current);
         }
@@ -1805,6 +1808,11 @@ function renderCalendar() {
             job.month
           );
 
+          // A newer selection may have replaced this load while the file
+          // request was in flight. Do not scan, deduplicate, or summarize its
+          // rows when the result can no longer be displayed.
+          if (version !== state.loadVersion) return;
+
           // One worker task owns exactly one account/month file. Checking the
           // requested account also prevents a bad row from another active
           // account from leaking into all-account Dashboard totals.
@@ -1823,7 +1831,7 @@ function renderCalendar() {
               continue;
             }
 
-            if (row.level !== state.level) continue;
+            if (row.level !== loadLevel) continue;
             if (!matchesSelectedHierarchy(row)) continue;
 
             const objectId = getObjectId(row);
@@ -1858,11 +1866,15 @@ function renderCalendar() {
           jobRows.length = 0;
           jobDedupeByObject.clear();
         } catch (error) {
-          errors.push(
-            `${job.account.name || job.account.account_id}/` +
-            `${job.month}: ${error.message}`
-          );
+          if (version === state.loadVersion) {
+            errors.push(
+              `${job.account.name || job.account.account_id}/` +
+              `${job.month}: ${error.message}`
+            );
+          }
         }
+
+        if (version !== state.loadVersion) return;
 
         if (!isDashboardLoad) {
           // Jobs fetch concurrently, but summaries merge in their original
@@ -1889,7 +1901,7 @@ function renderCalendar() {
           $("loading").lastElementChild.textContent =
             `Đang tải dữ liệu ${completed}/${jobs.length} tệp...`;
         }
-      });
+      }, () => version === state.loadVersion);
 
       if (version !== state.loadVersion) return;
 

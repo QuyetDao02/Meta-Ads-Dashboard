@@ -351,6 +351,10 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
   const creativeRequests = [];
   const monthlyFileRequests = new Map();
   let monthlyFixtureMode = "large";
+  let holdMonthlyResponses = false;
+  let heldMonthlyResponses = 0;
+  let staleBatchMonthlyRequests = 0;
+  const releaseHeldMonthlyResponses = [];
 
   page.on("pageerror", error => pageErrors.push(error.message));
 
@@ -378,7 +382,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     route.fulfill({ json: accounts })
   );
 
-  await page.route(/\/data\/ads\/\d+\/\d{4}-\d{2}\.json$/, route => {
+  await page.route(/\/data\/ads\/\d+\/\d{4}-\d{2}\.json$/, async route => {
     const match = new URL(route.request().url()).pathname.match(
       /\/data\/ads\/(\d+)\/\d{4}-\d{2}\.json$/
     );
@@ -386,6 +390,11 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     const month = new URL(route.request().url()).pathname.match(/\/(\d{4}-\d{2})\.json$/)?.[1];
     const requestKey = `${accountId}/${month}`;
     monthlyFileRequests.set(requestKey, (monthlyFileRequests.get(requestKey) || 0) + 1);
+    if (month.startsWith("2027-")) staleBatchMonthlyRequests++;
+    if (holdMonthlyResponses) {
+      heldMonthlyResponses++;
+      await new Promise(resolve => releaseHeldMonthlyResponses.push(resolve));
+    }
     const sourceData = accountRows[accountId];
     if (!sourceData) {
       return route.fulfill({ status: 404, json: { error: "unknown account" } });
@@ -532,6 +541,77 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       await page.locator("#leadKpi").textContent(),
       "13",
       "lead KPI must reuse normalized totals and retain legacy fallback"
+    );
+
+    // Supersede a 24-file range while its first 8 requests are in flight.
+    // Releasing those requests must not cause stale workers to pull the
+    // remaining 16 queued account/month files.
+    monthlyFixtureMode = "small";
+    holdMonthlyResponses = true;
+    heldMonthlyResponses = 0;
+    staleBatchMonthlyRequests = 0;
+    releaseHeldMonthlyResponses.length = 0;
+
+    await page.locator("#dateFrom").evaluate(element => {
+      element.value = "2027-01-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#dateTo").evaluate(element => {
+      element.value = "2027-12-31";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#applyBtn").click();
+
+    await new Promise((resolve, reject) => {
+      const startedAt = Date.now();
+      const poll = () => {
+        if (heldMonthlyResponses >= 8) return resolve();
+        if (Date.now() - startedAt > 5000) {
+          return reject(new Error(
+            `Expected 8 in-flight monthly requests, got ${heldMonthlyResponses}`
+          ));
+        }
+        setTimeout(poll, 10);
+      };
+      poll();
+    });
+    assert.equal(heldMonthlyResponses, 8);
+    assert.equal(staleBatchMonthlyRequests, 8);
+
+    monthlyFixtureMode = "large";
+    holdMonthlyResponses = false;
+    await page.locator("#dateFrom").evaluate(element => {
+      element.value = "2028-01-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#dateTo").evaluate(element => {
+      element.value = "2028-01-02";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#applyBtn").click();
+    await page.waitForFunction(() =>
+      !document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    assert.equal(
+      await page.locator("#impressionsKpi").textContent(),
+      expectedImpressionsLabel,
+      "the new date selection must render while old file requests remain pending"
+    );
+
+    releaseHeldMonthlyResponses.splice(0).forEach(resolve => resolve());
+    await page.waitForLoadState("networkidle");
+    assert.equal(
+      staleBatchMonthlyRequests,
+      8,
+      "stale workers must not start queued account/month requests after the newer load wins"
+    );
+    assert.equal(
+      await page.locator("#impressionsKpi").textContent(),
+      expectedImpressionsLabel,
+      "completion of stale requests must not overwrite the newer dashboard"
     );
 
     const aggregationStarted = performance.now();
@@ -1081,6 +1161,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.locator("#columnPreset").selectOption("performance");
     assert.deepEqual(pageErrors, []);
   } finally {
+    releaseHeldMonthlyResponses.splice(0).forEach(resolve => resolve());
     await browser.close();
     await new Promise(resolve => server.close(resolve));
   }
