@@ -1942,9 +1942,15 @@ function renderCalendar() {
 
         completed++;
 
+        // Progress is informational, so batch DOM writes instead of forcing
+        // a text update for every account/month file in large all-account loads.
         if (
           version === state.loadVersion &&
-          $("loading").lastElementChild
+          $("loading").lastElementChild &&
+          (
+            completed % (CONCURRENCY * 2) === 0 ||
+            completed === jobs.length
+          )
         ) {
           $("loading").lastElementChild.textContent =
             `Đang tải dữ liệu ${completed}/${jobs.length} tệp...`;

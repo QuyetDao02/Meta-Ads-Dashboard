@@ -550,6 +550,60 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       "lead KPI must reuse normalized totals and retain legacy fallback"
     );
 
+    // A 24-file load across two accounts should update the progress label
+    // only twice (after 16 and 24 files), not once for every monthly file.
+    monthlyFixtureMode = "small";
+    await page.evaluate(() => {
+      const target = document.querySelector("#loading")?.lastElementChild;
+      window.__loadProgressMutationCount = 0;
+      window.__loadProgressObserver = new MutationObserver(records => {
+        window.__loadProgressMutationCount += records.length;
+      });
+      if (target) {
+        window.__loadProgressObserver.observe(target, {
+          childList: true,
+          characterData: true,
+          subtree: true
+        });
+      }
+    });
+    const monthlyRequestsBeforeProgressBatch = [...monthlyFileRequests.values()]
+      .reduce((total, count) => total + count, 0);
+    await page.locator("#dateFrom").evaluate(element => {
+      element.value = "2028-01-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#dateTo").evaluate(element => {
+      element.value = "2028-12-31";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#applyBtn").click();
+    await page.waitForFunction(() =>
+      !document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    await page.waitForFunction(() =>
+      document.querySelector("#reachKpi")?.textContent.trim() === "555"
+    );
+    const progressBatchResult = await page.evaluate(() => {
+      window.__loadProgressObserver?.disconnect();
+      return window.__loadProgressMutationCount;
+    });
+    const progressBatchMonthlyRequests = [...monthlyFileRequests.values()]
+      .reduce((total, count) => total + count, 0) - monthlyRequestsBeforeProgressBatch;
+    assert.equal(progressBatchMonthlyRequests, 24, "two accounts across 12 months must load 24 files");
+    assert.equal(
+      progressBatchResult,
+      2,
+      "progress label should update after each 16-file batch and at the final file"
+    );
+    console.log(
+      `[load-progress-perf] jobs=${progressBatchMonthlyRequests} dom_updates=${progressBatchResult} ` +
+      `reduction_percent=${((1 - progressBatchResult / progressBatchMonthlyRequests) * 100).toFixed(1)}`
+    );
+
     // Supersede a 24-file range while its first 8 requests are in flight.
     // Releasing those requests must not cause stale workers to pull the
     // remaining 16 queued account/month files.
