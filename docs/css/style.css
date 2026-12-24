@@ -637,11 +637,11 @@ body { min-width: 320px; overflow-x: hidden; }
     border-bottom: 1px solid #edf0f4;
   }
   .preset-heading { grid-column: 1 / -1; }
-  .date-presets button { min-height: 38px; padding: 8px; font-size: 10px; }
+  .date-presets button { min-height: 44px; padding: 8px; font-size: 10px; }
   .calendar-area { padding: 11px; }
   .calendar-months { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .calendar-month:not(:first-child) { display: none; }
-  .calendar-day { height: 36px; }
+  .calendar-day { height: 44px; }
   .calendar-footer { align-items: flex-start; flex-direction: column; }
   .calendar-footer .btn { width: 100%; min-height: 40px; }
 

@@ -1029,6 +1029,29 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       dateDropdown.y + dateDropdown.height <= 844,
       `date picker must fit the mobile viewport: ${JSON.stringify(dateDropdown)}`
     );
+    const datePickerTargets = await page.evaluate(() => {
+      const visibleButtons = selector =>
+        [...document.querySelectorAll(selector)].filter(button =>
+          button.getClientRects().length > 0
+        );
+      const days = visibleButtons("#dateRangeDropdown .calendar-day");
+      const presets = visibleButtons("#dateRangeDropdown .date-presets button");
+      return {
+        dayCount: days.length,
+        presetCount: presets.length,
+        minDayHeight: Math.min(...days.map(button => button.getBoundingClientRect().height)),
+        minPresetHeight: Math.min(...presets.map(button => button.getBoundingClientRect().height))
+      };
+    });
+    assert.ok(datePickerTargets.dayCount > 0 && datePickerTargets.presetCount > 0);
+    assert.ok(
+      datePickerTargets.minDayHeight >= 44,
+      `calendar day touch targets must be at least 44 px: ${JSON.stringify(datePickerTargets)}`
+    );
+    assert.ok(
+      datePickerTargets.minPresetHeight >= 44,
+      `date preset touch targets must be at least 44 px: ${JSON.stringify(datePickerTargets)}`
+    );
     await page.locator("#dashboardNav").click();
     await page.waitForFunction(() =>
       document.querySelector("#dateRangeDropdown")?.classList.contains("hidden")
@@ -1077,6 +1100,40 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       `column editor must fit the mobile viewport: ${JSON.stringify(columnDialog)}`
     );
     await page.locator("[data-close-column-editor]").first().click();
+
+    // Exercise the narrow side of the 380 px breakpoint, not only 320/390 px.
+    await page.setViewportSize({ width: 375, height: 812 });
+    const breakpointMobile = await page.evaluate(() => {
+      const sidebar = document.querySelector(".sidebar");
+      const navItems = [...document.querySelectorAll(".sidebar .nav-item")];
+      const table = document.querySelector(".table-scroll");
+      return {
+        viewportWidth: document.documentElement.clientWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        sidebarPosition: getComputedStyle(sidebar).position,
+        sidebarBottom: sidebar.getBoundingClientRect().bottom,
+        navItemsUsable: navItems.length === 2 && navItems.every(item => {
+          const rect = item.getBoundingClientRect();
+          return rect.width > 0 && rect.left >= 0 &&
+            rect.right <= document.documentElement.clientWidth &&
+            rect.height >= 44;
+        }),
+        tableClientWidth: table?.clientWidth || 0,
+        tableScrollWidth: table?.scrollWidth || 0
+      };
+    });
+    assert.equal(breakpointMobile.viewportWidth, 375);
+    assert.ok(
+      breakpointMobile.documentWidth <= 375,
+      `375 px layout must not overflow horizontally: ${JSON.stringify(breakpointMobile)}`
+    );
+    assert.equal(breakpointMobile.sidebarPosition, "fixed");
+    assert.ok(breakpointMobile.sidebarBottom >= 811);
+    assert.equal(breakpointMobile.navItemsUsable, true);
+    assert.ok(
+      breakpointMobile.tableScrollWidth > breakpointMobile.tableClientWidth,
+      `wide table must remain independently scrollable at 375 px: ${JSON.stringify(breakpointMobile)}`
+    );
 
     // Also guard the 320 px minimum layout so controls do not force page overflow.
     await page.setViewportSize({ width: 320, height: 740 });
@@ -1138,6 +1195,23 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       narrowDateDropdown.x + narrowDateDropdown.width <= 320 &&
       narrowDateDropdown.y + narrowDateDropdown.height <= 740,
       `date picker must fit a 320 x 740 viewport: ${JSON.stringify(narrowDateDropdown)}`
+    );
+    const narrowDateTargets = await page.evaluate(() => {
+      const visibleButtons = selector =>
+        [...document.querySelectorAll(selector)].filter(button =>
+          button.getClientRects().length > 0
+        );
+      const days = visibleButtons("#dateRangeDropdown .calendar-day");
+      const presets = visibleButtons("#dateRangeDropdown .date-presets button");
+      return {
+        minDayHeight: Math.min(...days.map(button => button.getBoundingClientRect().height)),
+        minPresetHeight: Math.min(...presets.map(button => button.getBoundingClientRect().height))
+      };
+    });
+    assert.ok(
+      narrowDateTargets.minDayHeight >= 44 &&
+      narrowDateTargets.minPresetHeight >= 44,
+      `320 px date controls must keep 44 px touch targets: ${JSON.stringify(narrowDateTargets)}`
     );
     // The open panel covers its trigger on narrow screens, so close it
     // by clicking the visible bottom navigation outside the fixed panel.
