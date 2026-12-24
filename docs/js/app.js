@@ -1783,14 +1783,21 @@ function renderCalendar() {
         )
       );
       const isDashboardLoad = state.viewMode === "dashboard";
-      // Both views reduce each monthly payload immediately. The Manager
-      // summary retains one compact aggregate per object, not each daily row.
-      const jobSummaries = new Array(jobs.length);
+      // Dashboard merges small KPI/chart summaries after all files finish.
+      // Manager merges object summaries incrementally in deterministic job order
+      // so completed months do not accumulate in a second full summary array.
+      const jobSummaries = isDashboardLoad ? new Array(jobs.length) : null;
+      const managerPendingSummaries = isDashboardLoad ? null : new Map();
+      const combinedManager = isDashboardLoad
+        ? null
+        : createEmptyManagerJobSummary();
+      let nextManagerSummaryIndex = 0;
       const errors = [];
 
       let completed = 0;
 
       await Limit(jobs, CONCURRENCY, async (job, jobIndex) => {
+        let managerJobSummary = null;
         try {
           const data = await loadAccountMonth(
             job.account.account_id,
@@ -1887,7 +1894,7 @@ function renderCalendar() {
             }
 
             if (jobRows.length) {
-              jobSummaries[jobIndex] = createManagerJobSummary(jobRows);
+              managerJobSummary = createManagerJobSummary(jobRows);
             }
             jobRows.length = 0;
             jobDedupeByObject.clear();
@@ -1897,6 +1904,22 @@ function renderCalendar() {
             `${job.account.name || job.account.account_id}/` +
             `${job.month}: ${error.message}`
           );
+        }
+
+        if (!isDashboardLoad) {
+          // Jobs fetch concurrently, but summaries merge in their original
+          // account/month order. Only out-of-order completed months wait here.
+          managerPendingSummaries.set(
+            jobIndex,
+            managerJobSummary || createEmptyManagerJobSummary()
+          );
+          while (managerPendingSummaries.has(nextManagerSummaryIndex)) {
+            const nextSummary =
+              managerPendingSummaries.get(nextManagerSummaryIndex);
+            managerPendingSummaries.delete(nextManagerSummaryIndex);
+            mergeManagerJobSummary(combinedManager, nextSummary);
+            nextManagerSummaryIndex++;
+          }
         }
 
         completed++;
@@ -1923,15 +1946,10 @@ function renderCalendar() {
         state.rows = [];
         state.dashboardMetrics = combinedMetrics;
       } else {
-        const combinedManager = createEmptyManagerJobSummary();
+        managerPendingSummaries.clear();
 
-        // Merge in account/month job order regardless of fetch completion order.
-        // Daily source rows are not retained by the resulting object aggregates.
-        for (const summary of jobSummaries) {
-          if (summary) mergeManagerJobSummary(combinedManager, summary);
-        }
-        jobSummaries.length = 0;
-
+        // All Manager month summaries were merged in job order as they became
+        // available. Final object records do not reference daily source rows.
         state.rows = [];
         state.dashboardMetrics = null;
         state.managerAggregates = finalizeManagerAggregates(

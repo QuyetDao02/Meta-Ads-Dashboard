@@ -838,10 +838,10 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       `320 px layout must not overflow horizontally: ${JSON.stringify(narrowPage)}`
     );
 
-    // Exercise Ads Manager with a full 12-month range. Each monthly file has
-    // the same object on two distinct days plus a last-row-wins duplicate.
-    // The Manager UI must keep exact aggregated KPIs and every advanced metric
-    // without retaining all daily source rows in the Manager state.
+    // Exercise Ads Manager with a full 12-month range and 10,001 campaigns
+    // per monthly payload. The combined row volume crosses the 100,000-row
+    // cache budget while the table still retains only one row per object.
+    monthlyFixtureMode = "large";
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator("#dateFrom").evaluate(element => {
       element.value = "2026-01-01";
@@ -858,9 +858,9 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.waitForSelector('#dataTable button[data-action="open-campaign"]');
     assert.equal(
       await page.locator("#rowCount").textContent(),
-      "1 đối tượng quảng cáo (đã cộng dồn theo ID)"
+      "10.001 đối tượng quảng cáo (đã cộng dồn theo ID)"
     );
-    assert.equal(await page.locator("#impressionsKpi").textContent(), "36.600");
+    assert.equal(await page.locator("#impressionsKpi").textContent(), "12.036.600");
     assert.equal(await page.locator("#resultsKpi").textContent(), "276");
     assert.equal(await page.locator("#leadKpi").textContent(), "144");
 
