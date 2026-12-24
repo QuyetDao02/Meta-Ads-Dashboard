@@ -2965,7 +2965,10 @@ function renderCalendar() {
       typeof actionTotals === "object" &&
       !Array.isArray(actionTotals)
     ) {
-      for (const type of Object.keys(actionTotals)) {
+      // Iterating the JSON object's own keys directly avoids allocating a
+      // temporary key array for every source row in a 365-day Manager load.
+      for (const type in actionTotals) {
+        if (!hasOwnInsightField(actionTotals, type)) continue;
         summary.actionTotals[type] =
           (summary.actionTotals[type] || 0) +
           (Number(actionTotals[type]) || 0);
@@ -3049,14 +3052,18 @@ function renderCalendar() {
     target.unique_clicks += source.unique_clicks;
     target.inline_link_clicks += source.inline_link_clicks;
     target.outbound_clicks += source.outbound_clicks;
-    for (const key of Object.keys(source.actionTotals)) {
+    // Monthly summaries merge once per object. Avoid creating a short
+    // Object.keys() array for every object/month pair.
+    for (const key in source.actionTotals) {
+      if (!hasOwnInsightField(source.actionTotals, key)) continue;
       target.actionTotals[key] =
         (target.actionTotals[key] || 0) + source.actionTotals[key];
     }
     for (const key of VIDEO_METRIC_KEYS) {
       target.videoTotals[key] += source.videoTotals[key];
     }
-    for (const key of Object.keys(source.rankingValues)) {
+    for (const key in source.rankingValues) {
+      if (!hasOwnInsightField(source.rankingValues, key)) continue;
       if (!hasOwnInsightField(target.rankingValues, key)) {
         target.rankingValues[key] = source.rankingValues[key];
       }
