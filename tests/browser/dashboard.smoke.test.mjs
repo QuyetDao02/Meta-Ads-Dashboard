@@ -851,7 +851,9 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       element.value = "2026-12-31";
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await page.locator("#applyBtn").click();
+    // Clear earlier small-month fixtures so all 12 files are loaded with the
+    // 10,001-campaign payload and the 100,000-row cache budget is exercised.
+    await page.locator("#refreshBtn").click();
     await page.waitForFunction(() =>
       document.querySelector("#loading")?.classList.contains("hidden")
     );
