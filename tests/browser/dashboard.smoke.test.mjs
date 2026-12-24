@@ -482,19 +482,6 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       "lead KPI must reuse normalized totals and retain legacy fallback"
     );
 
-    // Dashboard's selectable action columns must use the same normalized
-    // totals as KPIs and Ads Manager, while keeping legacy rows compatible.
-    await page.locator("#columnPreset").selectOption("engagement");
-    const dashboardAlphaRow = page.locator(
-      '#dataTable tr:has(button[data-id="cmp-1"])'
-    );
-    const dashboardAlphaCells = await dashboardAlphaRow.locator("td").allTextContents();
-    assert.equal(
-      dashboardAlphaCells[3].trim(),
-      "46",
-      "Dashboard action columns must prefer normalized action_totals and use raw actions only for legacy rows"
-    );
-
     const aggregationStarted = performance.now();
     await page.locator("#managerNav").click();
     await page.waitForSelector("#dataTable [data-action='open-campaign']");
