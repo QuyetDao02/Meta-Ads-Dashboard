@@ -916,7 +916,9 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       narrowDateDropdown.y + narrowDateDropdown.height <= 740,
       `date picker must fit a 320 x 740 viewport: ${JSON.stringify(narrowDateDropdown)}`
     );
-    await page.locator("#dateRangeButton").click();
+    // The open panel covers its trigger on narrow screens, so close it
+    // by clicking the visible bottom navigation outside the fixed panel.
+    await page.locator("#managerNav").click();
     await page.waitForFunction(() =>
       document.querySelector("#dateRangeDropdown")?.classList.contains("hidden")
     );
