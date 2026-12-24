@@ -1777,11 +1777,6 @@ function renderCalendar() {
         }))
       );
 
-      const activeIds = new Set(
-        activeAccounts.map(account =>
-          normalizeAccountId(account.account_id)
-        )
-      );
       const isDashboardLoad = state.viewMode === "dashboard";
       // Dashboard merges small KPI/chart summaries after all files finish.
       // Manager merges object summaries incrementally in deterministic job order
@@ -1804,101 +1799,58 @@ function renderCalendar() {
             job.month
           );
 
-          if (isDashboardLoad) {
-            // Backend storage partitions and deduplicates records by account,
-            // level, object and date before writing each monthly file.
-            // Keep a local last-row-wins guard for duplicates inside it.
-            // Job summaries contain only KPIs and daily chart totals, not rows.
-            const jobDedupeByAccount = new Map();
-            const jobRows = [];
+          // One worker task owns exactly one account/month file. Checking the
+          // requested account also prevents a bad row from another active
+          // account from leaking into all-account Dashboard totals.
+          const jobAccountId = normalizeAccountId(job.account.account_id);
+          const jobDedupeByObject = new Map();
+          const jobRows = [];
 
-            for (const row of data) {
-              if (!row || typeof row !== "object") continue;
+          for (const row of data) {
+            if (!row || typeof row !== "object") continue;
 
-              const accountId = getRowAccountId(row);
-              if (!activeIds.has(accountId)) continue;
-              if (!row.date_start) continue;
+            const accountId = getRowAccountId(row);
+            if (accountId !== jobAccountId) continue;
+            if (!row.date_start) continue;
 
-              if (row.date_start < start || row.date_start > end) {
-                continue;
-              }
-
-              if (row.level !== state.level) continue;
-              if (!matchesHierarchy(row)) continue;
-
-              const objectId = getObjectId(row);
-              const dateStart = String(row.date_start || "").trim();
-              if (!accountId || !objectId || !dateStart) continue;
-
-              let byObject = jobDedupeByAccount.get(accountId);
-              if (!byObject) {
-                byObject = new Map();
-                jobDedupeByAccount.set(accountId, byObject);
-              }
-
-              let byDate = byObject.get(objectId);
-              if (!byDate) {
-                byDate = new Map();
-                byObject.set(objectId, byDate);
-              }
-
-              const existingIndex = byDate.get(dateStart);
-              if (existingIndex === undefined) {
-                byDate.set(dateStart, jobRows.length);
-                jobRows.push(row);
-              } else {
-                jobRows[existingIndex] = row;
-              }
+            if (row.date_start < start || row.date_start > end) {
+              continue;
             }
 
-            if (jobRows.length) {
+            if (row.level !== state.level) continue;
+            if (!matchesHierarchy(row)) continue;
+
+            const objectId = getObjectId(row);
+            const dateStart = String(row.date_start || "").trim();
+            if (!objectId || !dateStart) continue;
+
+            let byDate = jobDedupeByObject.get(objectId);
+            if (!byDate) {
+              byDate = new Map();
+              jobDedupeByObject.set(objectId, byDate);
+            }
+
+            // Last row wins without changing the first occurrence's position.
+            const existingIndex = byDate.get(dateStart);
+            if (existingIndex === undefined) {
+              byDate.set(dateStart, jobRows.length);
+              jobRows.push(row);
+            } else {
+              jobRows[existingIndex] = row;
+            }
+          }
+
+          if (jobRows.length) {
+            if (isDashboardLoad) {
               jobSummaries[jobIndex] = collectDashboardMetrics(jobRows);
-            }
-          } else {
-            // A monthly file is the dedupe boundary. Keep last-row-wins behavior
-            // inside this file, then reduce its daily rows to per-object metrics.
-            const jobDedupeByObject = new Map();
-            const jobRows = [];
-
-            for (const row of data) {
-              if (!row || typeof row !== "object") continue;
-
-              const accountId = getRowAccountId(row);
-              if (!activeIds.has(accountId)) continue;
-              if (!row.date_start) continue;
-
-              if (row.date_start < start || row.date_start > end) {
-                continue;
-              }
-
-              if (row.level !== state.level) continue;
-              if (!matchesHierarchy(row)) continue;
-
-              const objectId = getObjectId(row);
-              const dateStart = String(row.date_start || "").trim();
-              if (!accountId || !objectId || !dateStart) continue;
-
-              let byDate = jobDedupeByObject.get(objectId);
-              if (!byDate) {
-                byDate = new Map();
-                jobDedupeByObject.set(objectId, byDate);
-              }
-
-              const existingIndex = byDate.get(dateStart);
-              if (existingIndex === undefined) {
-                byDate.set(dateStart, jobRows.length);
-                jobRows.push(row);
-              } else {
-                jobRows[existingIndex] = row;
-              }
-            }
-
-            if (jobRows.length) {
+            } else {
               managerJobSummary = createManagerJobSummary(jobRows);
             }
-            jobRows.length = 0;
-            jobDedupeByObject.clear();
           }
+
+          // Release month-local row references before the next worker task.
+          jobRows.length = 0;
+          jobDedupeByObject.clear();
         } catch (error) {
           errors.push(
             `${job.account.name || job.account.account_id}/` +

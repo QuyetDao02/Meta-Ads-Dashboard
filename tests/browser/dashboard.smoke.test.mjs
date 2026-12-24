@@ -123,6 +123,21 @@ const accountRows = {
         { action_type: "lead", value: "1" }
       ]
     }),
+    {
+      // Account-month files must not contain rows owned by another account.
+      account_id: "654321",
+      account_name: "Foreign row in VND file",
+      account_currency: "USD",
+      level: "campaign",
+      campaign_id: "foreign-campaign",
+      campaign_name: "Foreign campaign",
+      date_start: "2026-12-01",
+      date_stop: "2026-12-01",
+      spend: 999999,
+      impressions: 999999,
+      clicks: 999999,
+      raw_insights: { actions: [] }
+    },
     campaignRow({
       accountId: "123456",
       accountName: "Smoke VND",
