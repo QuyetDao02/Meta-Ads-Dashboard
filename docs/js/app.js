@@ -2564,15 +2564,37 @@ function renderCalendar() {
       summary.spend += Number(source.spend) || 0;
       summary.outboundClicks += Number(source.outbound_clicks) || 0;
 
-      const actions = source.raw_insights?.actions || source.actions || [];
-      for (const action of actions) {
-        if (!action || action.action_type == null) continue;
-        const type = action.action_type;
-        summary.actionFound.add(type);
-        summary.actionTotals.set(
-          type,
-          (summary.actionTotals.get(type) || 0) + (Number(action.value) || 0)
-        );
+      // Match the normalized source used by Ads Manager and KPI cards.
+      // Older stored months without action_totals retain their raw-actions
+      // fallback; an existing (even empty) summary remains authoritative.
+      const actionTotals = source.action_totals;
+      if (
+        actionTotals &&
+        typeof actionTotals === "object" &&
+        !Array.isArray(actionTotals)
+      ) {
+        for (const type of Object.keys(actionTotals)) {
+          summary.actionFound.add(type);
+          summary.actionTotals.set(
+            type,
+            (summary.actionTotals.get(type) || 0) +
+              (Number(actionTotals[type]) || 0)
+          );
+        }
+      } else {
+        const actions = source.raw_insights?.actions || source.actions || [];
+        if (Array.isArray(actions)) {
+          for (const action of actions) {
+            if (!action || action.action_type == null) continue;
+            const type = action.action_type;
+            summary.actionFound.add(type);
+            summary.actionTotals.set(
+              type,
+              (summary.actionTotals.get(type) || 0) +
+                (Number(action.value) || 0)
+            );
+          }
+        }
       }
     }
 
