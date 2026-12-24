@@ -3069,6 +3069,10 @@ function renderCalendar() {
     const summary = row._managerMetricAccumulator;
     if (!summary) return null;
 
+    if (key === "spend" || key === "impressions" || key === "clicks") {
+      return Number(row[key]) || 0;
+    }
+
     if (
       key === "inline_link_click_ctr" ||
       key === "cost_per_inline_link_click"
