@@ -108,7 +108,9 @@ const accountRows = {
       // is the fast path for current rows; other fixtures exercise legacy fallback.
       actionTotals: {
         messaging_conversation_started_7d: 20,
-        lead: 10
+        lead: 10,
+        // Deliberately differ from raw actions to verify Manager's normalized fast path.
+        post_engagement: 40
       },
       inlineLinkClicks: 10,
       outboundClicks: 5,
@@ -211,7 +213,9 @@ const accountRows = {
       clicks: 51,
       actionTotals: {
         messaging_conversation_started_7d: 20,
-        lead: 10
+        lead: 10,
+        // Deliberately differ from raw actions to verify Manager's normalized fast path.
+        post_engagement: 40
       },
       inlineLinkClicks: 10,
       outboundClicks: 5,
@@ -511,7 +515,11 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
 
     await page.locator("#columnPreset").selectOption("engagement");
     alphaCells = await alphaRow.locator("td").allTextContents();
-    assert.equal(alphaCells[3].trim(), "10", "multi-day action metrics must sum source actions");
+    assert.equal(
+      alphaCells[3].trim(),
+      "46",
+      "Manager must sum normalized action_totals and fall back to raw actions for legacy monthly rows"
+    );
 
     await page.locator("#columnPreset").selectOption("video");
     alphaCells = await alphaRow.locator("td").allTextContents();

@@ -2928,13 +2928,29 @@ function renderCalendar() {
     if (inlineLinkClicks) summary.inline_link_clicks += inlineLinkClicks;
     if (outboundClicks) summary.outbound_clicks += outboundClicks;
 
-    const actions = row.raw_insights?.actions || row.actions || [];
-    if (Array.isArray(actions)) {
-      for (const action of actions) {
-        if (!action || action.action_type == null) continue;
-        const type = String(action.action_type);
+    // Current normalized records already carry action_totals. Reuse this
+    // compact aggregate for custom action columns; older monthly records keep
+    // the raw-actions fallback until they are refreshed by the backend.
+    const actionTotals = row.action_totals;
+    if (
+      actionTotals &&
+      typeof actionTotals === "object" &&
+      !Array.isArray(actionTotals)
+    ) {
+      for (const type of Object.keys(actionTotals)) {
         summary.actionTotals[type] =
-          (summary.actionTotals[type] || 0) + (Number(action.value) || 0);
+          (summary.actionTotals[type] || 0) +
+          (Number(actionTotals[type]) || 0);
+      }
+    } else {
+      const actions = row.raw_insights?.actions || row.actions || [];
+      if (Array.isArray(actions)) {
+        for (const action of actions) {
+          if (!action || action.action_type == null) continue;
+          const type = String(action.action_type);
+          summary.actionTotals[type] =
+            (summary.actionTotals[type] || 0) + (Number(action.value) || 0);
+        }
       }
     }
 
