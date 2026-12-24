@@ -994,7 +994,11 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
 
     await page.locator("#columnPreset").selectOption("engagement");
     yearlyCells = await page.locator("#dataTable tr").first().locator("td").allTextContents();
-    assert.equal(yearlyCells[3].trim(), "120", "action metrics must sum from raw actions across all months");
+    assert.equal(
+      yearlyCells[3].trim(),
+      "552",
+      "365-day action totals must prefer normalized action_totals and retain raw-actions fallback for legacy records"
+    );
 
     await page.locator("#columnPreset").selectOption("video");
     yearlyCells = await page.locator("#dataTable tr").first().locator("td").allTextContents();
