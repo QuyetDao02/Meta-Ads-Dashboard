@@ -552,6 +552,35 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     );
     await campaignButton.waitFor();
     assert.equal(await campaignButton.count(), 1);
+
+    const searchQuery = `Campaign Extra ${EXTRA_CAMPAIGNS}`;
+    const managerSearchRenderMs = await page.locator("#tableSearch").evaluate(
+      (input, query) => {
+        const started = performance.now();
+        input.value = query;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        return performance.now() - started;
+      },
+      searchQuery
+    );
+    const lastCampaignId = `cmp-extra-${String(EXTRA_CAMPAIGNS).padStart(2, "0")}`;
+    const lastCampaignButton = page.locator(
+      '#dataTable button[data-action="open-campaign"]'
+    );
+    assert.equal(await lastCampaignButton.count(), 1);
+    assert.equal(
+      await lastCampaignButton.first().getAttribute("data-id"),
+      lastCampaignId,
+      "search must still match the final campaign in the full object set"
+    );
+    console.log(
+      `[manager-search-perf] objects=${EXPECTED_CAMPAIGNS} search_render_ms=${managerSearchRenderMs.toFixed(1)}`
+    );
+    assert.ok(
+      managerSearchRenderMs < 10000,
+      `Searching ${EXPECTED_CAMPAIGNS} objects took ${managerSearchRenderMs.toFixed(1)} ms`
+    );
+
     // Clear the campaign-specific search before moving to the ad set level,
     // whose searchable fields intentionally no longer include campaign name.
     await page.locator("#tableSearch").fill("");

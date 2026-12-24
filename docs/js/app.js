@@ -2868,12 +2868,14 @@ function renderCalendar() {
   }
 
   function createManagerMetricAccumulator() {
+    // Generic totals live directly on this accumulator. Own-property presence
+    // for action/video values replaces two separate per-object found maps.
     return {
-      genericTotals: Object.create(null),
+      unique_clicks: 0,
+      inline_link_clicks: 0,
+      outbound_clicks: 0,
       actionTotals: Object.create(null),
-      actionFound: Object.create(null),
       videoTotals: Object.create(null),
-      videoFound: Object.create(null),
       rankingValues: Object.create(null)
     };
   }
@@ -2928,8 +2930,7 @@ function renderCalendar() {
     for (const key of MANAGER_GENERIC_SUM_KEYS) {
       const value = Number(row[key]) || 0;
       if (value) {
-        summary.genericTotals[key] =
-          (summary.genericTotals[key] || 0) + value;
+        summary[key] = (summary[key] || 0) + value;
       }
     }
 
@@ -2938,8 +2939,7 @@ function renderCalendar() {
       for (const action of actions) {
         if (!action || action.action_type == null) continue;
         const type = String(action.action_type);
-        summary.actionFound[type] = true;
-        summary.actionTotals[type] =
+                summary.actionTotals[type] =
           (summary.actionTotals[type] || 0) + (Number(action.value) || 0);
       }
     }
@@ -2947,8 +2947,9 @@ function renderCalendar() {
     for (const key of VIDEO_METRIC_KEYS) {
       const values = row.raw_insights?.[key] || row[key] || [];
       if (!Array.isArray(values)) continue;
-      summary.videoFound[key] = true;
-      let total = summary.videoTotals[key] || 0;
+            let total = hasOwnInsightField(summary.videoTotals, key)
+          ? summary.videoTotals[key]
+          : 0;
       for (const value of values) {
         total += Number(value?.value) || 0;
       }
@@ -2988,23 +2989,18 @@ function renderCalendar() {
   }
 
   function mergeManagerMetricAccumulator(target, source) {
-    for (const key of Object.keys(source.genericTotals)) {
-      target.genericTotals[key] =
-        (target.genericTotals[key] || 0) + source.genericTotals[key];
+    for (const key of MANAGER_GENERIC_SUM_KEYS) {
+      target[key] = (target[key] || 0) + (source[key] || 0);
     }
     for (const key of Object.keys(source.actionTotals)) {
       target.actionTotals[key] =
         (target.actionTotals[key] || 0) + source.actionTotals[key];
     }
-    for (const key of Object.keys(source.actionFound)) {
-      target.actionFound[key] = true;
-    }
     for (const key of Object.keys(source.videoTotals)) {
-      target.videoTotals[key] =
-        (target.videoTotals[key] || 0) + source.videoTotals[key];
-    }
-    for (const key of Object.keys(source.videoFound)) {
-      target.videoFound[key] = true;
+      const current = hasOwnInsightField(target.videoTotals, key)
+        ? target.videoTotals[key]
+        : 0;
+      target.videoTotals[key] = current + source.videoTotals[key];
     }
     for (const key of Object.keys(source.rankingValues)) {
       if (!hasOwnInsightField(target.rankingValues, key)) {
@@ -3095,7 +3091,7 @@ function renderCalendar() {
       key === "inline_link_click_ctr" ||
       key === "cost_per_inline_link_click"
     ) {
-      const linkClicks = summary.genericTotals.inline_link_clicks || 0;
+      const linkClicks = summary.inline_link_clicks || 0;
       if (key === "inline_link_click_ctr") {
         return row.impressions > 0
           ? linkClicks / row.impressions * 100
@@ -3106,7 +3102,7 @@ function renderCalendar() {
 
     if (key.startsWith("action:")) {
       const type = key.slice(7);
-      return summary.actionFound[type]
+      return hasOwnInsightField(summary.actionTotals, type)
         ? (summary.actionTotals[type] || 0)
         : null;
     }
@@ -3115,7 +3111,7 @@ function renderCalendar() {
       key === "outbound_clicks_ctr" ||
       key === "cost_per_outbound_click"
     ) {
-      const outboundClicks = summary.genericTotals.outbound_clicks || 0;
+      const outboundClicks = summary.outbound_clicks || 0;
       if (key === "outbound_clicks_ctr") {
         return row.impressions > 0
           ? outboundClicks / row.impressions * 100
@@ -3144,7 +3140,7 @@ function renderCalendar() {
     }
 
     if (key.startsWith("video_")) {
-      return summary.videoFound[key]
+      return hasOwnInsightField(summary.videoTotals, key)
         ? (summary.videoTotals[key] || 0)
         : null;
     }
@@ -3155,7 +3151,7 @@ function renderCalendar() {
         : null;
     }
 
-    return summary.genericTotals[key] || 0;
+    return summary[key] || 0;
   }
 
   const COLUMN_PRESET_STORE = "metaAdsCustomColumnPresets:v1";
@@ -3296,21 +3292,20 @@ function renderCalendar() {
   // remain unchanged between keystrokes.
   const tableSearchCache = new WeakMap();
 
-  function getTableSearchValues(row, level) {
+  function getTableSearchValue(row, level) {
     const cached = tableSearchCache.get(row);
-    if (cached && cached.level === level) return cached.values;
+    if (cached && cached.level === level) return cached.value;
 
-    const fields = level === "campaign"
-      ? [row.campaign_name, row.account_name, row.account_id, row.campaign_id]
+    // One normalized string replaces a per-row fields array and several small
+    // strings while retaining exactly the same searchable metadata.
+    const value = level === "campaign"
+      ? `${row.campaign_name || ""} ${row.account_name || ""} ${row.account_id || ""} ${row.campaign_id || ""}`.toLocaleLowerCase("vi")
       : level === "adset"
-        ? [row.adset_name, row.adset_id]
-        : [row.ad_name, row.ad_id];
+        ? `${row.adset_name || ""} ${row.adset_id || ""}`.toLocaleLowerCase("vi")
+        : `${row.ad_name || ""} ${row.ad_id || ""}`.toLocaleLowerCase("vi");
 
-    const values = fields.map(value =>
-      String(value || "").toLocaleLowerCase("vi")
-    );
-    tableSearchCache.set(row, { level, values });
-    return values;
+    tableSearchCache.set(row, { level, value });
+    return value;
   }
 
   function renderTable(filteredRows = null) {
@@ -3329,9 +3324,7 @@ function renderCalendar() {
     // of allocating a same-size filtered copy on every table render.
     const rows = query
       ? sourceRows.filter(row =>
-          getTableSearchValues(row, state.level).some(value =>
-            value.includes(query)
-          )
+          getTableSearchValue(row, state.level).includes(query)
         )
       : sourceRows;
 
