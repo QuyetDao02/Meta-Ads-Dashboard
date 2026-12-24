@@ -650,11 +650,14 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await page.locator("#applyBtn").click();
-    await page.waitForFunction(() =>
-      !document.querySelector("#loading")?.classList.contains("hidden")
+    // Cached month responses can finish before Playwright observes the brief
+    // loading-panel transition. Wait for the new data, not the transient spinner.
+    await page.waitForFunction(expected =>
+      document.querySelector("#impressionsKpi")?.textContent === expected,
+      expectedImpressionsLabel
     );
     await page.waitForFunction(() =>
-      document.querySelector("#loading")?.classList.contains("hidden")
+      document.querySelector("#reachKpi")?.textContent.trim() === "555"
     );
     assert.equal(
       await page.locator("#impressionsKpi").textContent(),
