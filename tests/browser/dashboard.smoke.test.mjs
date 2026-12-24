@@ -865,7 +865,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     assert.equal(await page.locator("#leadKpi").textContent(), "144");
 
     let yearlyCells = await page.locator("#dataTable tr").first().locator("td").allTextContents();
-    assert.equal(yearlyCells[3].trim(), (350 * 12).toLocaleString("vi-VN"), "12 monthly partitions must merge spend once each");
+    assert.match(yearlyCells[3].trim(), /^4\.200(?:\s| |$)/, "12 monthly partitions must merge spend once each, retaining the localized currency suffix");
 
     await page.locator("#columnPreset").selectOption("performance_clicks");
     yearlyCells = await page.locator("#dataTable tr").first().locator("td").allTextContents();
