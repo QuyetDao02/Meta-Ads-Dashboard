@@ -1741,6 +1741,48 @@ function renderCalendar() {
   // LOAD DATA
   // =====================================
 
+  function prefersDateFirstDedupeIndex(rows, accountId, level) {
+    // A short prefix is enough to distinguish common Meta export orderings:
+    // date-major files repeat a date across different objects, while
+    // object-major files repeat an object across different dates. Ambiguous
+    // or interleaved input safely falls back to the previous object-first map.
+    let previousObjectId = "";
+    let previousDateStart = "";
+    let inspected = 0;
+
+    for (const row of rows) {
+      if (
+        !row ||
+        typeof row !== "object" ||
+        row.level !== level ||
+        getRowAccountId(row) !== accountId ||
+        !row.date_start
+      ) continue;
+
+      const objectId = getObjectId(row);
+      const dateStart = String(row.date_start || "").trim();
+      if (!objectId || !dateStart) continue;
+
+      if (previousObjectId) {
+        if (
+          dateStart === previousDateStart &&
+          objectId !== previousObjectId
+        ) return true;
+        if (
+          objectId === previousObjectId &&
+          dateStart !== previousDateStart
+        ) return false;
+      }
+
+      previousObjectId = objectId;
+      previousDateStart = dateStart;
+      inspected++;
+      if (inspected >= 32) break;
+    }
+
+    return false;
+  }
+
   async function loadRows(forceReload = false) {
     const version = ++state.loadVersion;
     const start = $("dateFrom").value;
@@ -1865,10 +1907,15 @@ function renderCalendar() {
           // requested account also prevents a bad row from another active
           // account from leaking into all-account Dashboard totals.
           const jobAccountId = normalizeAccountId(job.account.account_id);
-          // One file contains one account and one insight level. Indexing
-          // object IDs inside each date avoids allocating a separate Map for
-          // every campaign/adset/ad in large monthly payloads.
-          const jobDedupeByDate = new Map();
+          // Each file contains one account and one insight level. Select the
+          // outer Map key from a short prefix so date-major files allocate
+          // maps per date, while object-major files retain maps per object.
+          const dateFirstDedupe = prefersDateFirstDedupeIndex(
+            data,
+            jobAccountId,
+            loadLevel
+          );
+          const jobDedupeIndex = new Map();
           const jobRows = [];
 
           for (const row of data) {
@@ -1889,16 +1936,18 @@ function renderCalendar() {
             const dateStart = String(row.date_start || "").trim();
             if (!objectId || !dateStart) continue;
 
-            let byObject = jobDedupeByDate.get(dateStart);
-            if (!byObject) {
-              byObject = new Map();
-              jobDedupeByDate.set(dateStart, byObject);
+            const outerKey = dateFirstDedupe ? dateStart : objectId;
+            const innerKey = dateFirstDedupe ? objectId : dateStart;
+            let innerIndex = jobDedupeIndex.get(outerKey);
+            if (!innerIndex) {
+              innerIndex = new Map();
+              jobDedupeIndex.set(outerKey, innerIndex);
             }
 
             // Last row wins without changing the first occurrence's position.
-            const existingIndex = byObject.get(objectId);
+            const existingIndex = innerIndex.get(innerKey);
             if (existingIndex === undefined) {
-              byObject.set(objectId, jobRows.length);
+              innerIndex.set(innerKey, jobRows.length);
               jobRows.push(row);
             } else {
               jobRows[existingIndex] = row;
@@ -1915,7 +1964,7 @@ function renderCalendar() {
 
           // Release month-local row references before the next worker task.
           jobRows.length = 0;
-          jobDedupeByDate.clear();
+          jobDedupeIndex.clear();
         } catch (error) {
           if (version === state.loadVersion) {
             errors.push(

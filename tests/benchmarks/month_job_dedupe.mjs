@@ -1,15 +1,14 @@
 #!/usr/bin/env node
 /**
- * Benchmark the account/month deduplication index used in loadRows().
+ * Benchmark the adaptive account/month deduplication index used in loadRows().
  *
- * The current production task has one account and one insight level, so
- * (object_id, date_start) can be indexed either object -> date -> row index
- * or date -> object -> row index. The latter creates one inner Map per date
- * rather than one inner Map per object.
+ * The short-prefix detector selects date -> object maps for date-major files
+ * and object -> date maps for object-major files. Ambiguous input falls back
+ * to object -> date, the previous production orientation.
  *
  * Exact source-row identity, first-seen output order, and last-row-wins
- * duplicate behavior are asserted for 1, 7, and 30 daily dates. A second
- * 30-day ordering models object-major API payloads as well.
+ * duplicate behavior are asserted for 1, 7, and 30 days, using date-major and
+ * object-major orderings. Timing includes the prefix detector.
  */
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
@@ -25,7 +24,6 @@ function makeRows(days, order) {
     const id = "campaign-" + String(objectIndex).padStart(5, "0");
     rows.push({ id, date, spend: (objectIndex * 13 + day * 7) % 100_000 });
     if ((objectIndex * 31 + day * 17) % 997 === 0) {
-      // Duplicate rows replace their value but retain the original slot.
       rows.push({
         id,
         date,
@@ -44,6 +42,28 @@ function makeRows(days, order) {
     }
   }
   return rows;
+}
+
+function prefersDateFirst(rows) {
+  let previousObjectId = "";
+  let previousDate = "";
+  let inspected = 0;
+  for (const row of rows) {
+    if (!row?.id || !row.date) continue;
+    if (previousObjectId) {
+      if (row.date === previousDate && row.id !== previousObjectId) {
+        return true;
+      }
+      if (row.id === previousObjectId && row.date !== previousDate) {
+        return false;
+      }
+    }
+    previousObjectId = row.id;
+    previousDate = row.date;
+    inspected++;
+    if (inspected >= 32) break;
+  }
+  return false;
 }
 
 function dedupeByObject(rows) {
@@ -66,24 +86,32 @@ function dedupeByObject(rows) {
   return { index, output, innerMapCount: index.size };
 }
 
-function dedupeByDate(rows) {
+function dedupeAdaptive(rows) {
+  const dateFirst = prefersDateFirst(rows);
   const index = new Map();
   const output = [];
   for (const row of rows) {
-    let objects = index.get(row.date);
-    if (!objects) {
-      objects = new Map();
-      index.set(row.date, objects);
+    const outerKey = dateFirst ? row.date : row.id;
+    const innerKey = dateFirst ? row.id : row.date;
+    let inner = index.get(outerKey);
+    if (!inner) {
+      inner = new Map();
+      index.set(outerKey, inner);
     }
-    const existingIndex = objects.get(row.id);
+    const existingIndex = inner.get(innerKey);
     if (existingIndex === undefined) {
-      objects.set(row.id, output.length);
+      inner.set(innerKey, output.length);
       output.push(row);
     } else {
       output[existingIndex] = row;
     }
   }
-  return { index, output, innerMapCount: index.size };
+  return {
+    index,
+    output,
+    innerMapCount: index.size,
+    selectedOrientation: dateFirst ? "date_index" : "object_index"
+  };
 }
 
 function assertSameRows(actual, expected, label) {
@@ -103,9 +131,9 @@ function median(values) {
 }
 
 const scenarios = [
-  { name: "one_day_per_month", days: 1, order: "date_major" },
-  { name: "seven_days_per_month", days: 7, order: "date_major" },
-  { name: "thirty_days_per_month", days: 30, order: "date_major" },
+  { name: "one_day_date_major", days: 1, order: "date_major" },
+  { name: "seven_days_date_major", days: 7, order: "date_major" },
+  { name: "thirty_days_date_major", days: 30, order: "date_major" },
   { name: "thirty_days_object_major", days: 30, order: "object_major" }
 ];
 
@@ -113,43 +141,48 @@ const report = [];
 for (const scenario of scenarios) {
   const rows = makeRows(scenario.days, scenario.order);
   const reference = dedupeByObject(rows);
-  const samples = { object_index: [], date_index: [] };
-  let dateInnerMaps = 0;
+  const samples = { object_index: [], adaptive_index: [] };
+  let adaptiveInnerMaps = 0;
+  let selectedOrientation = "object_index";
 
   for (let run = 0; run < WARMUPS + RUNS; run++) {
     const strategies = run % 2 === 0
-      ? [["object_index", dedupeByObject], ["date_index", dedupeByDate]]
-      : [["date_index", dedupeByDate], ["object_index", dedupeByObject]];
+      ? [["object_index", dedupeByObject], ["adaptive_index", dedupeAdaptive]]
+      : [["adaptive_index", dedupeAdaptive], ["object_index", dedupeByObject]];
 
     for (const [name, strategy] of strategies) {
       const startedAt = performance.now();
       const actual = strategy(rows);
       const elapsedMs = performance.now() - startedAt;
       assertSameRows(actual.output, reference.output, name);
-      if (name === "date_index") dateInnerMaps = actual.innerMapCount;
+      if (name === "adaptive_index") {
+        adaptiveInnerMaps = actual.innerMapCount;
+        selectedOrientation = actual.selectedOrientation;
+      }
       if (run >= WARMUPS) samples[name].push(elapsedMs);
       actual.index.clear();
     }
   }
 
   const objectMedian = median(samples.object_index);
-  const dateMedian = median(samples.date_index);
+  const adaptiveMedian = median(samples.adaptive_index);
   report.push({
     scenario: scenario.name,
     ordering: scenario.order,
     days: scenario.days,
     source_rows: rows.length,
     unique_rows: reference.output.length,
+    selected_orientation: selectedOrientation,
     inner_map_containers: {
       object_index: OBJECTS,
-      date_index: dateInnerMaps
+      adaptive_index: adaptiveInnerMaps
     },
     median_ms: {
       object_index: Number(objectMedian.toFixed(2)),
-      date_index: Number(dateMedian.toFixed(2))
+      adaptive_index: Number(adaptiveMedian.toFixed(2))
     },
-    date_index_time_change_percent: Number(
-      ((dateMedian / objectMedian - 1) * 100).toFixed(1)
+    adaptive_time_change_percent: Number(
+      ((adaptiveMedian / objectMedian - 1) * 100).toFixed(1)
     ),
     exact_row_identity_order_and_last_wins: true
   });
@@ -161,5 +194,5 @@ console.log(JSON.stringify({
   runs_per_strategy: RUNS,
   warmup_runs: WARMUPS,
   scenarios: report,
-  scope_note: "Synthetic CPU-only comparison of temporary per-file deduplication indexes. Container counts represent Map objects, not measured heap bytes. Excludes JSON parsing, network, summary aggregation, browser rendering, and live production data."
+  scope_note: "Synthetic CPU-only comparison of temporary per-file deduplication indexes. Container counts represent Map objects, not measured heap bytes. The adaptive detector scans at most 32 valid rows. Excludes JSON parsing, network, summary aggregation, browser rendering, and live production data."
 }, null, 2));
