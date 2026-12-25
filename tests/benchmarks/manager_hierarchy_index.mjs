@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Compare full monthly-file scans with a cached hierarchy row-index.
- * The fixture models Campaign -> Ad Set -> Ad records in one account/month.
- * Run with Node; row visits and exact result order are asserted.
+ * Compare full monthly-file scans with a cached child index for one selected
+ * Campaign. The initial Campaign view stays on the original full scan; the
+ * first Ad Set view builds a small index for that Campaign, then Ad queries
+ * and breadcrumb revisits use only its cached child rows.
  */
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
@@ -58,60 +59,6 @@ function objectId(row) {
   return "";
 }
 
-function createIndex(rows, accountId) {
-  const index = {
-    campaignRows: [],
-    adsetsByCampaign: new Map(),
-    adsByCampaign: new Map()
-  };
-  let visited = 0;
-
-  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
-    visited++;
-    const row = rows[rowIndex];
-    if (
-      !row ||
-      typeof row !== "object" ||
-      String(row.account_id || "").trim() !== accountId ||
-      !row.date_start ||
-      !objectId(row)
-    ) continue;
-
-    if (row.level === "campaign") {
-      index.campaignRows.push(rowIndex);
-    } else if (row.level === "adset") {
-      let campaignRows = index.adsetsByCampaign.get(row.campaign_id);
-      if (!campaignRows) {
-        campaignRows = [];
-        index.adsetsByCampaign.set(row.campaign_id, campaignRows);
-      }
-      campaignRows.push(rowIndex);
-    } else if (row.level === "ad") {
-      let byAdset = index.adsByCampaign.get(row.campaign_id);
-      if (!byAdset) {
-        byAdset = new Map();
-        index.adsByCampaign.set(row.campaign_id, byAdset);
-      }
-      let adRows = byAdset.get(row.adset_id);
-      if (!adRows) {
-        adRows = [];
-        byAdset.set(row.adset_id, adRows);
-      }
-      adRows.push(rowIndex);
-    }
-  }
-  return { index, visited };
-}
-
-function indexedCandidates(index, level, campaignId, adsetId) {
-  if (level === "campaign") return index.campaignRows;
-  if (level === "adset") return index.adsetsByCampaign.get(campaignId) || [];
-  if (level === "ad") {
-    return index.adsByCampaign.get(campaignId)?.get(adsetId) || [];
-  }
-  return [];
-}
-
 function fullScan(rows, query) {
   const result = [];
   let visited = 0;
@@ -127,16 +74,55 @@ function fullScan(rows, query) {
   return { result, visited };
 }
 
-function indexedScan(rows, index, query) {
-  const candidates = indexedCandidates(
-    index,
-    query.level,
-    query.campaignId || "",
-    query.adsetId || ""
-  );
-  const result = [];
-  for (const rowIndex of candidates) result.push(rows[rowIndex]);
-  return { result, visited: candidates.length };
+function createChildIndex(rows, accountId, campaignId) {
+  const index = {
+    campaignId,
+    adsetRows: [],
+    adsByAdset: new Map()
+  };
+  let visited = 0;
+
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    visited++;
+    const row = rows[rowIndex];
+    if (
+      !row ||
+      typeof row !== "object" ||
+      String(row.account_id || "").trim() !== accountId ||
+      !row.date_start ||
+      row.campaign_id !== campaignId ||
+      !objectId(row)
+    ) continue;
+
+    if (row.level === "adset") {
+      index.adsetRows.push(rowIndex);
+    } else if (row.level === "ad") {
+      const adsetId = row.adset_id || "";
+      if (!adsetId) continue;
+      let adRows = index.adsByAdset.get(adsetId);
+      if (!adRows) {
+        adRows = [];
+        index.adsByAdset.set(adsetId, adRows);
+      }
+      adRows.push(rowIndex);
+    }
+  }
+  return { index, visited };
+}
+
+function indexedCandidates(rows, index, query) {
+  const indexes = query.level === "adset"
+    ? index.adsetRows
+    : (index.adsByAdset.get(query.adsetId) || []);
+  return {
+    result: indexes
+      .map(rowIndex => rows[rowIndex])
+      .filter(row =>
+        row.campaign_id === query.campaignId &&
+        (!query.adsetId || row.adset_id === query.adsetId)
+      ),
+    visited: indexes.length
+  };
 }
 
 function rowKeys(rows) {
@@ -149,18 +135,12 @@ const rows = buildRows();
 const queries = [
   { level: "campaign", campaignId: "", adsetId: "" },
   { level: "adset", campaignId: "cmp-04242", adsetId: "" },
-  {
-    level: "ad",
-    campaignId: "cmp-04242",
-    adsetId: "cmp-04242-set-1"
-  },
+  { level: "ad", campaignId: "cmp-04242", adsetId: "cmp-04242-set-1" },
+  { level: "adset", campaignId: "cmp-04242", adsetId: "" },
+  { level: "ad", campaignId: "cmp-04242", adsetId: "cmp-04242-set-2" },
   { level: "campaign", campaignId: "", adsetId: "" },
   { level: "adset", campaignId: "cmp-07999", adsetId: "" },
-  {
-    level: "ad",
-    campaignId: "cmp-07999",
-    adsetId: "cmp-07999-set-2"
-  }
+  { level: "ad", campaignId: "cmp-07999", adsetId: "cmp-07999-set-2" }
 ];
 
 let baselineVisits = 0;
@@ -179,22 +159,22 @@ for (let iteration = 0; iteration < 5; iteration++) {
   baselineTimes.push(performance.now() - baselineStart);
 
   const indexedStart = performance.now();
-  let index = null;
+  let childIndex = null;
   const indexed = queries.map(query => {
-    // Preserve the unindexed first Campaign load. Build the shared index only
-    // when the first selected child level is requested.
-    if (!index && query.level === "campaign") {
+    // Campaign view retains the original full scan.
+    if (query.level === "campaign") {
       const result = fullScan(rows, query);
       indexedVisits += result.visited;
       return result.result;
     }
 
-    if (!index) {
-      const built = createIndex(rows, ACCOUNT_ID);
-      index = built.index;
+    if (!childIndex || childIndex.campaignId !== query.campaignId) {
+      const built = createChildIndex(rows, ACCOUNT_ID, query.campaignId);
+      childIndex = built.index;
       indexedVisits += built.visited;
     }
-    const result = indexedScan(rows, index, query);
+
+    const result = indexedCandidates(rows, childIndex, query);
     indexedVisits += result.visited;
     return result.result;
   });
@@ -205,7 +185,7 @@ for (let iteration = 0; iteration < 5; iteration++) {
     assert.deepEqual(
       rowKeys(indexed[index]),
       rowKeys(baseline[index]),
-      "indexed query must preserve exact row order and membership"
+      "child index must preserve exact row order and membership"
     );
   }
   expectedCounts = baseline.map(result => result.length);
@@ -215,16 +195,23 @@ const baselineMs = baselineTimes.reduce((sum, value) => sum + value, 0) / baseli
 const indexedMs = indexedTimes.reduce((sum, value) => sum + value, 0) / indexedTimes.length;
 const reduction = (1 - indexedVisits / baselineVisits) * 100;
 
-assert.equal(expectedCounts[0], CAMPAIGNS);
-assert.equal(expectedCounts[1], ADSETS_PER_CAMPAIGN);
-assert.equal(expectedCounts[2], ADS_PER_ADSET);
-assert.equal(expectedCounts[3], CAMPAIGNS);
-assert.equal(expectedCounts[4], ADSETS_PER_CAMPAIGN);
-assert.equal(expectedCounts[5], ADS_PER_ADSET);
+assert.deepEqual(
+  expectedCounts,
+  [
+    CAMPAIGNS,
+    ADSETS_PER_CAMPAIGN,
+    ADS_PER_ADSET,
+    ADSETS_PER_CAMPAIGN,
+    ADS_PER_ADSET,
+    CAMPAIGNS,
+    ADSETS_PER_CAMPAIGN,
+    ADS_PER_ADSET
+  ]
+);
 assert.ok(indexedVisits < baselineVisits);
 
 console.log(JSON.stringify({
-  benchmark: "ads_manager_cached_hierarchy_row_index",
+  benchmark: "ads_manager_cached_campaign_child_index",
   campaigns: CAMPAIGNS,
   adsets_per_campaign: ADSETS_PER_CAMPAIGN,
   ads_per_adset: ADS_PER_ADSET,
@@ -232,10 +219,10 @@ console.log(JSON.stringify({
   navigation_queries: queries.length,
   rows_returned_per_query: expectedCounts,
   baseline_rows_visited: baselineVisits,
-  indexed_rows_visited_including_rebuilds: indexedVisits,
+  indexed_rows_visited_including_builds: indexedVisits,
   row_visits_reduction_percent: Number(reduction.toFixed(1)),
   baseline_mean_ms: Number(baselineMs.toFixed(2)),
-  indexed_build_plus_query_mean_ms: Number(indexedMs.toFixed(2)),
-  correctness: "Exact row membership and source ordering for Campaign, selected Campaign Ad Sets, and selected Ad Set Ads.",
-  scope_note: "Synthetic in-memory row-index benchmark. Timing and visit counts are not production device or Meta API measurements."
+  indexed_mean_ms: Number(indexedMs.toFixed(2)),
+  correctness: "Exact row membership and source order for Campaign, selected Campaign Ad Sets and selected Ad Set Ads; only the most recently opened Campaign's child index is retained.",
+  scope_note: "Synthetic in-memory child-index benchmark. Timing and row visits are not production device or Meta API measurements."
 }, null, 2));
