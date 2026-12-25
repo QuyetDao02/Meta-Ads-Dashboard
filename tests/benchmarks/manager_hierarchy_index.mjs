@@ -58,49 +58,76 @@ function objectId(row) {
   return "";
 }
 
-function createIndex(rows, accountId) {
-  const index = {
+function createEmptyIndex() {
+  return {
     campaignRows: [],
     adsetsByCampaign: new Map(),
     adsByCampaign: new Map()
   };
-  let visited = 0;
+}
 
+function addIndexRow(index, row, rowIndex, accountId) {
+  if (
+    !row ||
+    typeof row !== "object" ||
+    String(row.account_id || "").trim() !== accountId ||
+    !row.date_start ||
+    !objectId(row)
+  ) return;
+
+  if (row.level === "campaign") {
+    index.campaignRows.push(rowIndex);
+  } else if (row.level === "adset") {
+    let campaignRows = index.adsetsByCampaign.get(row.campaign_id);
+    if (!campaignRows) {
+      campaignRows = [];
+      index.adsetsByCampaign.set(row.campaign_id, campaignRows);
+    }
+    campaignRows.push(rowIndex);
+  } else if (row.level === "ad") {
+    let byAdset = index.adsByCampaign.get(row.campaign_id);
+    if (!byAdset) {
+      byAdset = new Map();
+      index.adsByCampaign.set(row.campaign_id, byAdset);
+    }
+    let adRows = byAdset.get(row.adset_id);
+    if (!adRows) {
+      adRows = [];
+      byAdset.set(row.adset_id, adRows);
+    }
+    adRows.push(rowIndex);
+  }
+}
+
+function createIndex(rows, accountId) {
+  const index = createEmptyIndex();
+  let visited = 0;
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    visited++;
+    addIndexRow(index, rows[rowIndex], rowIndex, accountId);
+  }
+  return { index, visited };
+}
+
+function createIndexDuringCampaignScan(rows, accountId, query) {
+  const index = createEmptyIndex();
+  const result = [];
+  let visited = 0;
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
     visited++;
     const row = rows[rowIndex];
+    addIndexRow(index, row, rowIndex, accountId);
     if (
       !row ||
       typeof row !== "object" ||
-      String(row.account_id || "").trim() !== accountId ||
+      row.account_id !== accountId ||
       !row.date_start ||
+      row.level !== query.level ||
       !objectId(row)
     ) continue;
-
-    if (row.level === "campaign") {
-      index.campaignRows.push(rowIndex);
-    } else if (row.level === "adset") {
-      let campaignRows = index.adsetsByCampaign.get(row.campaign_id);
-      if (!campaignRows) {
-        campaignRows = [];
-        index.adsetsByCampaign.set(row.campaign_id, campaignRows);
-      }
-      campaignRows.push(rowIndex);
-    } else if (row.level === "ad") {
-      let byAdset = index.adsByCampaign.get(row.campaign_id);
-      if (!byAdset) {
-        byAdset = new Map();
-        index.adsByCampaign.set(row.campaign_id, byAdset);
-      }
-      let adRows = byAdset.get(row.adset_id);
-      if (!adRows) {
-        adRows = [];
-        byAdset.set(row.adset_id, adRows);
-      }
-      adRows.push(rowIndex);
-    }
+    result.push(row);
   }
-  return { index, visited };
+  return { index, result, visited };
 }
 
 function indexedCandidates(index, level, campaignId, adsetId) {
@@ -184,9 +211,10 @@ for (let iteration = 0; iteration < 5; iteration++) {
     // Preserve the unindexed first Campaign load. Build the shared index only
     // when the first selected child level is requested.
     if (!index && query.level === "campaign") {
-      const result = fullScan(rows, query);
-      indexedVisits += result.visited;
-      return result.result;
+      const built = createIndexDuringCampaignScan(rows, ACCOUNT_ID, query);
+      index = built.index;
+      indexedVisits += built.visited;
+      return built.result;
     }
 
     if (!index) {
