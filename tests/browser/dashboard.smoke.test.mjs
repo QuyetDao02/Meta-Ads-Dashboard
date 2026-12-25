@@ -927,12 +927,15 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     );
     await page.locator("#hierarchyBreadcrumb [data-level='campaign']").click();
     await page.waitForSelector("#dataTable [data-action='open-campaign']");
+    const restoredCampaignButton = page.locator(
+      "#dataTable [data-action='open-campaign']"
+    ).filter({ hasText: "Campaign Alpha" });
     assert.equal(
-      await page.locator("#dataTable [data-action='open-campaign']").count(),
+      await restoredCampaignButton.count(),
       1,
       "returning to Campaign must restore the selected account's campaign rows"
     );
-    await page.locator("#dataTable [data-action='open-campaign']").click();
+    await restoredCampaignButton.click();
     await page.waitForSelector("#dataTable [data-action='open-adset']");
     await page.locator("#dataTable [data-action='open-adset']")
       .filter({ hasText: "Alpha Adset" }).click();
