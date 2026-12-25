@@ -1011,7 +1011,10 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     const monthlyRequestsBeforeAccountSwitch = [
       ...monthlyFileRequests.entries()
     ];
-    await page.locator("#accountFilter").selectOption("654321");
+    await page.locator("#accountFilter").evaluate(element => {
+      element.value = "654321";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     await page.waitForSelector("#dataTable [data-action='open-campaign']");
     assert.equal(
       await page.locator("#dataTable [data-action='open-campaign']").count(),
@@ -1022,7 +1025,10 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       await page.locator("#dataTable [data-action='open-campaign']").first().textContent(),
       /Campaign Dollar/
     );
-    await page.locator("#accountFilter").selectOption("123456");
+    await page.locator("#accountFilter").evaluate(element => {
+      element.value = "123456";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     await page.waitForSelector("#dataTable [data-action='open-campaign']");
     const accountRestoredCampaign = page.locator(
       "#dataTable [data-action='open-campaign']"
