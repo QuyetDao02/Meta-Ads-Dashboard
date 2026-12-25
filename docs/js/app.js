@@ -1864,6 +1864,14 @@ function renderCalendar() {
     }
   }
 
+  // Drop every cached hierarchy index when the selected account or view
+  // leaves Ads Manager. Keep the monthly payloads themselves warm in the LRU.
+  function clearAllManagerChildIndexes() {
+    for (const entry of state.cache.values()) {
+      if (entry.managerChildIndex) entry.managerChildIndex = null;
+    }
+  }
+
   function getManagerChildIndex(
     rows,
     accountId,
@@ -4009,6 +4017,10 @@ function renderCalendar() {
     if (!["dashboard", "manager"].includes(mode)) return;
     if (state.viewMode === mode) return;
 
+    if (state.viewMode === "manager" && mode === "dashboard") {
+      clearAllManagerChildIndexes();
+    }
+
     if (mode === "manager") {
       const currentAccounts = getActiveAccounts();
       const nextAccount = currentAccounts[0] || state.accounts[0];
@@ -4351,8 +4363,11 @@ function renderCalendar() {
 
     if (!account) return;
 
-    state.selectedManagerAccountId =
-      normalizeAccountId(account.account_id);
+    const nextAccountId = normalizeAccountId(account.account_id);
+    if (state.selectedManagerAccountId !== nextAccountId) {
+      clearAllManagerChildIndexes();
+    }
+    state.selectedManagerAccountId = nextAccountId;
 
     updateAccountPickerLabel();
 

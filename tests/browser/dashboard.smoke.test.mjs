@@ -1005,6 +1005,72 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       "switching Campaigns must release only index references, not refetch cached monthly payloads"
     );
 
+    // Switching Manager accounts releases all child indexes, but keeps each
+    // account/month payload. Returning to the first account must rebuild the
+    // selected Campaign index and still show the exact Ad Set/Ad descendants.
+    const monthlyRequestsBeforeAccountSwitch = [
+      ...monthlyFileRequests.entries()
+    ];
+    await page.locator("#accountFilter").selectOption("654321");
+    await page.waitForSelector("#dataTable [data-action='open-campaign']");
+    assert.equal(
+      await page.locator("#dataTable [data-action='open-campaign']").count(),
+      1,
+      "the second account should show only its own campaign"
+    );
+    assert.match(
+      await page.locator("#dataTable [data-action='open-campaign']").first().textContent(),
+      /Campaign Dollar/
+    );
+    await page.locator("#accountFilter").selectOption("123456");
+    await page.waitForSelector("#dataTable [data-action='open-campaign']");
+    const accountRestoredCampaign = page.locator(
+      "#dataTable [data-action='open-campaign']"
+    ).filter({ hasText: "Campaign Alpha" });
+    await accountRestoredCampaign.waitFor();
+    await accountRestoredCampaign.click();
+    await page.waitForSelector("#dataTable [data-action='open-adset']");
+    assert.equal(
+      await page.locator("#dataTable [data-action='open-adset']").count(),
+      2,
+      "returning to the original account must rebuild its Campaign child index"
+    );
+    await page.locator("#dataTable [data-action='open-adset']")
+      .filter({ hasText: "Alpha Adset" }).click();
+    await page.waitForSelector("#dataTable [data-action='open-ad']");
+    assert.equal(await page.locator("#dataTable [data-action='open-ad']").count(), 1);
+
+    // Leaving Ads Manager for Dashboard drops hierarchy indexes. Re-entering
+    // Manager must still navigate correctly from the retained month payloads.
+    await page.locator("#dashboardNav").click();
+    await page.waitForFunction(() =>
+      !document.querySelector("#dashboard")?.classList.contains("hidden") &&
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    await page.locator("#managerNav").click();
+    await page.waitForSelector("#dataTable [data-action='open-campaign']");
+    const viewRestoredCampaign = page.locator(
+      "#dataTable [data-action='open-campaign']"
+    ).filter({ hasText: "Campaign Alpha" });
+    await viewRestoredCampaign.waitFor();
+    await viewRestoredCampaign.click();
+    await page.waitForSelector("#dataTable [data-action='open-adset']");
+    assert.equal(
+      await page.locator("#dataTable [data-action='open-adset']").count(),
+      2,
+      "re-entering Ads Manager must rebuild cleared child indexes from cached rows"
+    );
+    assert.deepEqual(
+      [...monthlyFileRequests.entries()],
+      monthlyRequestsBeforeAccountSwitch,
+      "account and view switches must not refetch monthly payloads still in the LRU"
+    );
+
+    await page.locator("#dataTable [data-action='open-adset']")
+      .filter({ hasText: "Alpha Adset" }).click();
+    await page.waitForSelector("#dataTable [data-action='open-ad']");
+    assert.equal(await page.locator("#dataTable [data-action='open-ad']").count(), 1);
+
     await page.locator("#dataTable [data-action='open-ad']").click();
     await page.waitForSelector("#adCreativeModal:not(.hidden)");
     await page.waitForSelector("#creativeModalBody .creative-copy");
