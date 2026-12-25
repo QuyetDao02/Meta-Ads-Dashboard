@@ -1598,10 +1598,18 @@ function renderCalendar() {
       // Refresh insertion order to implement least-recently-used eviction.
       state.cache.delete(key);
       state.cache.set(key, cached);
-      return cached.promise;
+      return {
+        rows: await cached.promise,
+        cacheEntry: cached
+      };
     }
 
-    const entry = { promise: null, resolved: false, rowCount: 0 };
+    const entry = {
+      promise: null,
+      resolved: false,
+      rowCount: 0,
+      managerHierarchyIndex: null
+    };
     entry.promise = fetchJSON(
       new URL(
         `ads/${encodeURIComponent(accountId)}/${month}.json`,
@@ -1644,7 +1652,10 @@ function renderCalendar() {
 
     state.cache.set(key, entry);
     trimAccountMonthCache();
-    return entry.promise;
+    return {
+      rows: await entry.promise,
+      cacheEntry: entry
+    };
   }
 
   // =====================================
@@ -1741,23 +1752,17 @@ function renderCalendar() {
   // LOAD DATA
   // =====================================
 
-  function prefersDateFirstDedupeIndex(rows, accountId, level) {
-    // A short prefix is enough to distinguish common Meta export orderings:
-    // date-major files repeat a date across different objects, while
-    // object-major files repeat an object across different dates. Ambiguous
-    // or interleaved input safely falls back to the previous object-first map.
+  function prefersDateFirstDedupeIndex(rows, candidateIndexes) {
+    // Candidate indexes already contain only the selected account, level and
+    // hierarchy. Probe that shorter ordered sequence rather than rescanning
+    // unrelated campaign/adset/ad records in the monthly payload.
     let previousObjectId = "";
     let previousDateStart = "";
     let inspected = 0;
 
-    for (const row of rows) {
-      if (
-        !row ||
-        typeof row !== "object" ||
-        row.level !== level ||
-        getRowAccountId(row) !== accountId ||
-        !row.date_start
-      ) continue;
+    for (const rowIndex of candidateIndexes) {
+      const row = rows[rowIndex];
+      if (!row || typeof row !== "object" || !row.date_start) continue;
 
       const objectId = getObjectId(row);
       const dateStart = String(row.date_start || "").trim();
@@ -1781,6 +1786,95 @@ function renderCalendar() {
     }
 
     return false;
+  }
+
+  // Build one compact row-index hierarchy per cached account/month payload.
+  // Each valid source row is stored in exactly one index array, so moving
+  // from Campaign → Ad Set → Ad visits only the selected branch thereafter.
+  function createManagerHierarchyIndex(rows, accountId) {
+    const index = {
+      campaignRows: [],
+      adsetsByCampaign: new Map(),
+      adsByCampaign: new Map()
+    };
+
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+      const row = rows[rowIndex];
+      if (
+        !row ||
+        typeof row !== "object" ||
+        getRowAccountId(row) !== accountId ||
+        !row.date_start ||
+        !getObjectId(row)
+      ) continue;
+
+      if (row.level === "campaign") {
+        index.campaignRows.push(rowIndex);
+        continue;
+      }
+
+      const campaignId = getRowCampaignId(row);
+      if (!campaignId) continue;
+
+      if (row.level === "adset") {
+        let campaignRows = index.adsetsByCampaign.get(campaignId);
+        if (!campaignRows) {
+          campaignRows = [];
+          index.adsetsByCampaign.set(campaignId, campaignRows);
+        }
+        campaignRows.push(rowIndex);
+        continue;
+      }
+
+      if (row.level === "ad") {
+        const adsetId = getRowAdsetId(row);
+        if (!adsetId) continue;
+
+        let campaignAdsets = index.adsByCampaign.get(campaignId);
+        if (!campaignAdsets) {
+          campaignAdsets = new Map();
+          index.adsByCampaign.set(campaignId, campaignAdsets);
+        }
+
+        let adsetRows = campaignAdsets.get(adsetId);
+        if (!adsetRows) {
+          adsetRows = [];
+          campaignAdsets.set(adsetId, adsetRows);
+        }
+        adsetRows.push(rowIndex);
+      }
+    }
+
+    return index;
+  }
+
+  function getManagerHierarchyIndex(rows, accountId, cacheEntry) {
+    if (cacheEntry?.managerHierarchyIndex) {
+      return cacheEntry.managerHierarchyIndex;
+    }
+
+    const index = createManagerHierarchyIndex(rows, accountId);
+    if (cacheEntry) cacheEntry.managerHierarchyIndex = index;
+    return index;
+  }
+
+  function getManagerCandidateRowIndexes(
+    index,
+    level,
+    campaignId,
+    adsetId
+  ) {
+    if (level === "campaign") return index.campaignRows;
+    if (level === "adset") {
+      return campaignId
+        ? (index.adsetsByCampaign.get(campaignId) || [])
+        : [];
+    }
+    if (level === "ad") {
+      if (!campaignId || !adsetId) return [];
+      return index.adsByCampaign.get(campaignId)?.get(adsetId) || [];
+    }
+    return [];
   }
 
   async function loadRows(forceReload = false) {
@@ -1893,10 +1987,11 @@ function renderCalendar() {
       await Limit(jobs, CONCURRENCY, async (job, jobIndex) => {
         let managerJobSummary = null;
         try {
-          const data = await loadAccountMonth(
+          const loadedMonth = await loadAccountMonth(
             job.account.account_id,
             job.month
           );
+          const data = loadedMonth.rows;
 
           // A newer selection may have replaced this load while the file
           // request was in flight. Do not scan, deduplicate, or summarize its
@@ -1910,15 +2005,26 @@ function renderCalendar() {
           // Each file contains one account and one insight level. Select the
           // outer Map key from a short prefix so date-major files allocate
           // maps per date, while object-major files retain maps per object.
-          const dateFirstDedupe = prefersDateFirstDedupeIndex(
+          const hierarchyIndex = getManagerHierarchyIndex(
             data,
             jobAccountId,
-            loadLevel
+            loadedMonth.cacheEntry
+          );
+          const candidateIndexes = getManagerCandidateRowIndexes(
+            hierarchyIndex,
+            loadLevel,
+            state.selectedCampaignId || "",
+            state.selectedAdsetId || ""
+          );
+          const dateFirstDedupe = prefersDateFirstDedupeIndex(
+            data,
+            candidateIndexes
           );
           const jobDedupeIndex = new Map();
           const jobRows = [];
 
-          for (const row of data) {
+          for (const rowIndex of candidateIndexes) {
+            const row = data[rowIndex];
             if (!row || typeof row !== "object") continue;
 
             const accountId = getRowAccountId(row);

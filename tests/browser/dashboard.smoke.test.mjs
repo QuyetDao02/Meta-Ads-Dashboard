@@ -913,6 +913,44 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       document.querySelector("#reachKpi")?.textContent === "77"
     );
 
+    // Breadcrumb navigation should reuse the row-index hierarchy held by the
+    // cached account/month payload. It must not fetch the JSON files again.
+    const monthlyRequestsBeforeHierarchyBacktrack = [
+      ...monthlyFileRequests.entries()
+    ];
+    await page.locator("#hierarchyBreadcrumb [data-level='adset']").click();
+    await page.waitForSelector("#dataTable [data-action='open-adset']");
+    assert.equal(
+      await page.locator("#dataTable [data-action='open-adset']").count(),
+      2,
+      "returning from Ad to Ad Set must restore both child ad sets"
+    );
+    await page.locator("#hierarchyBreadcrumb [data-level='campaign']").click();
+    await page.waitForSelector("#dataTable [data-action='open-campaign']");
+    assert.equal(
+      await page.locator("#dataTable [data-action='open-campaign']").count(),
+      1,
+      "returning to Campaign must restore the selected account's campaign rows"
+    );
+    await page.locator("#dataTable [data-action='open-campaign']").click();
+    await page.waitForSelector("#dataTable [data-action='open-adset']");
+    await page.locator("#dataTable [data-action='open-adset']")
+      .filter({ hasText: "Alpha Adset" }).click();
+    await page.waitForSelector("#dataTable [data-action='open-ad']");
+    assert.deepEqual(
+      [...monthlyFileRequests.entries()],
+      monthlyRequestsBeforeHierarchyBacktrack,
+      "moving up and down the hierarchy must reuse cached account/month JSON payloads"
+    );
+    assert.equal(
+      await page.locator("#dataTable [data-action='open-ad']").count(),
+      1,
+      "re-entering an ad set must use its indexed ads only"
+    );
+    await page.waitForFunction(() =>
+      document.querySelector("#reachKpi")?.textContent === "77"
+    );
+
     await page.locator("#dataTable [data-action='open-ad']").click();
     await page.waitForSelector("#adCreativeModal:not(.hidden)");
     await page.waitForSelector("#creativeModalBody .creative-copy");
