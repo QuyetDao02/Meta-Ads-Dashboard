@@ -1221,18 +1221,20 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       element.value = "2027-12-31";
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
+    const weightedCacheKey = "123456/2027-01";
+    const weightedCacheRequestsAtStart =
+      monthlyFileRequests.get(weightedCacheKey) || 0;
     await page.locator("#applyBtn").click();
     await page.waitForFunction(() =>
       document.querySelector("#loading")?.classList.contains("hidden")
     );
 
-    const weightedCacheKey = "123456/2027-01";
     const weightedCacheRequestsBefore =
       monthlyFileRequests.get(weightedCacheKey) || 0;
     assert.equal(
       weightedCacheRequestsBefore,
-      1,
-      "the January file should have been requested once before the row-budget eviction check"
+      weightedCacheRequestsAtStart + 1,
+      "the January file must be fetched exactly once by this row-budget load"
     );
     assert.equal(
       await page.locator("#resultsKpi").textContent(),
