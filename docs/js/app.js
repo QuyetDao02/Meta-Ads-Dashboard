@@ -1809,65 +1809,60 @@ function renderCalendar() {
   // Build one compact row-index hierarchy per cached account/month payload.
   // Each valid source row is stored in exactly one index array, so moving
   // from Campaign → Ad Set → Ad visits only the selected branch thereafter.
-  function createEmptyManagerHierarchyIndex() {
-    return {
+  function createManagerHierarchyIndex(rows, accountId) {
+    const index = {
       campaignRows: [],
       adsetsByCampaign: new Map(),
       adsByCampaign: new Map()
     };
-  }
 
-  function addManagerHierarchyIndexRow(index, row, rowIndex, accountId) {
-    if (
-      !row ||
-      typeof row !== "object" ||
-      getRowAccountId(row) !== accountId ||
-      !row.date_start ||
-      !getObjectId(row)
-    ) return;
-
-    if (row.level === "campaign") {
-      index.campaignRows.push(rowIndex);
-      return;
-    }
-
-    const campaignId = getRowCampaignId(row);
-    if (!campaignId) return;
-
-    if (row.level === "adset") {
-      let campaignRows = index.adsetsByCampaign.get(campaignId);
-      if (!campaignRows) {
-        campaignRows = [];
-        index.adsetsByCampaign.set(campaignId, campaignRows);
-      }
-      campaignRows.push(rowIndex);
-      return;
-    }
-
-    if (row.level === "ad") {
-      const adsetId = getRowAdsetId(row);
-      if (!adsetId) return;
-
-      let campaignAdsets = index.adsByCampaign.get(campaignId);
-      if (!campaignAdsets) {
-        campaignAdsets = new Map();
-        index.adsByCampaign.set(campaignId, campaignAdsets);
-      }
-
-      let adsetRows = campaignAdsets.get(adsetId);
-      if (!adsetRows) {
-        adsetRows = [];
-        campaignAdsets.set(adsetId, adsetRows);
-      }
-      adsetRows.push(rowIndex);
-    }
-  }
-
-  function createManagerHierarchyIndex(rows, accountId) {
-    const index = createEmptyManagerHierarchyIndex();
     for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
-      addManagerHierarchyIndexRow(index, rows[rowIndex], rowIndex, accountId);
+      const row = rows[rowIndex];
+      if (
+        !row ||
+        typeof row !== "object" ||
+        getRowAccountId(row) !== accountId ||
+        !row.date_start ||
+        !getObjectId(row)
+      ) continue;
+
+      if (row.level === "campaign") {
+        index.campaignRows.push(rowIndex);
+        continue;
+      }
+
+      const campaignId = getRowCampaignId(row);
+      if (!campaignId) continue;
+
+      if (row.level === "adset") {
+        let campaignRows = index.adsetsByCampaign.get(campaignId);
+        if (!campaignRows) {
+          campaignRows = [];
+          index.adsetsByCampaign.set(campaignId, campaignRows);
+        }
+        campaignRows.push(rowIndex);
+        continue;
+      }
+
+      if (row.level === "ad") {
+        const adsetId = getRowAdsetId(row);
+        if (!adsetId) continue;
+
+        let campaignAdsets = index.adsByCampaign.get(campaignId);
+        if (!campaignAdsets) {
+          campaignAdsets = new Map();
+          index.adsByCampaign.set(campaignId, campaignAdsets);
+        }
+
+        let adsetRows = campaignAdsets.get(adsetId);
+        if (!adsetRows) {
+          adsetRows = [];
+          campaignAdsets.set(adsetId, adsetRows);
+        }
+        adsetRows.push(rowIndex);
+      }
     }
+
     return index;
   }
 
@@ -2028,18 +2023,10 @@ function renderCalendar() {
           // Each file contains one account and one insight level. Select the
           // outer Map key from a short prefix so date-major files allocate
           // maps per date, while object-major files retain maps per object.
-          const cachedHierarchyIndex =
-            loadedMonth.cacheEntry?.managerHierarchyIndex || null;
-          // If the user starts at Campaign, collect the hierarchy index during
-          // the existing full-file pass rather than adding another pass. When
-          // no index exists and the load starts below Campaign, build it once
-          // from the cached month payload and retain it with that LRU entry.
-          const buildHierarchyIndexInCurrentScan =
-            !isDashboardLoad &&
-            !cachedHierarchyIndex &&
-            loadLevel === "campaign" &&
-            Boolean(loadedMonth.cacheEntry);
-          const hierarchyIndex = cachedHierarchyIndex ||
+          // Do not construct the row-index on the initial Campaign view.
+          // Build it lazily when drilling into a selected Campaign/Ad Set, then
+          // reuse it for subsequent hierarchy changes while this month is cached.
+          const hierarchyIndex = loadedMonth.cacheEntry?.managerHierarchyIndex ||
             (loadLevel !== "campaign"
               ? getManagerHierarchyIndex(
                   data,
@@ -2054,9 +2041,6 @@ function renderCalendar() {
                 state.selectedCampaignId || "",
                 state.selectedAdsetId || ""
               )
-            : null;
-          const hierarchyIndexToBuild = buildHierarchyIndexInCurrentScan
-            ? createEmptyManagerHierarchyIndex()
             : null;
           const dateFirstDedupe = prefersDateFirstDedupeIndex(
             data,
@@ -2075,14 +2059,6 @@ function renderCalendar() {
               ? candidateIndexes[candidatePosition]
               : candidatePosition;
             const row = data[rowIndex];
-            if (hierarchyIndexToBuild) {
-              addManagerHierarchyIndexRow(
-                hierarchyIndexToBuild,
-                row,
-                rowIndex,
-                jobAccountId
-              );
-            }
             if (!row || typeof row !== "object") continue;
 
             const accountId = getRowAccountId(row);
@@ -2116,10 +2092,6 @@ function renderCalendar() {
             } else {
               jobRows[existingIndex] = row;
             }
-          }
-
-          if (hierarchyIndexToBuild) {
-            loadedMonth.cacheEntry.managerHierarchyIndex = hierarchyIndexToBuild;
           }
 
           if (jobRows.length) {
