@@ -3462,108 +3462,38 @@ function renderCalendar() {
     const visible = rows.slice(start, start + PAGE_SIZE);
 
     const activePreset = $("columnPreset")?.value || "performance";
-    const customPreset = readCustomPresets().find(x=>x.id===activePreset);
-    const customKeys = customPreset?.columns || (activeCustomColumns && activePreset.startsWith("custom_") ? activeCustomColumns : null);
+    const customPreset = readCustomPresets().find(x => x.id === activePreset);
+    const customKeys = customPreset?.columns ||
+      (activeCustomColumns && activePreset.startsWith("custom_")
+        ? activeCustomColumns
+        : null);
     const presetMetrics = customKeys
       ? customKeys.map(key => {
           const found = COLUMN_BY_KEY.get(key);
           return found ? [found.label, key] : null;
         }).filter(Boolean)
       : (TABLE_PRESETS[activePreset] || TABLE_PRESETS.performance);
-    const identityHeaders = state.level === "campaign" ? ["Tài khoản","Chiến dịch"] : state.level === "adset" ? ["Nhóm quảng cáo"] : ["Quảng cáo"];
-    const headers = [...identityHeaders,...(customKeys?[]:["Tiền tệ"]),...presetMetrics.map(item=>item[0])];
+    const identityHeaders = state.level === "campaign"
+      ? ["Tài khoản", "Chiến dịch"]
+      : state.level === "adset"
+        ? ["Nhóm quảng cáo"]
+        : ["Quảng cáo"];
+    const headers = [
+      ...identityHeaders,
+      ...(customKeys ? [] : ["Tiền tệ"]),
+      ...presetMetrics.map(item => item[0])
+    ];
 
     const headerRow = $("dataTable")
       .closest("table")
       .querySelector("thead tr");
+    const columnStorageKey =
+      `metaAdsTableColumnOrder:${state.level}:${activePreset}`;
 
-    const columnStorageKey = `metaAdsTableColumnOrder:${state.level}:${activePreset}`;
-
-    if (headerRow) {
-      headerRow.innerHTML = headers
-        .map(header => `
-          <th draggable="true" data-column-key="${safeText(header)}"
-              title="Kéo để thay đổi thứ tự cột">
-            <span class="column-drag-handle" aria-hidden="true">⠿</span>
-            ${safeText(header)}
-          </th>
-        `)
-        .join("");
-    }
-
-    const commonMetrics = row => `
-      ${customKeys ? "" : '<td><span class="currency-tag">'+safeText(row.account_currency || "—")+"</td>"}
-      ${presetMetrics.map(([label,key]) => {
-        const isIdentity = IDENTITY_METRIC_KEYS.has(key);
-        const value = isIdentity ? (row[key] ?? null) : tableMetricValue(row,key);
-        return `<td class="numeric" title="${value == null ? "Meta không trả dữ liệu cho chỉ số này" : ""}">${safeText(isIdentity ? (value ?? "—") : formatTableMetric(value,key,row.account_currency))}</td>`;
-      }).join("")}
-    `;
-
-    $("dataTable").innerHTML = visible.map(row => {
-      if (state.level === "campaign") {
-        return `
-          <tr>
-            <td>${safeText(row.account_name || "—")}</td>
-            <td>
-              <button
-                class="row-link"
-                data-action="open-campaign"
-                data-id="${safeText(row.campaign_id)}"
-                data-name="${safeText(row.campaign_name)}"
-              >
-                ${safeText(row.campaign_name || "—")} ↗
-              </button>
-            </td>
-            ${commonMetrics(row)}
-          </tr>
-        `;
-      }
-
-      if (state.level === "adset") {
-        return `
-          <tr>
-            <td>
-              <button
-                class="row-link"
-                data-action="open-adset"
-                data-id="${safeText(row.adset_id)}"
-                data-name="${safeText(row.adset_name)}"
-              >
-                ${safeText(row.adset_name || "—")} ↗
-              </button>
-            </td>
-            ${commonMetrics(row)}
-          </tr>
-        `;
-      }
-
-      return `
-        <tr>
-          <td>
-            <button
-              class="row-link"
-              data-action="open-ad"
-              data-id="${safeText(row.ad_id || row._object_id)}"
-              data-name="${safeText(row.ad_name || "Quảng cáo")}"
-              title="Bấm để xem nội dung và media quảng cáo"
-            >
-              ${safeText(row.ad_name || "—")} ↗
-            </button>
-          </td>
-          ${commonMetrics(row)}
-        </tr>
-      `;
-    }).join("") || `
-      <tr>
-        <td colspan="${headers.length}"
-            style="text-align:center;padding:30px;color:#929caf">
-          Không có dữ liệu phù hợp với bộ lọc.
-        </td>
-      </tr>
-    `;
-
-    // Mỗi cấp quảng cáo lưu thứ tự cột riêng trên trình duyệt.
+    // Load the persisted order before creating any table DOM. For ordinary
+    // unique column labels, both headers and body cells are emitted directly
+    // in their final order, avoiding a second DOM pass and one fragment/array
+    // allocation per visible row.
     let savedOrder = [];
     try {
       savedOrder = JSON.parse(localStorage.getItem(columnStorageKey) || "[]");
@@ -3579,67 +3509,183 @@ function renderCalendar() {
       ...headers.filter(key => !savedOrderSet.has(key))
     ];
 
-    // Reorder all columns in one pass instead of moving every column
-    // repeatedly (which scales poorly for wide custom tables).
-    const originalKeys = [...headerRow.children].map(
-      th => th.dataset.columnKey
-    );
     const originalIndexByKey = new Map(
-      originalKeys.map((key, index) => [key, index])
+      headers.map((key, index) => [key, index])
     );
     const columnIndexes = desiredOrder.map(
       key => originalIndexByKey.get(key)
     );
-    const originalKeySet = new Set(originalKeys);
+    const originalKeySet = new Set(headers);
     const columnIndexSet = new Set(columnIndexes);
-    const canBatchReorder =
+    const canRenderInDesiredOrder =
+      headers.length === identityHeaders.length +
+        (customKeys ? 0 : 1) + presetMetrics.length &&
+      originalKeySet.size === headers.length &&
       columnIndexes.length === headers.length &&
-      originalKeySet.size === originalKeys.length &&
       columnIndexes.every(index => Number.isInteger(index)) &&
       columnIndexSet.size === headers.length;
 
-    const alreadyInDesiredOrder =
-      canBatchReorder &&
-      columnIndexes.every((index, position) => index === position);
+    const identityCellRenderers = state.level === "campaign"
+      ? [
+          row => `<td>${safeText(row.account_name || "—")}</td>`,
+          row => `
+            <td>
+              <button
+                class="row-link"
+                data-action="open-campaign"
+                data-id="${safeText(row.campaign_id)}"
+                data-name="${safeText(row.campaign_name)}"
+              >
+                ${safeText(row.campaign_name || "—")} ↗
+              </button>
+            </td>
+          `
+        ]
+      : state.level === "adset"
+        ? [
+            row => `
+              <td>
+                <button
+                  class="row-link"
+                  data-action="open-adset"
+                  data-id="${safeText(row.adset_id)}"
+                  data-name="${safeText(row.adset_name)}"
+                >
+                  ${safeText(row.adset_name || "—")} ↗
+                </button>
+              </td>
+            `
+          ]
+        : [
+            row => `
+              <td>
+                <button
+                  class="row-link"
+                  data-action="open-ad"
+                  data-id="${safeText(row.ad_id || row._object_id)}"
+                  data-name="${safeText(row.ad_name || "Quảng cáo")}"
+                  title="Bấm để xem nội dung và media quảng cáo"
+                >
+                  ${safeText(row.ad_name || "—")} ↗
+                </button>
+              </td>
+            `
+          ];
 
-    if (canBatchReorder && !alreadyInDesiredOrder) {
-      const reorderCells = row => {
-        if (row.cells.length !== headers.length) return;
-        const cells = [...row.cells];
-        const fragment = document.createDocumentFragment();
-        for (const index of columnIndexes) {
-          fragment.appendChild(cells[index]);
-        }
-        row.appendChild(fragment);
-      };
+    const currencyCellRenderers = customKeys
+      ? []
+      : [
+          row => `<td><span class="currency-tag">${safeText(
+            row.account_currency || "—"
+          )}</td>`
+        ];
 
-      reorderCells(headerRow);
-      [...$("dataTable").rows].forEach(reorderCells);
-    } else if (!canBatchReorder) {
-      // Keep the legacy behavior for unusual/legacy saved column orders.
-      function moveColumn(fromIndex, toIndex) {
-        if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
+    const metricCellRenderers = presetMetrics.map(([, key]) => row => {
+      const isIdentity = IDENTITY_METRIC_KEYS.has(key);
+      const value = isIdentity ? (row[key] ?? null) : tableMetricValue(row, key);
+      return `<td class="numeric" title="${value == null
+        ? "Meta không trả dữ liệu cho chỉ số này"
+        : ""}">${safeText(
+          isIdentity
+            ? (value ?? "—")
+            : formatTableMetric(value, key, row.account_currency)
+        )}</td>`;
+    });
+    const columnRenderers = [
+      ...identityCellRenderers,
+      ...currencyCellRenderers,
+      ...metricCellRenderers
+    ];
 
-        headerRow.insertBefore(
-          headerRow.children[fromIndex],
-          headerRow.children[toIndex] || null
-        );
+    // Duplicate labels and malformed legacy orders retain the previous
+    // DOM-reorder fallback. Valid unique labels render once, already ordered.
+    const renderIndexes = canRenderInDesiredOrder
+      ? columnIndexes
+      : headers.map((_, index) => index);
+    const renderedHeaders = canRenderInDesiredOrder
+      ? desiredOrder
+      : headers;
 
-        [...$("dataTable").rows].forEach(row => {
+    if (headerRow) {
+      headerRow.innerHTML = renderedHeaders
+        .map(header => `
+          <th draggable="true" data-column-key="${safeText(header)}"
+              title="Kéo để thay đổi thứ tự cột">
+            <span class="column-drag-handle" aria-hidden="true">⠿</span>
+            ${safeText(header)}
+          </th>
+        `)
+        .join("");
+    }
+
+    $("dataTable").innerHTML = visible.map(row => `
+      <tr>${renderIndexes.map(index => columnRenderers[index](row)).join("")}</tr>
+    `).join("") || `
+      <tr>
+        <td colspan="${headers.length}"
+            style="text-align:center;padding:30px;color:#929caf">
+          Không có dữ liệu phù hợp với bộ lọc.
+        </td>
+      </tr>
+    `;
+
+    if (!canRenderInDesiredOrder) {
+      // Preserve the legacy fallback for duplicate labels or malformed
+      // persisted orders, where a one-to-one header-to-cell index is unsafe.
+      const originalKeys = [...headerRow.children].map(
+        th => th.dataset.columnKey
+      );
+      const originalIndexByHeader = new Map(
+        originalKeys.map((key, index) => [key, index])
+      );
+      const fallbackIndexes = desiredOrder.map(
+        key => originalIndexByHeader.get(key)
+      );
+      const fallbackIndexSet = new Set(fallbackIndexes);
+      const canBatchReorder =
+        fallbackIndexes.length === headers.length &&
+        new Set(originalKeys).size === originalKeys.length &&
+        fallbackIndexes.every(index => Number.isInteger(index)) &&
+        fallbackIndexSet.size === headers.length;
+
+      if (canBatchReorder) {
+        const reorderCells = row => {
           if (row.cells.length !== headers.length) return;
-          row.insertBefore(
-            row.cells[fromIndex],
-            row.cells[toIndex] || null
+          const cells = [...row.cells];
+          const fragment = document.createDocumentFragment();
+          for (const index of fallbackIndexes) {
+            fragment.appendChild(cells[index]);
+          }
+          row.appendChild(fragment);
+        };
+
+        reorderCells(headerRow);
+        [...$("dataTable").rows].forEach(reorderCells);
+      } else {
+        function moveColumn(fromIndex, toIndex) {
+          if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
+
+          headerRow.insertBefore(
+            headerRow.children[fromIndex],
+            headerRow.children[toIndex] || null
           );
+
+          [...$("dataTable").rows].forEach(row => {
+            if (row.cells.length !== headers.length) return;
+            row.insertBefore(
+              row.cells[fromIndex],
+              row.cells[toIndex] || null
+            );
+          });
+        }
+
+        desiredOrder.forEach((key, targetIndex) => {
+          const currentIndex = [...headerRow.children].findIndex(
+            th => th.dataset.columnKey === key
+          );
+          moveColumn(currentIndex, targetIndex);
         });
       }
-
-      desiredOrder.forEach((key, targetIndex) => {
-        const currentIndex = [...headerRow.children].findIndex(
-          th => th.dataset.columnKey === key
-        );
-        moveColumn(currentIndex, targetIndex);
-      });
     }
 
     // Kéo tiêu đề cột để đổi vị trí; cấu hình được giữ sau khi tải lại trang.

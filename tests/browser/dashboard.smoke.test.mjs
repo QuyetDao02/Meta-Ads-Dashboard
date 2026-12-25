@@ -1379,6 +1379,49 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
 
     await page.locator("#columnPreset").selectOption("performance");
 
+    // A saved order is applied while building the table, without moving
+    // already-created DOM cells. Every displayed value must stay paired
+    // with the same header, including the identity and currency columns.
+    const originalTableColumns = await page.locator("#dataTable").evaluate(table => ({
+      headers: [...table.closest("table").querySelectorAll("thead th")]
+        .map(header => header.dataset.columnKey),
+      cells: [...table.rows[0].cells].map(cell => cell.textContent.trim())
+    }));
+    const reorderedColumnKeys = [
+      "Chi tiêu", "Tài khoản", "Chiến dịch", "Tiền tệ",
+      "Kết quả", "Lead", "Hiển thị", "Nhấp", "CTR", "CPC", "CPM"
+    ];
+    await page.evaluate(order => {
+      localStorage.setItem(
+        "metaAdsTableColumnOrder:campaign:performance",
+        JSON.stringify(order)
+      );
+    }, reorderedColumnKeys);
+    await page.locator("#columnPreset").selectOption("delivery");
+    await page.locator("#columnPreset").selectOption("performance");
+    const reorderedTableColumns = await page.locator("#dataTable").evaluate(table => ({
+      headers: [...table.closest("table").querySelectorAll("thead th")]
+        .map(header => header.dataset.columnKey),
+      cells: [...table.rows[0].cells].map(cell => cell.textContent.trim())
+    }));
+    assert.deepEqual(reorderedTableColumns.headers, reorderedColumnKeys);
+    const originalCellByHeader = new Map(
+      originalTableColumns.headers.map((header, index) => [
+        header,
+        originalTableColumns.cells[index]
+      ])
+    );
+    assert.deepEqual(
+      reorderedTableColumns.cells,
+      reorderedTableColumns.headers.map(header => originalCellByHeader.get(header)),
+      "persisted column order must keep each cell aligned with its original metric header"
+    );
+    await page.evaluate(() => {
+      localStorage.removeItem("metaAdsTableColumnOrder:campaign:performance");
+    });
+    await page.locator("#columnPreset").selectOption("delivery");
+    await page.locator("#columnPreset").selectOption("performance");
+
     // Re-applying the exact same account/level/date range reuses the
     // completed Manager summary instead of rescanning 120,060 cached rows.
     // Reach is still refreshed independently for the current selection.
