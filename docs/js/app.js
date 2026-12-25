@@ -1865,7 +1865,10 @@ function renderCalendar() {
           // requested account also prevents a bad row from another active
           // account from leaking into all-account Dashboard totals.
           const jobAccountId = normalizeAccountId(job.account.account_id);
-          const jobDedupeByObject = new Map();
+          // One file contains one account and one insight level. Indexing
+          // object IDs inside each date avoids allocating a separate Map for
+          // every campaign/adset/ad in large monthly payloads.
+          const jobDedupeByDate = new Map();
           const jobRows = [];
 
           for (const row of data) {
@@ -1886,16 +1889,16 @@ function renderCalendar() {
             const dateStart = String(row.date_start || "").trim();
             if (!objectId || !dateStart) continue;
 
-            let byDate = jobDedupeByObject.get(objectId);
-            if (!byDate) {
-              byDate = new Map();
-              jobDedupeByObject.set(objectId, byDate);
+            let byObject = jobDedupeByDate.get(dateStart);
+            if (!byObject) {
+              byObject = new Map();
+              jobDedupeByDate.set(dateStart, byObject);
             }
 
             // Last row wins without changing the first occurrence's position.
-            const existingIndex = byDate.get(dateStart);
+            const existingIndex = byObject.get(objectId);
             if (existingIndex === undefined) {
-              byDate.set(dateStart, jobRows.length);
+              byObject.set(objectId, jobRows.length);
               jobRows.push(row);
             } else {
               jobRows[existingIndex] = row;
@@ -1912,7 +1915,7 @@ function renderCalendar() {
 
           // Release month-local row references before the next worker task.
           jobRows.length = 0;
-          jobDedupeByObject.clear();
+          jobDedupeByDate.clear();
         } catch (error) {
           if (version === state.loadVersion) {
             errors.push(
