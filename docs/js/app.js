@@ -2949,7 +2949,7 @@ function renderCalendar() {
       // source row carries values for the corresponding custom columns.
       actionTotals: null,
       videoTotals: null,
-      rankingValues: Object.create(null)
+      rankingValues: null
     };
   }
 
@@ -3063,11 +3063,15 @@ function renderCalendar() {
       videoTotals[key] = total;
     }
 
+    let rankingValues = summary.rankingValues;
     for (const key of RANKING_METRIC_KEYS) {
-      if (hasOwnInsightField(summary.rankingValues, key)) continue;
+      if (rankingValues && hasOwnInsightField(rankingValues, key)) continue;
       const candidate = row[key] ?? row.raw_insights?.[key];
       if (candidate === undefined || candidate === null) continue;
-      summary.rankingValues[key] = Array.isArray(candidate)
+      if (!rankingValues) {
+        rankingValues = summary.rankingValues = Object.create(null);
+      }
+      rankingValues[key] = Array.isArray(candidate)
         ? (candidate[0]?.value ?? null)
         : candidate;
     }
@@ -3139,9 +3143,15 @@ function renderCalendar() {
           (targetVideoTotals[key] || 0) + source.videoTotals[key];
       }
     }
-    for (const key of Object.keys(source.rankingValues)) {
-      if (!hasOwnInsightField(target.rankingValues, key)) {
-        target.rankingValues[key] = source.rankingValues[key];
+    if (source.rankingValues) {
+      let targetRankingValues = target.rankingValues;
+      if (!targetRankingValues) {
+        targetRankingValues = target.rankingValues = Object.create(null);
+      }
+      for (const key of Object.keys(source.rankingValues)) {
+        if (!hasOwnInsightField(targetRankingValues, key)) {
+          targetRankingValues[key] = source.rankingValues[key];
+        }
       }
     }
   }
@@ -3289,7 +3299,8 @@ function renderCalendar() {
     }
 
     if (RANKING_METRIC_KEYS.has(key)) {
-      return hasOwnInsightField(summary.rankingValues, key)
+      return summary.rankingValues &&
+        hasOwnInsightField(summary.rankingValues, key)
         ? summary.rankingValues[key]
         : null;
     }

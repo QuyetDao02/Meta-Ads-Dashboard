@@ -746,6 +746,12 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.locator("#columnPreset").selectOption("sales");
     alphaCells = await alphaRow.locator("td").allTextContents();
     assert.equal(alphaCells[6].trim(), "2,4", "raw_insights ROAS must retain the first available source value after compaction");
+    const singletonSalesCells = await singletonRow.locator("td").allTextContents();
+    assert.equal(
+      singletonSalesCells[6].trim(),
+      "—",
+      "an object with no ranking data must remain unavailable when its ranking accumulator is not allocated"
+    );
 
     await page.locator("#columnPreset").selectOption("delivery");
     alphaCells = await alphaRow.locator("td").allTextContents();

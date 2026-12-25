@@ -42,7 +42,9 @@ function row(campaign, month, day, duplicate = false) {
       })),
       video_play_actions: [{ action_type: "video_view", value: String((scale * 3) % 1000) }],
       video_p25_watched_actions: [{ action_type: "video_view", value: String((scale * 2) % 800) }],
-      purchase_roas: [{ action_type: "omni_purchase", value: String(1.1 + ((campaign + month) % 17) / 10) }]
+      ...(campaign % 100 === 0 ? {
+        purchase_roas: [{ action_type: "omni_purchase", value: String(1.1 + ((campaign + month) % 17) / 10) }]
+      } : {})
     }
   };
 }
@@ -159,7 +161,7 @@ function createSummaryAggregate(source) {
     frequency: source.frequency, cost_per_thruplay: source.cost_per_thruplay,
     unique_clicks: 0, inline_link_clicks: 0, outbound_clicks: 0,
     actionTotals: Object.create(null), videoTotals: Object.create(null),
-    rankingValues: Object.create(null)
+    rankingValues: null
   };
 }
 
@@ -185,9 +187,10 @@ function addSummaryRow(target, source) {
     for (const value of values) total += Number(value?.value) || 0;
     target.videoTotals[key] = total;
   }
-  if (!Object.hasOwn(target.rankingValues, "purchase_roas")) {
+  if (!target.rankingValues || !Object.hasOwn(target.rankingValues, "purchase_roas")) {
     const candidate = source.purchase_roas ?? source.raw_insights?.purchase_roas;
     if (candidate !== undefined && candidate !== null) {
+      if (!target.rankingValues) target.rankingValues = Object.create(null);
       target.rankingValues.purchase_roas = Array.isArray(candidate) ? (candidate[0]?.value ?? null) : candidate;
     }
   }
@@ -202,8 +205,11 @@ function mergeSummary(target, source) {
     const previous = Object.hasOwn(target.videoTotals, key) ? target.videoTotals[key] : 0;
     target.videoTotals[key] = previous + source.videoTotals[key];
   }
-  for (const key of Object.keys(source.rankingValues)) {
-    if (!Object.hasOwn(target.rankingValues, key)) target.rankingValues[key] = source.rankingValues[key];
+  if (source.rankingValues) {
+    if (!target.rankingValues) target.rankingValues = Object.create(null);
+    for (const key of Object.keys(source.rankingValues)) {
+      if (!Object.hasOwn(target.rankingValues, key)) target.rankingValues[key] = source.rankingValues[key];
+    }
   }
 }
 
@@ -219,7 +225,7 @@ function snapshotSummary(item) {
     actionFound: Object.keys(item.actionTotals).sort(),
     videoTotals: Object.fromEntries(Object.entries(item.videoTotals).sort()),
     videoFound: Object.keys(item.videoTotals).sort(),
-    rankingValues: Object.fromEntries(Object.entries(item.rankingValues).sort())
+    rankingValues: Object.fromEntries(Object.entries(item.rankingValues || {}).sort())
   };
 }
 
@@ -284,6 +290,9 @@ function measure(mode) {
     payloadRows: MONTHS * (CAMPAIGNS + 4),
     stateRows: result.stateRows.length,
     objectCount: result.aggregates.length,
+    rankingSummaryObjects: mode === "candidate"
+      ? result.aggregates.filter(item => item.rankingValues !== null).length
+      : null,
     snapshot: snapshot(result, mode)
   };
 }
@@ -312,6 +321,8 @@ if (arg) {
   assert.equal(candidate.stateRows, 0);
   assert.equal(reference.objectCount, 10001);
   assert.equal(candidate.objectCount, 10001);
+  assert.equal(candidate.rankingSummaryObjects, 101,
+    "only campaigns with actual ranking values should allocate ranking maps");
   assert.equal(reference.cacheFiles, candidate.cacheFiles);
   assert.equal(reference.cacheRows, candidate.cacheRows);
   const reduction = (1 - candidate.retained / reference.retained) * 100;
