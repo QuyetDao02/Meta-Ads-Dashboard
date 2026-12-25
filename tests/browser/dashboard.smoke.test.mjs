@@ -768,6 +768,43 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       new RegExp(`Trang 2\\/${expectedPages}`)
     );
 
+    // Broad search: count 10,000 matches, but retain/render only the 50 rows
+    // belonging to the visible page.
+    const multiMatchSearchRenderMs = await page.locator("#tableSearch").evaluate(input => {
+      const started = performance.now();
+      input.value = "Campaign Extra";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return performance.now() - started;
+    });
+    assert.equal(
+      await page.locator("#rowCount").textContent(),
+      "10.000 đối tượng quảng cáo (đã cộng dồn theo ID)"
+    );
+    assert.equal(
+      (await page.locator("#pageInfo").textContent()).trim(),
+      "Trang 1/200 · Hiển thị 50/10.000"
+    );
+    let matchingPageIds = await page.locator(
+      "#dataTable button[data-action='open-campaign']"
+    ).evaluateAll(buttons => buttons.map(button => button.dataset.id));
+    assert.equal(matchingPageIds.length, 50);
+    assert.equal(matchingPageIds[0], "cmp-extra-01");
+    assert.equal(matchingPageIds[49], "cmp-extra-50");
+
+    await page.locator("#nextPage").click();
+    assert.equal(
+      (await page.locator("#pageInfo").textContent()).trim(),
+      "Trang 2/200 · Hiển thị 50/10.000"
+    );
+    matchingPageIds = await page.locator(
+      "#dataTable button[data-action='open-campaign']"
+    ).evaluateAll(buttons => buttons.map(button => button.dataset.id));
+    assert.equal(matchingPageIds[0], "cmp-extra-51");
+    assert.equal(matchingPageIds[49], "cmp-extra-100");
+    console.log(
+      `[manager-search-many-perf] matches=10000 visible=50 render_ms=${multiMatchSearchRenderMs.toFixed(1)}`
+    );
+
     await page.locator("#tableSearch").fill("Campaign Alpha");
     const campaignButton = page.locator(
       "#dataTable [data-action='open-campaign']"

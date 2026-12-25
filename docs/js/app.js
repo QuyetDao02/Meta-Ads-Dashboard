@@ -25,7 +25,7 @@
   const state = {
     accounts: [],
     rows: [],
-    filteredRows: [],
+    filteredRowCount: 0,
     dashboardMetrics: null,
     managerAggregates: null,
     managerMetrics: null,
@@ -1831,7 +1831,7 @@ function renderCalendar() {
     // Release the previous view's detailed source rows before the next
     // account/range load starts. The Manager view rebuilds its aggregates.
     state.rows = [];
-    state.filteredRows = [];
+    state.filteredRowCount = 0;
     state.dashboardMetrics = null;
     state.managerAggregates = null;
     state.managerMetrics = null;
@@ -2079,7 +2079,7 @@ function renderCalendar() {
         state.dashboardMetrics = null;
         state.managerAggregates = null;
         state.managerMetrics = null;
-        state.filteredRows = [];
+        state.filteredRowCount = 0;
         state.reach = null;
         state.reachError = error.message;
 
@@ -3453,37 +3453,61 @@ function renderCalendar() {
     return value;
   }
 
-  function renderTable(filteredRows = null) {
+  function renderTable() {
     const query = $("tableSearch")
       .value
       .trim()
       .toLocaleLowerCase("vi");
 
-    // Reuse rows already filtered by renderDashboard when available.
-    // Standalone table refreshes still apply the account filter safely.
-    // state.rows is account-scoped in loadRows(); avoid rebuilding the
-    // active-account Set and scanning every source row a second time.
+    // loadRows() already scopes state.rows to the active account(s). Keep the
+    // cached aggregate source intact and avoid constructing a full filtered
+    // array for searches that may match thousands of objects.
     const sourceRows = aggregateByObject(state.rows);
+    const requestedPage = Math.max(1, state.page || 1);
+    let rowCount = 0;
+    let visible = [];
+    let pages = 1;
 
-    // When search is empty, use the cached aggregate array directly instead
-    // of allocating a same-size filtered copy on every table render.
-    const rows = query
-      ? sourceRows.filter(row =>
-          getTableSearchValue(row, state.level).includes(query)
-        )
-      : sourceRows;
+    if (!query) {
+      rowCount = sourceRows.length;
+      pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+      state.page = Math.min(requestedPage, pages);
 
-    state.filteredRows = rows;
+      const start = (state.page - 1) * PAGE_SIZE;
+      const end = Math.min(start + PAGE_SIZE, rowCount);
+      for (let index = start; index < end; index++) {
+        visible.push(sourceRows[index]);
+      }
+    } else {
+      const requestedStart = (requestedPage - 1) * PAGE_SIZE;
+      for (const row of sourceRows) {
+        if (!getTableSearchValue(row, state.level).includes(query)) continue;
+        if (rowCount >= requestedStart && visible.length < PAGE_SIZE) {
+          visible.push(row);
+        }
+        rowCount++;
+      }
 
-    const pages = Math.max(
-      1,
-      Math.ceil(rows.length / PAGE_SIZE)
-    );
+      pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+      state.page = Math.min(requestedPage, pages);
 
-    state.page = Math.min(state.page, pages);
+      // Only an invalidated page needs a second scan after the page clamp.
+      // Normal searches retain no more than PAGE_SIZE matching row references.
+      if (state.page !== requestedPage) {
+        visible = [];
+        const clampedStart = (state.page - 1) * PAGE_SIZE;
+        let matched = 0;
+        for (const row of sourceRows) {
+          if (!getTableSearchValue(row, state.level).includes(query)) continue;
+          if (matched >= clampedStart && visible.length < PAGE_SIZE) {
+            visible.push(row);
+          }
+          matched++;
+        }
+      }
+    }
 
-    const start = (state.page - 1) * PAGE_SIZE;
-    const visible = rows.slice(start, start + PAGE_SIZE);
+    state.filteredRowCount = rowCount;
 
     const activePreset = $("columnPreset")?.value || "performance";
     const customPreset = readCustomPresets().find(x => x.id === activePreset);
@@ -3760,11 +3784,11 @@ function renderCalendar() {
     };
 
     $("rowCount").textContent =
-      `${fmtNumber(rows.length)} đối tượng quảng cáo ` +
+      `${fmtNumber(rowCount)} đối tượng quảng cáo ` +
       "(đã cộng dồn theo ID)";
 
     $("pageInfo").textContent =
-      `Trang ${state.page}/${pages} · Hiển thị ${visible.length}/${rows.length}`;
+      `Trang ${state.page}/${pages} · Hiển thị ${visible.length}/${rowCount}`;
 
     $("prevPage").disabled = state.page <= 1;
     $("nextPage").disabled = state.page >= pages;
@@ -4202,7 +4226,7 @@ function renderCalendar() {
   $("nextPage").addEventListener("click", () => {
     const pages = Math.max(
       1,
-      Math.ceil(state.filteredRows.length / PAGE_SIZE)
+      Math.ceil(state.filteredRowCount / PAGE_SIZE)
     );
 
     if (state.page < pages) {
