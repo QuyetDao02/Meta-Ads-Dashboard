@@ -1960,6 +1960,13 @@ function renderCalendar() {
       value: null
     };
 
+    // A genuinely new selection no longer needs the previous Chart.js
+    // instances or their date-series arrays. Keep charts intact on the
+    // same-selection summary fast path above.
+    destroyCharts();
+    const spendChartHost = $("spendCharts");
+    if (spendChartHost) spendChartHost.replaceChildren();
+
     state.loading = true;
 
     $("refreshBtn").disabled = true;
