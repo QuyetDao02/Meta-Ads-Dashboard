@@ -178,9 +178,10 @@ for (let iteration = 0; iteration < 5; iteration++) {
 
   const indexedStart = performance.now();
   const built = createIndex(rows, ACCOUNT_ID);
+  indexedVisits += built.visited;
   const indexed = queries.map(query => {
     const result = indexedScan(rows, built.index, query);
-    indexedVisits += built.visited + result.visited;
+    indexedVisits += result.visited;
     return result.result;
   });
   indexedTimes.push(performance.now() - indexedStart);
