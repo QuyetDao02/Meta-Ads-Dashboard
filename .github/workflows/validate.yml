@@ -79,6 +79,9 @@ jobs:
       - name: Benchmark Ads Manager 365-day row retention (120,060 rows)
         run: node --expose-gc tests/benchmarks/manager_row_retention.mjs
 
+      - name: Benchmark Ads Manager sparse video metric accumulators (10,001 objects × 12 months)
+        run: node --expose-gc tests/benchmarks/manager_video_accumulator.mjs
+
       - name: Benchmark monthly JSON row compaction (120,060 rows)
         run: node tests/benchmarks/insight_row_compaction.mjs
 

@@ -2943,17 +2943,14 @@ function renderCalendar() {
   }
 
   function createManagerMetricAccumulator() {
-    // Every video metric keeps the same zero/present semantics as the legacy
-    // source-row path, but its key is allocated only once per object/month.
-    const videoTotals = Object.create(null);
-    for (const key of VIDEO_METRIC_KEYS) videoTotals[key] = 0;
-
     return {
       unique_clicks: 0,
       inline_link_clicks: 0,
       outbound_clicks: 0,
       actionTotals: Object.create(null),
-      videoTotals,
+      // Video arrays are sparse in Meta responses. Allocate this map only
+      // when a source row actually contains at least one video value.
+      videoTotals: null,
       rankingValues: Object.create(null)
     };
   }
@@ -3046,15 +3043,19 @@ function renderCalendar() {
       }
     }
 
+    let videoTotals = summary.videoTotals;
     for (const key of VIDEO_METRIC_KEYS) {
       const values = row.raw_insights?.[key] || row[key] || [];
       if (!Array.isArray(values) || values.length === 0) continue;
 
-      let total = summary.videoTotals[key];
+      if (!videoTotals) {
+        videoTotals = summary.videoTotals = Object.create(null);
+      }
+      let total = videoTotals[key] || 0;
       for (const value of values) {
         total += Number(value?.value) || 0;
       }
-      summary.videoTotals[key] = total;
+      videoTotals[key] = total;
     }
 
     for (const key of RANKING_METRIC_KEYS) {
@@ -3117,8 +3118,15 @@ function renderCalendar() {
       target.actionTotals[key] =
         (target.actionTotals[key] || 0) + source.actionTotals[key];
     }
-    for (const key of VIDEO_METRIC_KEYS) {
-      target.videoTotals[key] += source.videoTotals[key];
+    if (source.videoTotals) {
+      let targetVideoTotals = target.videoTotals;
+      if (!targetVideoTotals) {
+        targetVideoTotals = target.videoTotals = Object.create(null);
+      }
+      for (const key of Object.keys(source.videoTotals)) {
+        targetVideoTotals[key] =
+          (targetVideoTotals[key] || 0) + source.videoTotals[key];
+      }
     }
     for (const key of Object.keys(source.rankingValues)) {
       if (!hasOwnInsightField(target.rankingValues, key)) {
@@ -3261,8 +3269,10 @@ function renderCalendar() {
     }
 
     if (key.startsWith("video_")) {
-      return hasOwnInsightField(summary.videoTotals, key)
-        ? (summary.videoTotals[key] || 0)
+      // Supported video columns historically show 0 even when Meta returns
+      // no array. Keep that UI contract with a lazy accumulator map.
+      return VIDEO_METRIC_KEYS.has(key)
+        ? (summary.videoTotals?.[key] || 0)
         : null;
     }
 
