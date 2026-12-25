@@ -2873,6 +2873,15 @@ function renderCalendar() {
 
   function tableMetricValue(row, key) {
     if (!row || typeof row !== "object") return null;
+
+    // Normal Ads Manager rows already carry compact, pre-aggregated metrics.
+    // Their lookups are O(1), so a per-row Map only adds retained allocations
+    // as users visit more pages or switch presets. Keep memoization for legacy
+    // rows whose metric values still need to be derived from source records.
+    if (row._managerMetricAccumulator) {
+      return computeManagerAggregateMetric(row, key);
+    }
+
     let cached = tableMetricCache.get(row);
     if (!cached) {
       cached = new Map();

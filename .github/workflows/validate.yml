@@ -93,6 +93,8 @@ jobs:
 
       - name: Benchmark Ads Manager filtered page retention (10,001 matching objects)
         run: node tests/benchmarks/manager_search_page.mjs
+      - name: Benchmark Ads Manager direct metric lookup (10,001 objects)
+        run: node tests/benchmarks/manager_metric_lookup.mjs
 
       - name: Benchmark monthly JSON row compaction (120,060 rows)
         run: node tests/benchmarks/insight_row_compaction.mjs
