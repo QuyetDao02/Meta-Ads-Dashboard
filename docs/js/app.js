@@ -2821,8 +2821,16 @@ function renderCalendar() {
     if (!row || typeof row !== "object") return row;
 
     const compact = {};
-    for (const key of COMPACT_INSIGHT_SOURCE_FIELDS) {
-      if (hasOwnInsightField(row, key)) compact[key] = row[key];
+    // Parsed JSON rows usually contain far fewer properties than the full
+    // selectable-column whitelist. Visit actual own fields once rather than
+    // performing dozens of hasOwn checks for every 365-day source row.
+    for (const key in row) {
+      if (
+        hasOwnInsightField(row, key) &&
+        COMPACT_INSIGHT_SOURCE_FIELDS.has(key)
+      ) {
+        compact[key] = row[key];
+      }
     }
 
     const rawInsights = row.raw_insights;
@@ -2834,8 +2842,12 @@ function renderCalendar() {
       const compactRawInsights = {};
       let hasCompactRawFields = false;
 
-      for (const key of COMPACT_RAW_INSIGHT_FIELDS) {
-        if (hasOwnInsightField(rawInsights, key)) {
+      // raw_insights is also a JSON object with a sparse set of used fields.
+      for (const key in rawInsights) {
+        if (
+          hasOwnInsightField(rawInsights, key) &&
+          COMPACT_RAW_INSIGHT_FIELDS.has(key)
+        ) {
           compactRawInsights[key] = rawInsights[key];
           hasCompactRawFields = true;
         }
@@ -2965,10 +2977,7 @@ function renderCalendar() {
       typeof actionTotals === "object" &&
       !Array.isArray(actionTotals)
     ) {
-      // Iterating the JSON object's own keys directly avoids allocating a
-      // temporary key array for every source row in a 365-day Manager load.
-      for (const type in actionTotals) {
-        if (!hasOwnInsightField(actionTotals, type)) continue;
+      for (const type of Object.keys(actionTotals)) {
         summary.actionTotals[type] =
           (summary.actionTotals[type] || 0) +
           (Number(actionTotals[type]) || 0);
@@ -3052,18 +3061,14 @@ function renderCalendar() {
     target.unique_clicks += source.unique_clicks;
     target.inline_link_clicks += source.inline_link_clicks;
     target.outbound_clicks += source.outbound_clicks;
-    // Monthly summaries merge once per object. Avoid creating a short
-    // Object.keys() array for every object/month pair.
-    for (const key in source.actionTotals) {
-      if (!hasOwnInsightField(source.actionTotals, key)) continue;
+    for (const key of Object.keys(source.actionTotals)) {
       target.actionTotals[key] =
         (target.actionTotals[key] || 0) + source.actionTotals[key];
     }
     for (const key of VIDEO_METRIC_KEYS) {
       target.videoTotals[key] += source.videoTotals[key];
     }
-    for (const key in source.rankingValues) {
-      if (!hasOwnInsightField(source.rankingValues, key)) continue;
+    for (const key of Object.keys(source.rankingValues)) {
       if (!hasOwnInsightField(target.rankingValues, key)) {
         target.rankingValues[key] = source.rankingValues[key];
       }
