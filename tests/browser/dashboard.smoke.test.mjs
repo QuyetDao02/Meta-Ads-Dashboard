@@ -416,12 +416,36 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
           row.level !== "campaign" || row.campaign_id === selectedCampaignId
         );
     const [year, monthNumber] = month.split("-").map(Number);
+    const lateMetricCampaignId =
+      "cmp-extra-" + String(EXTRA_CAMPAIGNS).padStart(2, "0");
     const data = selectedRows.map(row => {
       const day = Number(String(row.date_start || "").slice(-2)) || 1;
       const dateStart = new Date(Date.UTC(year, monthNumber - 1, day))
         .toISOString()
         .slice(0, 10);
-      return { ...row, date_start: dateStart, date_stop: dateStart };
+      const result = { ...row, date_start: dateStart, date_stop: dateStart };
+
+      if (row.level === "campaign" && row.campaign_id === lateMetricCampaignId) {
+        // This object has no metric maps in January or later months. All three
+        // sparse maps first appear in February and must transfer into the
+        // already-created January aggregate without changing visible values.
+        result.raw_insights = { actions: [] };
+        delete result.action_totals;
+        if (month === "2026-02") {
+          result.action_totals = {
+            post_engagement: 7,
+            post_save: 0
+          };
+          result.raw_insights.video_play_actions = [
+            { action_type: "video_view", value: "9" }
+          ];
+          result.raw_insights.purchase_roas = [
+            { action_type: "omni_purchase", value: "3.3" }
+          ];
+        }
+      }
+
+      return result;
     });
 
     return route.fulfill({
@@ -1436,6 +1460,55 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     yearlyCells = await page.locator("#dataTable tr").first().locator("td").allTextContents();
     assert.equal(yearlyCells[6].trim(), "2,4", "ranking-style ROAS must retain the first available source value across months");
 
+    await page.locator("#columnPreset").selectOption("performance");
+
+    // Exercise the sparse-map adoption path: this campaign has no action,
+    // video or ranking values in January; all three first appear in February.
+    const lateMetricCampaignId =
+      "cmp-extra-" + String(EXTRA_CAMPAIGNS).padStart(2, "0");
+    await page.locator("#tableSearch").fill(
+      "Campaign Extra " + String(EXTRA_CAMPAIGNS).padStart(2, "0")
+    );
+    const lateMetricRow = page.locator(
+      "#dataTable tr:has(button[data-action='open-campaign'][data-id='" +
+      lateMetricCampaignId + "'])"
+    );
+    await lateMetricRow.waitFor();
+
+    const readVisibleMetrics = () => page.locator("#dataTable").evaluate(table => {
+      const headers = [...table.closest("table").querySelectorAll("thead th")]
+        .map(header => header.dataset.columnKey);
+      const cells = [...table.querySelector("tr").cells]
+        .map(cell => cell.textContent.trim());
+      return Object.fromEntries(headers.map((key, index) => [key, cells[index]]));
+    });
+
+    await page.locator("#columnPreset").selectOption("engagement");
+    let lateMetricValues = await readVisibleMetrics();
+    assert.equal(lateMetricValues["action:post_engagement"], "7");
+    assert.equal(
+      lateMetricValues["action:post_save"],
+      "0",
+      "an explicit zero must survive adoption of a later-month action map"
+    );
+
+    await page.locator("#columnPreset").selectOption("video");
+    lateMetricValues = await readVisibleMetrics();
+    assert.equal(
+      lateMetricValues.video_play_actions,
+      "9",
+      "a video map first seen in a later month must be adopted"
+    );
+
+    await page.locator("#columnPreset").selectOption("sales");
+    lateMetricValues = await readVisibleMetrics();
+    assert.equal(
+      lateMetricValues.purchase_roas,
+      "3,3",
+      "the first available ranking map must be adopted without changing ROAS"
+    );
+
+    await page.locator("#tableSearch").fill("");
     await page.locator("#columnPreset").selectOption("performance");
 
     // A saved order is applied while building the table, without moving

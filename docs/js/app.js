@@ -3126,31 +3126,36 @@ function renderCalendar() {
     if (source.actionTotals) {
       let targetActionTotals = target.actionTotals;
       if (!targetActionTotals) {
-        targetActionTotals = target.actionTotals = Object.create(null);
-      }
-      for (const key of Object.keys(source.actionTotals)) {
-        targetActionTotals[key] =
-          (targetActionTotals[key] || 0) + source.actionTotals[key];
+        // The source month is cleared after this merge, so its owned map can
+        // become the destination without allocating and copying a duplicate.
+        target.actionTotals = source.actionTotals;
+      } else {
+        for (const key of Object.keys(source.actionTotals)) {
+          targetActionTotals[key] =
+            (targetActionTotals[key] || 0) + source.actionTotals[key];
+        }
       }
     }
     if (source.videoTotals) {
       let targetVideoTotals = target.videoTotals;
       if (!targetVideoTotals) {
-        targetVideoTotals = target.videoTotals = Object.create(null);
-      }
-      for (const key of Object.keys(source.videoTotals)) {
-        targetVideoTotals[key] =
-          (targetVideoTotals[key] || 0) + source.videoTotals[key];
+        target.videoTotals = source.videoTotals;
+      } else {
+        for (const key of Object.keys(source.videoTotals)) {
+          targetVideoTotals[key] =
+            (targetVideoTotals[key] || 0) + source.videoTotals[key];
+        }
       }
     }
     if (source.rankingValues) {
       let targetRankingValues = target.rankingValues;
       if (!targetRankingValues) {
-        targetRankingValues = target.rankingValues = Object.create(null);
-      }
-      for (const key of Object.keys(source.rankingValues)) {
-        if (!hasOwnInsightField(targetRankingValues, key)) {
-          targetRankingValues[key] = source.rankingValues[key];
+        target.rankingValues = source.rankingValues;
+      } else {
+        for (const key of Object.keys(source.rankingValues)) {
+          if (!hasOwnInsightField(targetRankingValues, key)) {
+            targetRankingValues[key] = source.rankingValues[key];
+          }
         }
       }
     }

@@ -85,6 +85,9 @@ jobs:
       - name: Benchmark Ads Manager sparse action metric accumulators (10,001 objects × 12 months)
         run: node --expose-gc tests/benchmarks/manager_action_accumulator.mjs
 
+      - name: Benchmark Ads Manager sparse metric-map merge (10,001 objects × 12 months)
+        run: node --expose-gc tests/benchmarks/manager_accumulator_merge.mjs
+
       - name: Benchmark Ads Manager filtered page retention (10,001 matching objects)
         run: node tests/benchmarks/manager_search_page.mjs
 
