@@ -154,6 +154,8 @@ const queries = [
     campaignId: "cmp-04242",
     adsetId: "cmp-04242-set-1"
   },
+  { level: "campaign", campaignId: "", adsetId: "" },
+  { level: "adset", campaignId: "cmp-07999", adsetId: "" },
   {
     level: "ad",
     campaignId: "cmp-07999",
@@ -177,10 +179,22 @@ for (let iteration = 0; iteration < 5; iteration++) {
   baselineTimes.push(performance.now() - baselineStart);
 
   const indexedStart = performance.now();
-  const built = createIndex(rows, ACCOUNT_ID);
-  indexedVisits += built.visited;
+  let index = null;
   const indexed = queries.map(query => {
-    const result = indexedScan(rows, built.index, query);
+    // Preserve the unindexed first Campaign load. Build the shared index only
+    // when the first selected child level is requested.
+    if (!index && query.level === "campaign") {
+      const result = fullScan(rows, query);
+      indexedVisits += result.visited;
+      return result.result;
+    }
+
+    if (!index) {
+      const built = createIndex(rows, ACCOUNT_ID);
+      index = built.index;
+      indexedVisits += built.visited;
+    }
+    const result = indexedScan(rows, index, query);
     indexedVisits += result.visited;
     return result.result;
   });
@@ -204,6 +218,9 @@ const reduction = (1 - indexedVisits / baselineVisits) * 100;
 assert.equal(expectedCounts[0], CAMPAIGNS);
 assert.equal(expectedCounts[1], ADSETS_PER_CAMPAIGN);
 assert.equal(expectedCounts[2], ADS_PER_ADSET);
+assert.equal(expectedCounts[3], CAMPAIGNS);
+assert.equal(expectedCounts[4], ADSETS_PER_CAMPAIGN);
+assert.equal(expectedCounts[5], ADS_PER_ADSET);
 assert.ok(indexedVisits < baselineVisits);
 
 console.log(JSON.stringify({

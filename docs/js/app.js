@@ -1752,17 +1752,35 @@ function renderCalendar() {
   // LOAD DATA
   // =====================================
 
-  function prefersDateFirstDedupeIndex(rows, candidateIndexes) {
-    // Candidate indexes already contain only the selected account, level and
-    // hierarchy. Probe that shorter ordered sequence rather than rescanning
-    // unrelated campaign/adset/ad records in the monthly payload.
+  function prefersDateFirstDedupeIndex(
+    rows,
+    accountId,
+    level,
+    candidateIndexes = null
+  ) {
+    // Use the selected hierarchy's shorter row-index list when available.
+    // The first Campaign view retains its existing single full-file pass and
+    // does not pay to construct an index until the user drills down.
     let previousObjectId = "";
     let previousDateStart = "";
     let inspected = 0;
+    const hasCandidates = Array.isArray(candidateIndexes);
+    const candidateCount = hasCandidates
+      ? candidateIndexes.length
+      : rows.length;
 
-    for (const rowIndex of candidateIndexes) {
-      const row = rows[rowIndex];
+    for (let index = 0; index < candidateCount; index++) {
+      const row = rows[
+        hasCandidates ? candidateIndexes[index] : index
+      ];
       if (!row || typeof row !== "object" || !row.date_start) continue;
+      if (
+        !hasCandidates &&
+        (
+          row.level !== level ||
+          getRowAccountId(row) !== accountId
+        )
+      ) continue;
 
       const objectId = getObjectId(row);
       const dateStart = String(row.date_start || "").trim();
@@ -2005,25 +2023,41 @@ function renderCalendar() {
           // Each file contains one account and one insight level. Select the
           // outer Map key from a short prefix so date-major files allocate
           // maps per date, while object-major files retain maps per object.
-          const hierarchyIndex = getManagerHierarchyIndex(
-            data,
-            jobAccountId,
-            loadedMonth.cacheEntry
-          );
-          const candidateIndexes = getManagerCandidateRowIndexes(
-            hierarchyIndex,
-            loadLevel,
-            state.selectedCampaignId || "",
-            state.selectedAdsetId || ""
-          );
+          // Do not construct the row-index on the initial Campaign view.
+          // Build it lazily when drilling into a selected Campaign/Ad Set, then
+          // reuse it for subsequent hierarchy changes while this month is cached.
+          const hierarchyIndex = loadedMonth.cacheEntry?.managerHierarchyIndex ||
+            (loadLevel !== "campaign"
+              ? getManagerHierarchyIndex(
+                  data,
+                  jobAccountId,
+                  loadedMonth.cacheEntry
+                )
+              : null);
+          const candidateIndexes = hierarchyIndex
+            ? getManagerCandidateRowIndexes(
+                hierarchyIndex,
+                loadLevel,
+                state.selectedCampaignId || "",
+                state.selectedAdsetId || ""
+              )
+            : null;
           const dateFirstDedupe = prefersDateFirstDedupeIndex(
             data,
+            jobAccountId,
+            loadLevel,
             candidateIndexes
           );
           const jobDedupeIndex = new Map();
           const jobRows = [];
+          const candidateCount = candidateIndexes
+            ? candidateIndexes.length
+            : data.length;
 
-          for (const rowIndex of candidateIndexes) {
+          for (let candidatePosition = 0; candidatePosition < candidateCount; candidatePosition++) {
+            const rowIndex = candidateIndexes
+              ? candidateIndexes[candidatePosition]
+              : candidatePosition;
             const row = data[rowIndex];
             if (!row || typeof row !== "object") continue;
 
