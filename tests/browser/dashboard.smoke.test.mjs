@@ -954,6 +954,57 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       document.querySelector("#reachKpi")?.textContent === "77"
     );
 
+    // Switching to a different Campaign must release the previous Campaign's
+    // child indexes while retaining the account/month payloads. Re-opening
+    // Campaign Alpha rebuilds only its scoped index and keeps navigation exact.
+    const monthlyRequestsBeforeCampaignSwitch = [
+      ...monthlyFileRequests.entries()
+    ];
+    await page.locator("#hierarchyBreadcrumb [data-level='campaign']").click();
+    await page.waitForSelector("#dataTable [data-action='open-campaign']");
+    await page.locator("#tableSearch").fill("Campaign Extra 01");
+    const alternateCampaign = page.locator(
+      "#dataTable [data-action='open-campaign']"
+    ).filter({ hasText: "Campaign Extra 01" });
+    await alternateCampaign.waitFor();
+    await alternateCampaign.click();
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    assert.equal(
+      await page.locator("#dataTable [data-action='open-adset']").count(),
+      0,
+      "the alternate campaign fixture intentionally has no child ad sets"
+    );
+
+    await page.locator("#hierarchyBreadcrumb [data-level='campaign']").click();
+    await page.waitForSelector("#dataTable [data-action='open-campaign']");
+    await page.locator("#tableSearch").fill("");
+    const reopenedCampaign = page.locator(
+      "#dataTable [data-action='open-campaign']"
+    ).filter({ hasText: "Campaign Alpha" });
+    await reopenedCampaign.waitFor();
+    await reopenedCampaign.click();
+    await page.waitForSelector("#dataTable [data-action='open-adset']");
+    assert.equal(
+      await page.locator("#dataTable [data-action='open-adset']").count(),
+      2,
+      "reopening a previously visited Campaign must rebuild its released child index"
+    );
+    await page.locator("#dataTable [data-action='open-adset']")
+      .filter({ hasText: "Alpha Adset" }).click();
+    await page.waitForSelector("#dataTable [data-action='open-ad']");
+    assert.equal(
+      await page.locator("#dataTable [data-action='open-ad']").count(),
+      1,
+      "the rebuilt index must still return only ads for the selected Ad Set"
+    );
+    assert.deepEqual(
+      [...monthlyFileRequests.entries()],
+      monthlyRequestsBeforeCampaignSwitch,
+      "switching Campaigns must release only index references, not refetch cached monthly payloads"
+    );
+
     await page.locator("#dataTable [data-action='open-ad']").click();
     await page.waitForSelector("#adCreativeModal:not(.hidden)");
     await page.waitForSelector("#creativeModalBody .creative-copy");

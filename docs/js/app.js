@@ -1811,6 +1811,7 @@ function renderCalendar() {
   // index during the initial Campaign table load.
   function createManagerChildIndex(rows, accountId, campaignId) {
     const index = {
+      accountId,
       campaignId,
       adsetRows: [],
       adsByAdset: new Map()
@@ -1847,13 +1848,32 @@ function renderCalendar() {
     return index;
   }
 
+  // Keep cached child indexes aligned with the current Manager selection.
+  // Monthly payloads remain cached, but indexes for other campaigns/accounts
+  // are released immediately when the user opens a different Campaign.
+  function clearManagerChildIndexesExcept(accountId, campaignId) {
+    const selectedAccountId = normalizeAccountId(accountId);
+    for (const entry of state.cache.values()) {
+      const index = entry.managerChildIndex;
+      if (
+        index &&
+        (index.accountId !== selectedAccountId || index.campaignId !== campaignId)
+      ) {
+        entry.managerChildIndex = null;
+      }
+    }
+  }
+
   function getManagerChildIndex(
     rows,
     accountId,
     campaignId,
     cacheEntry
   ) {
-    if (cacheEntry?.managerChildIndex?.campaignId === campaignId) {
+    if (
+      cacheEntry?.managerChildIndex?.accountId === accountId &&
+      cacheEntry.managerChildIndex.campaignId === campaignId
+    ) {
       return cacheEntry.managerChildIndex;
     }
 
@@ -4035,6 +4055,12 @@ function renderCalendar() {
 
     const campaignId = button.dataset.id;
     if (!campaignId) return;
+
+    const activeAccount = getActiveAccounts()[0];
+    const accountId = normalizeAccountId(
+      activeAccount?.account_id || state.selectedManagerAccountId
+    );
+    clearManagerChildIndexesExcept(accountId, campaignId);
 
     state.selectedCampaignId = campaignId;
     state.selectedCampaignName = button.dataset.name || "";
