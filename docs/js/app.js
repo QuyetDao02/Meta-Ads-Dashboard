@@ -1634,8 +1634,13 @@ function renderCalendar() {
       }
 
       entry.resolved = true;
-      state.cacheRowCount += entry.rowCount;
-      trimAccountMonthCache();
+      // A force Refresh may have cleared or replaced this in-flight entry.
+      // Its rows still satisfy existing waiters, but only the current cache
+      // owner may change the shared row budget or trigger LRU eviction.
+      if (state.cache.get(key) === entry) {
+        state.cacheRowCount += entry.rowCount;
+        trimAccountMonthCache();
+      }
       return rows;
     }).catch(error => {
       if (state.cache.get(key) === entry) {

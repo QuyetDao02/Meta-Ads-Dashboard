@@ -693,6 +693,26 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       "the new date selection must render while old file requests remain pending"
     );
 
+    // Refresh while the superseded 2027 responses are still in flight.
+    // Refresh clears the cache and requests a fresh copy of the current 2029
+    // selection. When the old 2027 payloads later resolve, they must not add
+    // their row counts to the new cache's 100,000-row budget.
+    const refreshMonthKey = "123456/2029-01";
+    const refreshMonthRequestsBefore = monthlyFileRequests.get(refreshMonthKey) || 0;
+    const refreshedMonthResponse = page.waitForResponse(response =>
+      new URL(response.url()).pathname.endsWith("/ads/123456/2029-01.json")
+    );
+    await page.locator("#refreshBtn").click();
+    await refreshedMonthResponse;
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    assert.equal(
+      monthlyFileRequests.get(refreshMonthKey),
+      refreshMonthRequestsBefore + 1,
+      "Refresh must fetch the selected month again even when its previous load completed"
+    );
+
     releaseHeldMonthlyResponses.splice(0).forEach(resolve => resolve());
     await page.waitForLoadState("networkidle");
     assert.equal(
@@ -704,6 +724,73 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       await page.locator("#impressionsKpi").textContent(),
       expectedImpressionsLabel,
       "completion of stale requests must not overwrite the newer dashboard"
+    );
+
+    // The held 2027 requests now resolve with large payloads, but they no
+    // longer belong to state.cache. A fresh 12-month load should therefore
+    // retain its recent months under the true 100,000-row budget. June is
+    // expected to remain cached after the year load and must not be fetched
+    // again when revisited; orphaned row-count accounting would evict it.
+    const juneCacheKey = "123456/2026-06";
+    const juneRequestsBeforeYearLoad = monthlyFileRequests.get(juneCacheKey) || 0;
+    await page.locator("#dateFrom").evaluate(element => {
+      element.value = "2026-01-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#dateTo").evaluate(element => {
+      element.value = "2026-12-31";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#applyBtn").click();
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    assert.equal(await page.locator("#resultsKpi").textContent(), "288");
+    assert.equal(await page.locator("#leadKpi").textContent(), "156");
+    assert.equal(
+      monthlyFileRequests.get(juneCacheKey),
+      juneRequestsBeforeYearLoad + 1,
+      "the June payload should be loaded once in the 12-month cache fill"
+    );
+
+    await page.locator("#dateFrom").evaluate(element => {
+      element.value = "2026-06-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#dateTo").evaluate(element => {
+      element.value = "2026-06-02";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#applyBtn").click();
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    assert.equal(
+      monthlyFileRequests.get(juneCacheKey),
+      juneRequestsBeforeYearLoad + 1,
+      "a June month retained within the LRU budget must be reused without a refetch"
+    );
+
+    // Restore the original fixture-backed dates expected by the later
+    // Campaign/Ad Set/Ad browser assertions.
+    const decemberCacheKey = "123456/2026-12";
+    const decemberRequestsBeforeRestore = monthlyFileRequests.get(decemberCacheKey) || 0;
+    await page.locator("#dateFrom").evaluate(element => {
+      element.value = "2026-12-01";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#dateTo").evaluate(element => {
+      element.value = "2026-12-02";
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#applyBtn").click();
+    await page.waitForFunction(() =>
+      document.querySelector("#loading")?.classList.contains("hidden")
+    );
+    assert.equal(
+      monthlyFileRequests.get(decemberCacheKey),
+      decemberRequestsBeforeRestore,
+      "the most recent December payload must remain available after the cache-budget test"
     );
 
     const aggregationStarted = performance.now();
