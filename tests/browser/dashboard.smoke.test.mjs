@@ -357,9 +357,6 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
   let heldMonthlyResponses = 0;
   let staleBatchMonthlyRequests = 0;
   const releaseHeldMonthlyResponses = [];
-  let holdFreshSelectionResponses = false;
-  let heldFreshSelectionResponses = 0;
-  const releaseFreshSelectionResponses = [];
   let reachPage = null;
   let holdStaleReachResponses = false;
   let heldReachResponses = 0;
@@ -415,10 +412,6 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     if (holdMonthlyResponses) {
       heldMonthlyResponses++;
       await new Promise(resolve => releaseHeldMonthlyResponses.push(resolve));
-    }
-    if (holdFreshSelectionResponses && month === "2029-01") {
-      heldFreshSelectionResponses++;
-      await new Promise(resolve => releaseFreshSelectionResponses.push(resolve));
     }
     const sourceData = accountRows[accountId];
     if (!sourceData) {
@@ -633,6 +626,10 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       live: window.__chartLiveCount,
       destroyed: window.__chartDestroyCount
     }));
+    assert.ok(
+      chartStateBeforeSameSelection.live > 0,
+      "the completed Dashboard selection must have live chart instances"
+    );
     const sameSelectionReachResponse = page.waitForResponse(response =>
       response.url().includes("meta-ads-reach-api.quyetdao02.workers.dev/api/reach")
     );
@@ -681,6 +678,13 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       element.value = "2027-12-31";
       element.dispatchEvent(new Event("change", { bubbles: true }));
     });
+    // Capture live charts immediately before the new 2027 selection starts.
+    // loadRows must release them while its first monthly files remain pending.
+    const chartsBeforeNewSelection = await page.evaluate(() => ({
+      live: window.__chartLiveCount,
+      destroyed: window.__chartDestroyCount
+    }));
+    assert.ok(chartsBeforeNewSelection.live > 0);
     await page.locator("#applyBtn").click();
 
     await new Promise((resolve, reject) => {
@@ -699,11 +703,25 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     assert.equal(heldMonthlyResponses, 8);
     assert.equal(staleBatchMonthlyRequests, 8);
 
+    // The 2027 response is still pending. Its newer selection should already
+    // have destroyed every old Dashboard chart and released the chart data.
+    const chartsDuringNewSelection = await page.evaluate(() => ({
+      live: window.__chartLiveCount,
+      destroyed: window.__chartDestroyCount
+    }));
+    assert.equal(
+      chartsDuringNewSelection.live,
+      0,
+      "old chart instances must be released before the new selection finishes loading"
+    );
+    assert.ok(
+      chartsDuringNewSelection.destroyed >=
+        chartsBeforeNewSelection.destroyed + chartsBeforeNewSelection.live,
+      "every chart from the previous selection must be destroyed immediately"
+    );
+
     monthlyFixtureMode = "large";
     holdMonthlyResponses = false;
-    holdFreshSelectionResponses = true;
-    heldFreshSelectionResponses = 0;
-    releaseFreshSelectionResponses.length = 0;
     await page.locator("#dateFrom").evaluate(element => {
       element.value = "2029-01-01";
       element.dispatchEvent(new Event("change", { bubbles: true }));
@@ -714,38 +732,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     });
     // Use a fresh month so this selection exercises the normal Apply path
     // without reusing the small-fixture month cached by the previous scenario.
-    const chartsBeforeNewSelection = await page.evaluate(() => ({
-      live: window.__chartLiveCount,
-      destroyed: window.__chartDestroyCount
-    }));
-    assert.ok(chartsBeforeNewSelection.live > 0, "the previous Dashboard selection must have live charts");
     await page.locator("#applyBtn").click();
-    await new Promise((resolve, reject) => {
-      const startedAt = Date.now();
-      const poll = () => {
-        if (heldFreshSelectionResponses >= 1) return resolve();
-        if (Date.now() - startedAt > 5000) {
-          return reject(new Error("Expected the fresh 2029 month response to be held"));
-        }
-        setTimeout(poll, 10);
-      };
-      poll();
-    });
-
-    // The new selection is still waiting for its monthly payload. Chart
-    // instances and their old date-series data must already be released.
-    const chartsDuringNewSelection = await page.evaluate(() => ({
-      live: window.__chartLiveCount,
-      destroyed: window.__chartDestroyCount
-    }));
-    assert.equal(chartsDuringNewSelection.live, 0, "old chart instances must be released before the new month finishes loading");
-    assert.ok(
-      chartsDuringNewSelection.destroyed >= chartsBeforeNewSelection.destroyed + chartsBeforeNewSelection.live,
-      "every chart from the previous selection must be destroyed immediately"
-    );
-
-    releaseFreshSelectionResponses.splice(0).forEach(resolve => resolve());
-    holdFreshSelectionResponses = false;
     // Cached month responses can finish before Playwright observes the brief
     // loading-panel transition. Wait for the new data, not the transient spinner.
     await page.waitForFunction(expected =>
