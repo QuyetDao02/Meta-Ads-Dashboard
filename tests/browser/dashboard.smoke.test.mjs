@@ -1475,35 +1475,27 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     );
     await lateMetricRow.waitFor();
 
-    const readVisibleMetrics = () => page.locator("#dataTable").evaluate(table => {
-      const headers = [...table.closest("table").querySelectorAll("thead th")]
-        .map(header => header.dataset.columnKey);
-      const cells = [...table.querySelector("tr").cells]
-        .map(cell => cell.textContent.trim());
-      return Object.fromEntries(headers.map((key, index) => [key, cells[index]]));
-    });
-
     await page.locator("#columnPreset").selectOption("engagement");
-    let lateMetricValues = await readVisibleMetrics();
-    assert.equal(lateMetricValues["action:post_engagement"], "7");
+    let lateMetricCells = await lateMetricRow.locator("td").allTextContents();
+    assert.equal(lateMetricCells[3].trim(), "7");
     assert.equal(
-      lateMetricValues["action:post_save"],
+      lateMetricCells[7].trim(),
       "0",
       "an explicit zero must survive adoption of a later-month action map"
     );
 
     await page.locator("#columnPreset").selectOption("video");
-    lateMetricValues = await readVisibleMetrics();
+    lateMetricCells = await lateMetricRow.locator("td").allTextContents();
     assert.equal(
-      lateMetricValues.video_play_actions,
+      lateMetricCells[3].trim(),
       "9",
       "a video map first seen in a later month must be adopted"
     );
 
     await page.locator("#columnPreset").selectOption("sales");
-    lateMetricValues = await readVisibleMetrics();
+    lateMetricCells = await lateMetricRow.locator("td").allTextContents();
     assert.equal(
-      lateMetricValues.purchase_roas,
+      lateMetricCells[6].trim(),
       "3,3",
       "the first available ranking map must be adopted without changing ROAS"
     );
