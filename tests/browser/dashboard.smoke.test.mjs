@@ -267,7 +267,9 @@ const accountRows = {
         messaging_conversation_started_7d: 20,
         lead: 10,
         // Deliberately differ from raw actions to verify Manager's normalized fast path.
-        post_engagement: 40
+        post_engagement: 40,
+        // Explicit zero must remain present when merged with legacy rows.
+        post_save: 0
       },
       inlineLinkClicks: 10,
       outboundClicks: 5,
@@ -719,6 +721,12 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       "Manager must sum normalized action_totals and fall back to raw actions for legacy monthly rows"
     );
 
+    assert.equal(
+      alphaCells[7].trim(),
+      "0",
+      "an explicitly present zero action total must remain distinguishable from a missing action"
+    );
+
     await page.locator("#columnPreset").selectOption("video");
     alphaCells = await alphaRow.locator("td").allTextContents();
     assert.equal(alphaCells[3].trim(), "300", "multi-day video actions must sum source rows");
@@ -726,6 +734,14 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     const singletonRow = page.locator('#dataTable tr:has(button[data-id="cmp-extra-01"])');
     alphaCells = await singletonRow.locator("td").allTextContents();
     assert.equal(alphaCells[3].trim(), "4", "single-row video metrics must resolve the compact source row");
+
+    await page.locator("#columnPreset").selectOption("engagement");
+    const singletonActionCells = await singletonRow.locator("td").allTextContents();
+    assert.equal(
+      singletonActionCells[7].trim(),
+      "—",
+      "an action absent from every source row must remain unavailable rather than becoming zero"
+    );
 
     await page.locator("#columnPreset").selectOption("sales");
     alphaCells = await alphaRow.locator("td").allTextContents();

@@ -2947,9 +2947,9 @@ function renderCalendar() {
       unique_clicks: 0,
       inline_link_clicks: 0,
       outbound_clicks: 0,
-      actionTotals: Object.create(null),
-      // Video arrays are sparse in Meta responses. Allocate this map only
-      // when a source row actually contains at least one video value.
+      // Action and video arrays are sparse. Allocate their maps only when a
+      // source row carries values for the corresponding custom columns.
+      actionTotals: null,
       videoTotals: null,
       rankingValues: Object.create(null)
     };
@@ -3021,14 +3021,18 @@ function renderCalendar() {
     // compact aggregate for custom action columns; older monthly records keep
     // the raw-actions fallback until they are refreshed by the backend.
     const actionTotals = row.action_totals;
+    let accumulatedActions = summary.actionTotals;
     if (
       actionTotals &&
       typeof actionTotals === "object" &&
       !Array.isArray(actionTotals)
     ) {
       for (const type of Object.keys(actionTotals)) {
-        summary.actionTotals[type] =
-          (summary.actionTotals[type] || 0) +
+        if (!accumulatedActions) {
+          accumulatedActions = summary.actionTotals = Object.create(null);
+        }
+        accumulatedActions[type] =
+          (accumulatedActions[type] || 0) +
           (Number(actionTotals[type]) || 0);
       }
     } else {
@@ -3036,9 +3040,12 @@ function renderCalendar() {
       if (Array.isArray(actions)) {
         for (const action of actions) {
           if (!action || action.action_type == null) continue;
+          if (!accumulatedActions) {
+            accumulatedActions = summary.actionTotals = Object.create(null);
+          }
           const type = String(action.action_type);
-          summary.actionTotals[type] =
-            (summary.actionTotals[type] || 0) + (Number(action.value) || 0);
+          accumulatedActions[type] =
+            (accumulatedActions[type] || 0) + (Number(action.value) || 0);
         }
       }
     }
@@ -3114,9 +3121,15 @@ function renderCalendar() {
     target.unique_clicks += source.unique_clicks;
     target.inline_link_clicks += source.inline_link_clicks;
     target.outbound_clicks += source.outbound_clicks;
-    for (const key of Object.keys(source.actionTotals)) {
-      target.actionTotals[key] =
-        (target.actionTotals[key] || 0) + source.actionTotals[key];
+    if (source.actionTotals) {
+      let targetActionTotals = target.actionTotals;
+      if (!targetActionTotals) {
+        targetActionTotals = target.actionTotals = Object.create(null);
+      }
+      for (const key of Object.keys(source.actionTotals)) {
+        targetActionTotals[key] =
+          (targetActionTotals[key] || 0) + source.actionTotals[key];
+      }
     }
     if (source.videoTotals) {
       let targetVideoTotals = target.videoTotals;
@@ -3231,8 +3244,9 @@ function renderCalendar() {
 
     if (key.startsWith("action:")) {
       const type = key.slice(7);
-      return hasOwnInsightField(summary.actionTotals, type)
-        ? (summary.actionTotals[type] || 0)
+      const actionTotals = summary.actionTotals;
+      return actionTotals && hasOwnInsightField(actionTotals, type)
+        ? (actionTotals[type] || 0)
         : null;
     }
 
