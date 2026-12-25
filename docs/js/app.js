@@ -2634,8 +2634,7 @@ function renderCalendar() {
       impressions: 0,
       spend: 0,
       outboundClicks: 0,
-      actionTotals: new Map(),
-      actionFound: new Set()
+      actionTotals: new Map()
     };
 
     for (const source of sources) {
@@ -2648,7 +2647,6 @@ function renderCalendar() {
       for (const action of actions) {
         if (!action || action.action_type == null) continue;
         const type = action.action_type;
-        summary.actionFound.add(type);
         summary.actionTotals.set(
           type,
           (summary.actionTotals.get(type) || 0) + (Number(action.value) || 0)
@@ -2758,7 +2756,7 @@ function renderCalendar() {
       }
       if (key.startsWith("action:")) {
         const type = key.slice(7);
-        return summary.actionFound.has(type)
+        return summary.actionTotals.has(type)
           ? summary.actionTotals.get(type) || 0
           : null;
       }
