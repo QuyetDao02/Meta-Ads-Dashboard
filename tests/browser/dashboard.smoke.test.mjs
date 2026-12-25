@@ -782,7 +782,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     );
     assert.equal(
       (await page.locator("#pageInfo").textContent()).trim(),
-      "Trang 1/200 · Hiển thị 50/10.000"
+      "Trang 1/200 · Hiển thị 50/10000"
     );
     let matchingPageIds = await page.locator(
       "#dataTable button[data-action='open-campaign']"
@@ -794,7 +794,7 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.locator("#nextPage").click();
     assert.equal(
       (await page.locator("#pageInfo").textContent()).trim(),
-      "Trang 2/200 · Hiển thị 50/10.000"
+      "Trang 2/200 · Hiển thị 50/10000"
     );
     matchingPageIds = await page.locator(
       "#dataTable button[data-action='open-campaign']"
