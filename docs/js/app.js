@@ -10,6 +10,10 @@
   const PAGE_SIZE = 50;
   const CONCURRENCY = 8;
   const REACH_CONCURRENCY = 5;
+  // Bound retained monthly payloads by both file count and total source rows.
+  // A small number of unusually large files must not bypass the cache budget.
+  const MAX_CACHED_MONTH_FILES = 96;
+  const MAX_CACHED_MONTH_ROWS = 100_000;
 
   const REACH_API_URL =
     "https://meta-ads-reach-api.quyetdao02.workers.dev/api/reach";
@@ -21,13 +25,24 @@
   const state = {
     accounts: [],
     rows: [],
-    filteredRows: [],
+    filteredRowCount: 0,
+    dashboardMetrics: null,
+    managerAggregates: null,
+    managerMetrics: null,
     page: 1,
 
     spendCharts: [],
     resultsChart: null,
 
     cache: new Map(),
+    cacheRowCount: 0,
+    aggregateCache: {
+      sourceRows: null,
+      level: null,
+      accountId: null,
+      value: null
+    },
+    lastLoadSignature: null,
 
     loading: false,
     reach: null,
@@ -154,20 +169,39 @@
   // FORMAT
   // =====================================
 
+  const HTML_ESCAPE_MAP = Object.freeze({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  });
+
   function safeText(value) {
-    return String(value ?? "").replace(/[&<>"']/g, char => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;"
-    }[char]));
+    return String(value ?? "").replace(
+      /[&<>"']/g,
+      char => HTML_ESCAPE_MAP[char]
+    );
   }
 
+  // Reuse Intl formatters: constructing them for every table cell is costly.
+  const integerFormatter = new Intl.NumberFormat("vi-VN", {
+    maximumFractionDigits: 0
+  });
+  const compactNumberFormatter = new Intl.NumberFormat("vi-VN", {
+    notation: "compact",
+    maximumFractionDigits: 1
+  });
+  const percentFormatter = new Intl.NumberFormat("vi-VN", {
+    maximumFractionDigits: 2
+  });
+  const decimalFormatter = new Intl.NumberFormat("vi-VN", {
+    maximumFractionDigits: 2
+  });
+  const moneyFormatters = new Map();
+
   function fmtNumber(value) {
-    return new Intl.NumberFormat("vi-VN", {
-      maximumFractionDigits: 0
-    }).format(Number(value) || 0);
+    return integerFormatter.format(Number(value) || 0);
   }
 
   function fmtMoney(value, currency) {
@@ -183,12 +217,17 @@
     const code = currency || "USD";
 
     try {
-      return new Intl.NumberFormat("vi-VN", {
-        style: "currency",
-        currency: code,
-        maximumFractionDigits:
-          ["VND", "JPY", "KRW"].includes(code) ? 0 : 2
-      }).format(number);
+      let formatter = moneyFormatters.get(code);
+      if (!formatter) {
+        formatter = new Intl.NumberFormat("vi-VN", {
+          style: "currency",
+          currency: code,
+          maximumFractionDigits:
+            ["VND", "JPY", "KRW"].includes(code) ? 0 : 2
+        });
+        moneyFormatters.set(code, formatter);
+      }
+      return formatter.format(number);
     } catch (_) {
       return `${number.toLocaleString("vi-VN")} ${code}`;
     }
@@ -217,60 +256,121 @@
     "offsite_conversion.fb_pixel_lead"
   ];
 
-  function getPreferredActionValue(actions, priorities) {
-    if (!Array.isArray(actions)) return null;
+  // These action types are fixed; build their lookup sets once rather than
+  // allocating a new Set for every row during KPI and object aggregation.
+  const MESSAGE_ACTION_PRIORITY_SET = new Set(MESSAGE_ACTION_PRIORITY);
+  const LEAD_ACTION_PRIORITY_SET = new Set(LEAD_ACTION_PRIORITY);
 
-    for (const actionType of priorities) {
-      const matches = actions.filter(item =>
-        item && item.action_type === actionType
-      );
+  // The legacy action fallback has only eight supported priority types.
+  // Resolve each action to a fixed numeric slot once per input item, then use
+  // a reusable typed buffer and a presence bitmask instead of a Map per scan.
+  const ACTION_PRIORITY_INDEX = new Map([
+    ...MESSAGE_ACTION_PRIORITY.map((type, index) => [type, index]),
+    ...LEAD_ACTION_PRIORITY.map((type, index) => [type, index + 4])
+  ]);
 
-      if (!matches.length) continue;
+  function getPreferredActionValues(actions, target) {
+    target.results = null;
+    target.lead_results = null;
+    if (!Array.isArray(actions) || actions.length === 0) return target;
 
-      const total = matches.reduce(
-        (sum, item) => sum + (Number(item.value) || 0),
-        0
-      );
-
-      return total;
+    let values = target.actionPriorityValues;
+    if (!values) {
+      values = target.actionPriorityValues = new Float64Array(8);
+    } else {
+      values.fill(0);
     }
 
+    let presenceMask = 0;
+
+    // One pass sums duplicate action types into fixed slots. The bitmask
+    // distinguishes an explicit zero from a missing priority action.
+    for (const item of actions) {
+      if (!item) continue;
+      const index = ACTION_PRIORITY_INDEX.get(item.action_type);
+      if (index === undefined) continue;
+      values[index] += Number(item.value) || 0;
+      presenceMask |= 1 << index;
+    }
+
+    for (let index = 0; index < 4; index++) {
+      if (presenceMask & (1 << index)) {
+        target.results = values[index];
+        break;
+      }
+    }
+
+    for (let index = 4; index < 8; index++) {
+      if (presenceMask & (1 << index)) {
+        target.lead_results = values[index];
+        break;
+      }
+    }
+
+    return target;
+  }
+
+  // Backend-normalized rows already carry action_totals. Prefer this compact
+  // aggregate to rescanning raw_insights.actions for every KPI pass.
+  // Return null only when the priority type is absent; a stored zero is valid.
+  function getPreferredActionValueFromTotals(totals, actionTypes) {
+    for (const actionType of actionTypes) {
+      if (Object.prototype.hasOwnProperty.call(totals, actionType)) {
+        return Number(totals[actionType]) || 0;
+      }
+    }
     return null;
   }
 
-  function getMetricValue(row, field) {
-    const actions = row?.raw_insights?.actions;
+  // Source rows are immutable after loading. Reuse the preferred action
+  // totals when the same row is visited by KPI rendering and object grouping.
+  const rowAccountIdCache = new WeakMap();
 
-    if (field === "results" || field === "message_results") {
-      const value = getPreferredActionValue(
-        actions,
-        MESSAGE_ACTION_PRIORITY
-      );
-
-      return value === null
-        ? (Number(row?.message_results ?? row?.results) || 0)
-        : value;
+  // Loaded insight rows are immutable. Cache their normalized account ID
+  // because loading, deduplication and aggregation revisit each row.
+  function getRowAccountId(row) {
+    if (!row || typeof row !== "object") return "";
+    let accountId = rowAccountIdCache.get(row);
+    if (accountId === undefined) {
+      accountId = normalizeAccountId(row.account_id);
+      rowAccountIdCache.set(row, accountId);
     }
-
-    if (field === "lead_results") {
-      const value = getPreferredActionValue(
-        actions,
-        LEAD_ACTION_PRIORITY
-      );
-
-      return value === null
-        ? (Number(row?.lead_results) || 0)
-        : value;
-    }
-
-    return Number(row?.[field]) || 0;
+    return accountId;
   }
 
-  function sumMetric(rows, field) {
-    return rows.reduce(
-      (total, row) => total + getMetricValue(row, field),
-      0
-    );
+  // Every loaded source row is consumed once by the per-month KPI/object
+  // summary pass. Fill a caller-owned scratch object instead of retaining one
+  // WeakMap result object for every row in the monthly cache.
+  function getMetricValues(row, target) {
+    const actionTotals = row?.action_totals;
+
+    if (
+      actionTotals &&
+      typeof actionTotals === "object" &&
+      !Array.isArray(actionTotals)
+    ) {
+      target.results = getPreferredActionValueFromTotals(
+        actionTotals,
+        MESSAGE_ACTION_PRIORITY
+      );
+      target.lead_results = getPreferredActionValueFromTotals(
+        actionTotals,
+        LEAD_ACTION_PRIORITY
+      );
+    } else {
+      // Older stored months predate action_totals; keep their raw-actions
+      // calculation while writing directly into the reusable target.
+      getPreferredActionValues(row?.raw_insights?.actions, target);
+    }
+
+    if (target.results === null) {
+      target.results = Number(row?.message_results ?? row?.results) || 0;
+    }
+    if (target.lead_results === null) {
+      target.lead_results = Number(row?.lead_results) || 0;
+    }
+
+    return target;
   }
 
   // =====================================
@@ -314,18 +414,6 @@
       state.selectedAccountIds.has(
         normalizeAccountId(account.account_id)
       )
-    );
-  }
-
-  function filterRowsBySelectedAccount(rows) {
-    const activeIds = new Set(
-      getActiveAccounts().map(account =>
-        normalizeAccountId(account.account_id)
-      )
-    );
-
-    return rows.filter(row =>
-      activeIds.has(normalizeAccountId(row.account_id))
     );
   }
 
@@ -548,6 +636,23 @@
   // ACCOUNT PICKER
   // =====================================
 
+  // Account objects remain stable between picker searches. Cache normalized
+  // search fields so each keystroke only performs substring checks.
+  const accountSearchValuesCache = new WeakMap();
+
+  function getAccountSearchValues(account) {
+    let cached = accountSearchValuesCache.get(account);
+    if (cached) return cached;
+
+    cached = {
+      id: normalizeAccountId(account.account_id),
+      name: String(account.name || "").toLocaleLowerCase("vi"),
+      idSearch: String(account.account_id || "").toLowerCase()
+    };
+    accountSearchValuesCache.set(account, cached);
+    return cached;
+  }
+
   function renderAccountPicker(keyword = "") {
     const list = $("accountDropdownList");
     if (!list) return;
@@ -556,13 +661,9 @@
     const isDashboard = state.viewMode === "dashboard";
 
     const accounts = state.accounts.filter(account => {
-      const name = String(account.name || "")
-        .toLocaleLowerCase("vi");
-
-      const id = String(account.account_id || "")
-        .toLowerCase();
-
-      return name.includes(query) || id.includes(query);
+      const search = getAccountSearchValues(account);
+      return search.name.includes(query) ||
+        search.idSearch.includes(query);
     });
 
     let html = "";
@@ -589,15 +690,16 @@
         </div>
       `;
     } else {
+      const selectedManagerId = normalizeAccountId(
+        state.selectedManagerAccountId
+      );
       html += accounts.map(account => {
-        const id = normalizeAccountId(account.account_id);
+        const id = getAccountSearchValues(account).id;
 
         const active = isDashboard
           ? state.accountScope === "all" ||
             state.selectedAccountIds.has(id)
-          : id === normalizeAccountId(
-              state.selectedManagerAccountId
-            );
+          : id === selectedManagerId;
 
         return `
           <button
@@ -895,18 +997,6 @@ function renderCalendar() {
     `;
   }).join("");
 
-  // Gắn sự kiện trực tiếp cho từng nút ngày.
-  host.querySelectorAll("button.calendar-day").forEach(button => {
-    button.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      if (button.disabled) return;
-
-      selectCalendarDate(button.dataset.date);
-    });
-  });
-
   const selectedStart = $("selectedStart");
   const selectedEnd = $("selectedEnd");
 
@@ -1095,6 +1185,18 @@ function renderCalendar() {
       console.error("Không tìm thấy thành phần lịch chọn ngày.");
       return;
     }
+
+    // Delegate day clicks once; the calendar markup is rebuilt on navigation.
+    calendarMonths.addEventListener("click", event => {
+      const button = event.target.closest("button.calendar-day");
+      if (!button || !calendarMonths.contains(button)) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      if (button.disabled) return;
+      selectCalendarDate(button.dataset.date);
+    });
 
     // -------------------------------------
     // MỞ / ĐÓNG LỊCH
@@ -1295,13 +1397,16 @@ function renderCalendar() {
   // CONCURRENT WORKER
   // =====================================
 
-  async function Limit(items, limit, worker) {
+  async function Limit(items, limit, worker, shouldContinue = null) {
     let index = 0;
 
     const workers = Array.from(
       { length: Math.min(limit, items.length) },
       async () => {
-        while (index < items.length) {
+        while (
+          index < items.length &&
+          (!shouldContinue || shouldContinue())
+        ) {
           const current = index++;
           await worker(items[current], current);
         }
@@ -1368,30 +1473,39 @@ function renderCalendar() {
     let totalReach = 0;
     const errors = [];
 
+    // Keep every account request in this Reach batch on the same hierarchy
+    // snapshot, even if the user changes the Ads Manager selection mid-flight.
+    const viewMode = state.viewMode;
+    const selectedLevel = state.level;
+    const selectedCampaignId = state.selectedCampaignId;
+    const selectedAdsetId = state.selectedAdsetId;
+
+    let level = "account";
+    let filterField = null;
+    let filterId = null;
+
+    if (
+      viewMode === "manager" &&
+      selectedLevel === "adset" &&
+      selectedCampaignId
+    ) {
+      level = "campaign";
+      filterField = "campaign.id";
+      filterId = selectedCampaignId;
+    }
+
+    if (
+      viewMode === "manager" &&
+      selectedLevel === "ad" &&
+      selectedAdsetId
+    ) {
+      level = "adset";
+      filterField = "adset.id";
+      filterId = selectedAdsetId;
+    }
+
     await Limit(accounts, REACH_CONCURRENCY, async account => {
-      let level = "account";
-      let filterField = null;
-      let filterId = null;
-
-      if (
-        state.viewMode === "manager" &&
-        state.level === "adset" &&
-        state.selectedCampaignId
-      ) {
-        level = "campaign";
-        filterField = "campaign.id";
-        filterId = state.selectedCampaignId;
-      }
-
-      if (
-        state.viewMode === "manager" &&
-        state.level === "ad" &&
-        state.selectedAdsetId
-      ) {
-        level = "adset";
-        filterField = "adset.id";
-        filterId = state.selectedAdsetId;
-      }
+      if (version !== state.loadVersion) return;
 
       try {
         const value = await fetchReach(
@@ -1403,13 +1517,16 @@ function renderCalendar() {
           filterId
         );
 
+        if (version !== state.loadVersion) return;
         totalReach += value;
       } catch (error) {
-        errors.push(
-          `${account.account_id}: ${error.message}`
-        );
+        if (version === state.loadVersion) {
+          errors.push(
+            `${account.account_id}: ${error.message}`
+          );
+        }
       }
-    });
+    }, () => version === state.loadVersion);
 
     if (version !== state.loadVersion) return;
 
@@ -1426,14 +1543,51 @@ function renderCalendar() {
   // LOAD ACCOUNT MONTH
   // =====================================
 
+  function trimAccountMonthCache() {
+    if (
+      state.cache.size <= MAX_CACHED_MONTH_FILES &&
+      state.cacheRowCount <= MAX_CACHED_MONTH_ROWS
+    ) return;
+
+    // Cache entries are { promise, resolved, rowCount }. Never evict in-flight
+    // requests: concurrent loadRows() jobs may still be awaiting their promise.
+    // Subtract the full payload size when an entry leaves the cache.
+    for (const [key, entry] of state.cache) {
+      if (
+        state.cache.size <= MAX_CACHED_MONTH_FILES &&
+        state.cacheRowCount <= MAX_CACHED_MONTH_ROWS
+      ) break;
+      if (!entry.resolved) continue;
+
+      state.cache.delete(key);
+      state.cacheRowCount = Math.max(
+        0,
+        state.cacheRowCount - entry.rowCount
+      );
+    }
+  }
+
   async function loadAccountMonth(accountId, month) {
     const key = `${accountId}/${month}`;
+    const cached = state.cache.get(key);
 
-    if (state.cache.has(key)) {
-      return state.cache.get(key);
+    if (cached) {
+      // Refresh insertion order to implement least-recently-used eviction.
+      state.cache.delete(key);
+      state.cache.set(key, cached);
+      return {
+        rows: await cached.promise,
+        cacheEntry: cached
+      };
     }
 
-    const promise = fetchJSON(
+    const entry = {
+      promise: null,
+      resolved: false,
+      rowCount: 0,
+      managerChildIndex: null
+    };
+    entry.promise = fetchJSON(
       new URL(
         `ads/${encodeURIComponent(accountId)}/${month}.json`,
         DATA_ROOT
@@ -1443,102 +1597,344 @@ function renderCalendar() {
         throw new Error(`File ${key} không có mảng data hợp lệ.`);
       }
 
-      return payload.data;
+      const rows = payload.data;
+      entry.rowCount = rows.length;
+
+      // Replace each parsed source row in place with the compact metric
+      // projection used by the Dashboard and Ads Manager. This releases
+      // unused raw_insights fields without creating a second full-size array.
+      for (let index = 0; index < rows.length; index++) {
+        const row = rows[index];
+        if (row && typeof row === "object") {
+          rows[index] = compactInsightRow(row);
+        }
+      }
+
+      entry.resolved = true;
+      // A force Refresh may have cleared or replaced this in-flight entry.
+      // Its rows still satisfy existing waiters, but only the current cache
+      // owner may change the shared row budget or trigger LRU eviction.
+      if (state.cache.get(key) === entry) {
+        state.cacheRowCount += entry.rowCount;
+        trimAccountMonthCache();
+      }
+      return rows;
+    }).catch(error => {
+      if (state.cache.get(key) === entry) {
+        state.cache.delete(key);
+        if (entry.resolved) {
+          state.cacheRowCount = Math.max(
+            0,
+            state.cacheRowCount - entry.rowCount
+          );
+        }
+      }
+      throw error;
     });
 
-    state.cache.set(key, promise);
-
-    try {
-      return await promise;
-    } catch (error) {
-      state.cache.delete(key);
-      throw error;
-    }
+    state.cache.set(key, entry);
+    trimAccountMonthCache();
+    return {
+      rows: await entry.promise,
+      cacheEntry: entry
+    };
   }
 
   // =====================================
   // OBJECT ID
   // =====================================
 
+  // Insight rows are immutable after loading. Cache the object ID because
+  // record-key creation and object aggregation both resolve it repeatedly.
+  const rowObjectIdCache = new WeakMap();
+
   function getObjectId(row) {
-    if (!row) return "";
+    if (!row || typeof row !== "object") return "";
+
+    let objectId = rowObjectIdCache.get(row);
+    if (objectId !== undefined) return objectId;
 
     if (row.level === "campaign") {
-      return String(row.campaign_id || "").trim();
+      objectId = String(row.campaign_id || "").trim();
+    } else if (row.level === "adset") {
+      objectId = String(row.adset_id || "").trim();
+    } else if (row.level === "ad") {
+      objectId = String(row.ad_id || "").trim();
+    } else {
+      objectId = "";
     }
 
-    if (row.level === "adset") {
-      return String(row.adset_id || "").trim();
-    }
-
-    if (row.level === "ad") {
-      return String(row.ad_id || "").trim();
-    }
-
-    return "";
-  }
-
-  function recordKey(row) {
-    const accountId = normalizeAccountId(row.account_id);
-    const objectId = getObjectId(row);
-    const dateStart = String(row.date_start || "").trim();
-
-    if (!accountId || !objectId || !dateStart) {
-      return null;
-    }
-
-    return [
-      accountId,
-      row.level,
-      objectId,
-      dateStart
-    ].join("|");
+    rowObjectIdCache.set(row, objectId);
+    return objectId;
   }
 
   // =====================================
   // FILTER HIERARCHY
   // =====================================
 
-  function matchesHierarchy(row) {
-    if (state.level === "campaign") {
-      return true;
+  // Loaded insight rows are immutable; cache hierarchy IDs because
+  // the same rows are checked repeatedly during account/month loading.
+  const rowCampaignIdCache = new WeakMap();
+  const rowAdsetIdCache = new WeakMap();
+
+  function getRowCampaignId(row) {
+    if (!row || typeof row !== "object") return "";
+    let value = rowCampaignIdCache.get(row);
+    if (value !== undefined) return value;
+    value = String(row.campaign_id || "");
+    rowCampaignIdCache.set(row, value);
+    return value;
+  }
+
+  function getRowAdsetId(row) {
+    if (!row || typeof row !== "object") return "";
+    let value = rowAdsetIdCache.get(row);
+    if (value !== undefined) return value;
+    value = String(row.adset_id || "");
+    rowAdsetIdCache.set(row, value);
+    return value;
+  }
+
+  function createHierarchyMatcher(
+    level,
+    campaignIdValue,
+    adsetIdValue
+  ) {
+    // Resolve the selected hierarchy once per load, not once per source row.
+    // The resulting predicate also gives each load a stable selection snapshot
+    // if the user changes levels while an earlier request is still resolving.
+    const campaignId = campaignIdValue ? String(campaignIdValue) : "";
+    const adsetId = adsetIdValue ? String(adsetIdValue) : "";
+
+    if (level === "campaign") return () => true;
+
+    if (level === "adset") {
+      return campaignId
+        ? row => getRowCampaignId(row) === campaignId
+        : () => true;
     }
 
-    if (
-      state.level === "adset" &&
-      state.selectedCampaignId
-    ) {
-      return String(row.campaign_id || "") ===
-        String(state.selectedCampaignId);
-    }
-
-    if (state.level === "ad") {
-      if (
-        state.selectedCampaignId &&
-        String(row.campaign_id || "") !==
-          String(state.selectedCampaignId)
-      ) {
-        return false;
+    if (level === "ad") {
+      if (!campaignId && !adsetId) return () => true;
+      if (!campaignId) {
+        return row => getRowAdsetId(row) === adsetId;
       }
-
-      if (
-        state.selectedAdsetId &&
-        String(row.adset_id || "") !==
-          String(state.selectedAdsetId)
-      ) {
-        return false;
+      if (!adsetId) {
+        return row => getRowCampaignId(row) === campaignId;
       }
+      return row =>
+        getRowCampaignId(row) === campaignId &&
+        getRowAdsetId(row) === adsetId;
     }
 
-    return true;
+    return () => true;
   }
 
   // =====================================
   // LOAD DATA
   // =====================================
 
-  async function loadRows() {
+  function prefersDateFirstDedupeIndex(
+    rows,
+    accountId,
+    level,
+    candidateIndexes = null
+  ) {
+    // Choose the orientation with fewer outer groups. A two-row decision is
+    // too eager for mixed payloads where the first object has multiple dates
+    // but almost every later object appears only once.
+    const objectKeys = new Set();
+    const dateKeys = new Set();
+    const hasCandidates = Array.isArray(candidateIndexes);
+    const candidateCount = hasCandidates
+      ? candidateIndexes.length
+      : rows.length;
+    let inspected = 0;
+
+    for (let index = 0; index < candidateCount; index++) {
+      const row = rows[
+        hasCandidates ? candidateIndexes[index] : index
+      ];
+      if (!row || typeof row !== "object" || !row.date_start) continue;
+      if (
+        !hasCandidates &&
+        (
+          row.level !== level ||
+          getRowAccountId(row) !== accountId
+        )
+      ) continue;
+
+      const objectId = getObjectId(row);
+      const dateStart = String(row.date_start || "").trim();
+      if (!objectId || !dateStart) continue;
+
+      objectKeys.add(objectId);
+      dateKeys.add(dateStart);
+      inspected++;
+      if (inspected >= 32) break;
+    }
+
+    // Date-first uses one inner Map per date; object-first uses one per
+    // object. Ties retain the historical object-first fallback.
+    return dateKeys.size < objectKeys.size;
+  }
+
+  // Retain child rows for the most recently opened Campaign in each
+  // account/month cache entry. This avoids allocating a full-file hierarchy
+  // index during the initial Campaign table load.
+  function createManagerChildIndex(rows, accountId, campaignId) {
+    const index = {
+      accountId,
+      campaignId,
+      adsetRows: [],
+      adsByAdset: new Map()
+    };
+
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+      const row = rows[rowIndex];
+      if (
+        !row ||
+        typeof row !== "object" ||
+        getRowAccountId(row) !== accountId ||
+        !row.date_start ||
+        !getObjectId(row) ||
+        getRowCampaignId(row) !== campaignId
+      ) continue;
+
+      if (row.level === "adset") {
+        index.adsetRows.push(rowIndex);
+        continue;
+      }
+
+      if (row.level !== "ad") continue;
+      const adsetId = getRowAdsetId(row);
+      if (!adsetId) continue;
+
+      let adsetRows = index.adsByAdset.get(adsetId);
+      if (!adsetRows) {
+        adsetRows = [];
+        index.adsByAdset.set(adsetId, adsetRows);
+      }
+      adsetRows.push(rowIndex);
+    }
+
+    return index;
+  }
+
+  // Keep cached child indexes aligned with the current Manager selection.
+  // Monthly payloads remain cached, but indexes for other campaigns/accounts
+  // are released immediately when the user opens a different Campaign.
+  function clearManagerChildIndexesExcept(accountId, campaignId) {
+    const selectedAccountId = normalizeAccountId(accountId);
+    for (const entry of state.cache.values()) {
+      const index = entry.managerChildIndex;
+      if (
+        index &&
+        (index.accountId !== selectedAccountId || index.campaignId !== campaignId)
+      ) {
+        entry.managerChildIndex = null;
+      }
+    }
+  }
+
+  // Drop every cached hierarchy index when the selected account or view
+  // leaves Ads Manager. Keep the monthly payloads themselves warm in the LRU.
+  function clearAllManagerChildIndexes() {
+    for (const entry of state.cache.values()) {
+      if (entry.managerChildIndex) entry.managerChildIndex = null;
+    }
+  }
+
+  function getManagerChildIndex(
+    rows,
+    accountId,
+    campaignId,
+    cacheEntry
+  ) {
+    if (
+      cacheEntry?.managerChildIndex?.accountId === accountId &&
+      cacheEntry.managerChildIndex.campaignId === campaignId
+    ) {
+      return cacheEntry.managerChildIndex;
+    }
+
+    const index = createManagerChildIndex(rows, accountId, campaignId);
+    if (cacheEntry) cacheEntry.managerChildIndex = index;
+    return index;
+  }
+
+  function getManagerCandidateRowIndexes(index, level, adsetId) {
+    if (level === "adset") return index.adsetRows;
+    if (level === "ad") return index.adsByAdset.get(adsetId) || [];
+    return null;
+  }
+
+  async function loadRows(forceReload = false) {
     const version = ++state.loadVersion;
+    const start = $("dateFrom").value;
+    const end = $("dateTo").value;
+    const activeAccounts = getActiveAccounts();
+    const loadLevel = state.level;
+    const isDashboardLoad = state.viewMode === "dashboard";
+    const loadSignature = JSON.stringify({
+      start,
+      end,
+      viewMode: state.viewMode,
+      level: loadLevel,
+      accountIds: activeAccounts.map(account =>
+        normalizeAccountId(account.account_id)
+      ),
+      campaignId: state.selectedCampaignId || null,
+      adsetId: state.selectedAdsetId || null
+    });
+    const hasReusableSummary = isDashboardLoad
+      ? state.dashboardMetrics !== null
+      : Array.isArray(state.managerAggregates) &&
+        state.managerMetrics !== null;
+
+    // Applying the exact same selection again does not require another
+    // 120k-row scan or monthly-file fetch. The dedicated Refresh action
+    // passes forceReload=true to deliberately bypass this fast path.
+    if (
+      !forceReload &&
+      start && end && start <= end && activeAccounts.length &&
+      state.lastLoadSignature === loadSignature &&
+      hasReusableSummary
+    ) {
+      hideNotice();
+      loadReachForSelection(activeAccounts, start, end, version).then(() => {
+        if (version !== state.loadVersion) return;
+        renderKPIs(
+          state.rows,
+          isDashboardLoad ? state.dashboardMetrics : state.managerMetrics
+        );
+      });
+      return;
+    }
+
+    state.lastLoadSignature = null;
+
+    // Release the previous view's detailed source rows before the next
+    // account/range load starts. The Manager view rebuilds its aggregates.
+    state.rows = [];
+    tableSearchMatchCache = null;
+    state.filteredRowCount = 0;
+    state.dashboardMetrics = null;
+    state.managerAggregates = null;
+    state.managerMetrics = null;
+    state.aggregateCache = {
+      sourceRows: null,
+      level: null,
+      accountId: null,
+      value: null
+    };
+
+    // A genuinely new selection no longer needs the previous Chart.js
+    // instances or their date-series arrays. Keep charts intact on the
+    // same-selection summary fast path above.
+    destroyCharts();
+    const spendChartHost = $("spendCharts");
+    if (spendChartHost) spendChartHost.replaceChildren();
 
     state.loading = true;
 
@@ -1549,14 +1945,9 @@ function renderCalendar() {
     hideNotice();
 
     try {
-      const start = $("dateFrom").value;
-      const end = $("dateTo").value;
-
       if (!start || !end || start > end) {
         throw new Error("Khoảng ngày không hợp lệ.");
       }
-
-      const activeAccounts = getActiveAccounts();
 
       if (!activeAccounts.length) {
         throw new Error(
@@ -1575,73 +1966,236 @@ function renderCalendar() {
         }))
       );
 
-      const loaded = [];
+      const matchesSelectedHierarchy = createHierarchyMatcher(
+        loadLevel,
+        state.selectedCampaignId,
+        state.selectedAdsetId
+      );
+      // Dashboard merges small KPI/chart summaries after all files finish.
+      // Manager merges object summaries incrementally in deterministic job order
+      // so completed months do not accumulate in a second full summary array.
+      const jobSummaries = isDashboardLoad ? new Array(jobs.length) : null;
+      const managerPendingSummaries = isDashboardLoad ? null : new Map();
+      const combinedManager = isDashboardLoad
+        ? null
+        : createEmptyManagerJobSummary();
+      // Manager jobs may finish in any network order. The next expected index
+      // can merge directly into the combined summary; only later jobs need a
+      // temporary month-local group Map while they wait.
+      let nextManagerSummaryIndex = 0;
       const errors = [];
 
       let completed = 0;
 
-      await Limit(jobs, CONCURRENCY, async job => {
+      await Limit(jobs, CONCURRENCY, async (job, jobIndex) => {
+        let managerJobSummary = null;
+        let mergeManagerJobDirectly = false;
         try {
-          const data = await loadAccountMonth(
+          const loadedMonth = await loadAccountMonth(
             job.account.account_id,
             job.month
           );
+          const data = loadedMonth.rows;
 
-          loaded.push(...data);
-        } catch (error) {
-          errors.push(
-            `${job.account.name || job.account.account_id}/` +
-            `${job.month}: ${error.message}`
+          // A newer selection may have replaced this load while the file
+          // request was in flight. Do not scan, deduplicate, or summarize its
+          // rows when the result can no longer be displayed.
+          if (version !== state.loadVersion) return;
+
+          // There is no await after this point in the task. If this job is the
+          // next expected index, it can add rows directly to the combined Map;
+          // otherwise its summary must wait for preceding jobs.
+          mergeManagerJobDirectly =
+            !isDashboardLoad && jobIndex === nextManagerSummaryIndex;
+
+          // One worker task owns exactly one account/month file. Checking the
+          // requested account also prevents a bad row from another active
+          // account from leaking into all-account Dashboard totals.
+          const jobAccountId = normalizeAccountId(job.account.account_id);
+          // Each file contains one account and one insight level. Select the
+          // outer Map key from a short prefix so date-major files allocate
+          // maps per date, while object-major files retain maps per object.
+          // Do not construct the row-index on the initial Campaign view.
+          // Build it lazily when drilling into a selected Campaign/Ad Set, then
+          // reuse it for subsequent hierarchy changes while this month is cached.
+          const selectedCampaignId = state.selectedCampaignId || "";
+          const selectedAdsetId = state.selectedAdsetId || "";
+          const childIndex = loadLevel !== "campaign" && selectedCampaignId
+            ? getManagerChildIndex(
+                data,
+                jobAccountId,
+                selectedCampaignId,
+                loadedMonth.cacheEntry
+              )
+            : null;
+          const candidateIndexes = childIndex
+            ? getManagerCandidateRowIndexes(
+                childIndex,
+                loadLevel,
+                selectedAdsetId
+              )
+            : null;
+          const dateFirstDedupe = prefersDateFirstDedupeIndex(
+            data,
+            jobAccountId,
+            loadLevel,
+            candidateIndexes
           );
+          const jobDedupeIndex = new Map();
+          const jobRows = [];
+          const candidateCount = candidateIndexes
+            ? candidateIndexes.length
+            : data.length;
+
+          for (let candidatePosition = 0; candidatePosition < candidateCount; candidatePosition++) {
+            const rowIndex = candidateIndexes
+              ? candidateIndexes[candidatePosition]
+              : candidatePosition;
+            const row = data[rowIndex];
+            if (!row || typeof row !== "object") continue;
+
+            const accountId = getRowAccountId(row);
+            if (accountId !== jobAccountId) continue;
+            if (!row.date_start) continue;
+
+            if (row.date_start < start || row.date_start > end) {
+              continue;
+            }
+
+            if (row.level !== loadLevel) continue;
+            if (!matchesSelectedHierarchy(row)) continue;
+
+            const objectId = getObjectId(row);
+            const dateStart = String(row.date_start || "").trim();
+            if (!objectId || !dateStart) continue;
+
+            const outerKey = dateFirstDedupe ? dateStart : objectId;
+            const innerKey = dateFirstDedupe ? objectId : dateStart;
+            let innerIndex = jobDedupeIndex.get(outerKey);
+            if (!innerIndex) {
+              innerIndex = new Map();
+              jobDedupeIndex.set(outerKey, innerIndex);
+            }
+
+            // Last row wins without changing the first occurrence's position.
+            const existingIndex = innerIndex.get(innerKey);
+            if (existingIndex === undefined) {
+              innerIndex.set(innerKey, jobRows.length);
+              jobRows.push(row);
+            } else {
+              jobRows[existingIndex] = row;
+            }
+          }
+
+          if (jobRows.length) {
+            if (isDashboardLoad) {
+              jobSummaries[jobIndex] = collectDashboardMetrics(jobRows);
+            } else if (mergeManagerJobDirectly) {
+              // Preserve per-month KPI summation order, but reuse the final
+              // object Map. This avoids allocating one temporary aggregate row
+              // per campaign and then merging it immediately into the target.
+              const directSummary = {
+                groups: combinedManager.groups,
+                metrics: createEmptyManagerMetrics()
+              };
+              const actionMetrics = { results: 0, lead_results: 0 };
+              for (const row of jobRows) {
+                addManagerJobSummaryRow(
+                  directSummary,
+                  row,
+                  actionMetrics
+                );
+              }
+              mergeManagerMetrics(
+                combinedManager.metrics,
+                directSummary.metrics
+              );
+            } else {
+              managerJobSummary = createManagerJobSummary(jobRows);
+            }
+          }
+
+          // Release month-local row references before the next worker task.
+          jobRows.length = 0;
+          jobDedupeIndex.clear();
+        } catch (error) {
+          if (version === state.loadVersion) {
+            errors.push(
+              `${job.account.name || job.account.account_id}/` +
+              `${job.month}: ${error.message}`
+            );
+          }
+        }
+
+        if (version !== state.loadVersion) return;
+
+        if (!isDashboardLoad) {
+          if (jobIndex === nextManagerSummaryIndex) {
+            // The expected job was already applied directly above. A failed
+            // or empty expected job also advances the sequence with no data.
+            nextManagerSummaryIndex++;
+          } else {
+            // Only out-of-order jobs retain a temporary monthly summary.
+            managerPendingSummaries.set(
+              jobIndex,
+              managerJobSummary || createEmptyManagerJobSummary()
+            );
+          }
+          while (managerPendingSummaries.has(nextManagerSummaryIndex)) {
+            const nextSummary =
+              managerPendingSummaries.get(nextManagerSummaryIndex);
+            managerPendingSummaries.delete(nextManagerSummaryIndex);
+            mergeManagerJobSummary(combinedManager, nextSummary);
+            nextManagerSummaryIndex++;
+          }
         }
 
         completed++;
 
+        // Progress is informational, so batch DOM writes instead of forcing
+        // a text update for every account/month file in large all-account loads.
         if (
           version === state.loadVersion &&
-          $("loading").lastElementChild
+          $("loading").lastElementChild &&
+          (
+            completed % (CONCURRENCY * 2) === 0 ||
+            completed === jobs.length
+          )
         ) {
           $("loading").lastElementChild.textContent =
             `Đang tải dữ liệu ${completed}/${jobs.length} tệp...`;
         }
-      });
+      }, () => version === state.loadVersion);
 
       if (version !== state.loadVersion) return;
 
-      const activeIds = new Set(
-        activeAccounts.map(account =>
-          normalizeAccountId(account.account_id)
-        )
-      );
-
-      const accountRows = loaded.filter(row =>
-        activeIds.has(normalizeAccountId(row.account_id))
-      );
-
-      const dedupe = new Map();
-
-      accountRows.forEach(row => {
-        if (!row || typeof row !== "object") return;
-        if (!row.date_start) return;
-
-        if (row.date_start < start || row.date_start > end) {
-          return;
+      if (isDashboardLoad) {
+        const combinedMetrics = createEmptyDashboardMetrics();
+        // Merge in deterministic account/month order even though file fetches
+        // were concurrent. Each job releases its temporary row list afterward.
+        for (const summary of jobSummaries) {
+          if (summary) mergeDashboardMetrics(combinedMetrics, summary);
         }
+        jobSummaries.length = 0;
+        state.rows = [];
+        state.dashboardMetrics = combinedMetrics;
+      } else {
+        managerPendingSummaries.clear();
 
-        if (row.level !== state.level) return;
-        if (!matchesHierarchy(row)) return;
+        // All Manager month summaries were merged in job order as they became
+        // available. Final object records do not reference daily source rows.
+        state.rows = [];
+        state.dashboardMetrics = null;
+        state.managerAggregates = finalizeManagerAggregates(
+          combinedManager.groups
+        );
+        state.managerMetrics = combinedManager.metrics;
+      }
 
-        const key = recordKey(row);
-        if (!key) return;
-
-        dedupe.set(key, row);
-      });
-
-      state.rows = [...dedupe.values()];
-
-      state.rows.sort((a, b) =>
-        (b.date_start || "").localeCompare(a.date_start || "")
-      );
+      // Do not sort source Insight rows here: KPIs are additive, charts
+      // sort their distinct date labels, and manager rows are aggregated
+      // and sorted by spend. Keeping the source order avoids an O(n log n)
+      // pass over every selected daily record on each date-range refresh.
 
       state.page = 1;
       state.reach = null;
@@ -1657,8 +2211,17 @@ function renderCalendar() {
       ).then(() => {
         if (version !== state.loadVersion) return;
 
-        renderKPIs(state.rows);
+        renderKPIs(
+          state.rows,
+          state.viewMode === "manager"
+            ? state.managerMetrics
+            : state.dashboardMetrics
+        );
       });
+
+      if (errors.length === 0) {
+        state.lastLoadSignature = loadSignature;
+      }
 
       if (errors.length) {
         showNotice(
@@ -1671,6 +2234,10 @@ function renderCalendar() {
     } catch (error) {
       if (version === state.loadVersion) {
         state.rows = [];
+        state.dashboardMetrics = null;
+        state.managerAggregates = null;
+        state.managerMetrics = null;
+        state.filteredRowCount = 0;
         state.reach = null;
         state.reachError = error.message;
 
@@ -1704,12 +2271,150 @@ function renderCalendar() {
     return groups;
   }
 
-  function renderKPIs(rows) {
-    const selectedRows = filterRowsBySelectedAccount(rows);
+  // Dashboard KPIs and charts consume the same daily source rows. Collect
+  // both summaries together so a full-range dashboard refresh scans each row
+  // once instead of doing one pass for KPIs and another for chart series.
+  function collectDashboardMetrics(rows) {
+    const spend = {};
+    let impressions = 0;
+    let clicks = 0;
+    let results = 0;
+    let leads = 0;
 
-    const spend = groupByCurrency(selectedRows);
+    const dateSet = new Set();
+    const currencySet = new Set();
+    const spendByCurrencyDate = new Map();
+    const resultsByDate = new Map();
+    const actionMetrics = { results: 0, lead_results: 0 };
+
+    for (const row of rows) {
+      const currency = row.account_currency || "UNKNOWN";
+      const date = row.date_start;
+      const spendValue = Number(row.spend) || 0;
+      getMetricValues(row, actionMetrics);
+
+      spend[currency] =
+        (spend[currency] || 0) + spendValue;
+      impressions += Number(row.impressions) || 0;
+      clicks += Number(row.clicks) || 0;
+      results += actionMetrics.results;
+      leads += actionMetrics.lead_results;
+
+      dateSet.add(date);
+      currencySet.add(currency);
+      resultsByDate.set(
+        date,
+        (resultsByDate.get(date) || 0) + actionMetrics.results
+      );
+
+      if (!date) continue;
+
+      let dailyTotals = spendByCurrencyDate.get(currency);
+      if (!dailyTotals) {
+        dailyTotals = new Map();
+        spendByCurrencyDate.set(currency, dailyTotals);
+      }
+      dailyTotals.set(
+        date,
+        (dailyTotals.get(date) || 0) + spendValue
+      );
+    }
+
+    return {
+      spend,
+      impressions,
+      clicks,
+      results,
+      leads,
+      dateSet,
+      currencySet,
+      spendByCurrencyDate,
+      resultsByDate
+    };
+  }
+
+  function createEmptyDashboardMetrics() {
+    return {
+      spend: {},
+      impressions: 0,
+      clicks: 0,
+      results: 0,
+      leads: 0,
+      dateSet: new Set(),
+      currencySet: new Set(),
+      spendByCurrencyDate: new Map(),
+      resultsByDate: new Map()
+    };
+  }
+
+  function mergeDashboardMetrics(target, source) {
+    for (const [currency, value] of Object.entries(source.spend)) {
+      target.spend[currency] =
+        (target.spend[currency] || 0) + value;
+    }
+
+    target.impressions += source.impressions;
+    target.clicks += source.clicks;
+    target.results += source.results;
+    target.leads += source.leads;
+
+    for (const date of source.dateSet) target.dateSet.add(date);
+    for (const currency of source.currencySet) target.currencySet.add(currency);
+
+    for (const [currency, sourceDates] of source.spendByCurrencyDate) {
+      let targetDates = target.spendByCurrencyDate.get(currency);
+      if (!targetDates) {
+        targetDates = new Map();
+        target.spendByCurrencyDate.set(currency, targetDates);
+      }
+
+      for (const [date, value] of sourceDates) {
+        targetDates.set(date, (targetDates.get(date) || 0) + value);
+      }
+    }
+
+    for (const [date, value] of source.resultsByDate) {
+      target.resultsByDate.set(
+        date,
+        (target.resultsByDate.get(date) || 0) + value
+      );
+    }
+
+    return target;
+  }
+
+  function renderKPIs(rows, summary = null) {
+    let spend;
+    let impressions;
+    let clicks;
+    let results;
+    let leads;
+
+    if (summary) {
+      ({ spend, impressions, clicks, results, leads } = summary);
+    } else {
+      // Reach may finish after the dashboard is first rendered. Keep this
+      // standalone KPI path for that lightweight follow-up refresh.
+      spend = {};
+      impressions = 0;
+      clicks = 0;
+      results = 0;
+      leads = 0;
+      const actionMetrics = { results: 0, lead_results: 0 };
+
+      for (const row of rows) {
+        const currency = row.account_currency || "UNKNOWN";
+        spend[currency] =
+          (spend[currency] || 0) + (Number(row.spend) || 0);
+        impressions += Number(row.impressions) || 0;
+        clicks += Number(row.clicks) || 0;
+        getMetricValues(row, actionMetrics);
+        results += actionMetrics.results;
+        leads += actionMetrics.lead_results;
+      }
+    }
+
     const spendEl = $("spendKpis");
-
     const currencies = Object.keys(spend).sort();
 
     spendEl.innerHTML = currencies.length
@@ -1723,8 +2428,7 @@ function renderCalendar() {
         `).join("")
       : '<div class="muted">Không có chi tiêu trong kỳ</div>';
 
-    $("impressionsKpi").textContent =
-      fmtNumber(sum(selectedRows, "impressions"));
+    $("impressionsKpi").textContent = fmtNumber(impressions);
 
     $("reachKpi").textContent =
       state.reach === null
@@ -1735,38 +2439,13 @@ function renderCalendar() {
       state.reachError ||
       "Reach lấy trực tiếp từ Meta theo khoảng ngày.";
 
-    $("clicksKpi").textContent =
-      fmtNumber(sum(selectedRows, "clicks"));
-
-    $("resultsKpi").textContent =
-      fmtNumber(sumMetric(selectedRows, "results"));
+    $("clicksKpi").textContent = fmtNumber(clicks);
+    $("resultsKpi").textContent = fmtNumber(results);
 
     const leadEl = $("leadKpi");
-
     if (leadEl) {
-      leadEl.textContent =
-        fmtNumber(sumMetric(selectedRows, "lead_results"));
+      leadEl.textContent = fmtNumber(leads);
     }
-  }
-
-  // =====================================
-  // DAILY CHART DATA
-  // =====================================
-
-  function aggregateDaily(rows, field) {
-    const map = new Map();
-
-    rows.forEach(row => {
-      const key = row.date_start;
-
-      map.set(
-        key,
-        (map.get(key) || 0) +
-        getMetricValue(row, field)
-      );
-    });
-
-    return map;
   }
 
   // =====================================
@@ -1783,20 +2462,21 @@ function renderCalendar() {
     }
   }
 
-  function drawCharts(rows) {
-    const selectedRows = filterRowsBySelectedAccount(rows);
+  function drawCharts(rows, summary = null) {
+    // renderDashboard supplies the KPI+chart summary from the shared row pass.
+    // Keep a fallback for any standalone chart refresh.
+    const metrics = summary || collectDashboardMetrics(rows);
+    const {
+      dateSet,
+      currencySet,
+      spendByCurrencyDate,
+      resultsByDate
+    } = metrics;
 
     destroyCharts();
 
-    const dates = [
-      ...new Set(selectedRows.map(row => row.date_start))
-    ].sort();
-
-    const currencies = [
-      ...new Set(
-        selectedRows.map(row => row.account_currency || "UNKNOWN")
-      )
-    ].sort();
+    const dates = [...dateSet].sort();
+    const currencies = [...currencySet].sort();
 
     const spendHost = $("spendCharts");
 
@@ -1823,18 +2503,8 @@ function renderCalendar() {
         card.append(title, canvasWrap);
         spendHost.appendChild(card);
 
-        const values = dates.map(date =>
-          selectedRows
-            .filter(row =>
-              row.date_start === date &&
-              (row.account_currency || "UNKNOWN") === currency
-            )
-            .reduce(
-              (total, row) =>
-                total + (Number(row.spend) || 0),
-              0
-            )
-        );
+        const dailyTotals = spendByCurrencyDate.get(currency);
+        const values = dates.map(date => dailyTotals?.get(date) || 0);
 
         const chart = new Chart(canvas, {
           type: "line",
@@ -1878,10 +2548,7 @@ function renderCalendar() {
                 ticks: {
                   font: { size: 8 },
                   callback: value =>
-                    new Intl.NumberFormat("vi-VN", {
-                      notation: "compact",
-                      maximumFractionDigits: 1
-                    }).format(value)
+                    compactNumberFormatter.format(value)
                 }
               }
             }
@@ -1892,7 +2559,7 @@ function renderCalendar() {
       });
     }
 
-    const resultsMap = aggregateDaily(selectedRows, "results");
+    const resultsMap = resultsByDate;
 
     state.resultsChart = new Chart(
       $("resultsChart"),
@@ -1936,26 +2603,99 @@ function renderCalendar() {
   // AGGREGATE BY OBJECT ID
   // =====================================
 
+  const AGGREGATE_METADATA_FIELDS = [
+    "account_name",
+    "campaign_name",
+    "adset_name",
+    "ad_name",
+    "account_currency",
+    "result_type"
+  ];
+
+  // Most objects have only one daily source row in short date ranges.
+  // Keep that row as a direct reference and allocate _source_rows only when
+  // a second daily row is found. Advanced columns can request a lazy view.
+  const aggregateSourceRowsViewCache = new WeakMap();
+
+  function getAggregateSourceRows(row) {
+    if (Array.isArray(row?._source_rows)) {
+      return row._source_rows;
+    }
+
+    let cached = aggregateSourceRowsViewCache.get(row);
+    if (cached) return cached;
+
+    cached = [row?._source_row || row];
+    aggregateSourceRowsViewCache.set(row, cached);
+    return cached;
+  }
+
+  // Ads Manager loads a single selected account before aggregation. Use its
+  // object ID directly as the Map key; no composite key string is needed.
   function aggregateByObject(rows) {
-    const selectedRows = filterRowsBySelectedAccount(rows);
+    if (
+      state.viewMode === "manager" &&
+      Array.isArray(state.managerAggregates)
+    ) {
+      return state.managerAggregates;
+    }
+
+    const selectedAccountId = normalizeAccountId(
+      state.selectedManagerAccountId || getSelectedAccountId()
+    );
+    const cached = state.aggregateCache;
+
+    if (
+      cached.sourceRows === rows &&
+      cached.level === state.level &&
+      cached.accountId === selectedAccountId &&
+      cached.value
+    ) {
+      return cached.value;
+    }
+
     const groups = new Map();
+    // Record first-seen order directly. This preserves stable spend ties and
+    // avoids copying Map.values() into another array after grouping.
+    const aggregated = [];
+    const actionMetrics = { results: 0, lead_results: 0 };
 
-    selectedRows.forEach(row => {
-      if (!row || row.level !== state.level) return;
+    // Filter account scope during grouping to avoid allocating a second
+    // array containing every selected row.
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      if (row.level !== state.level) continue;
 
-      const accountId = normalizeAccountId(row.account_id);
+      // loadRows() scopes the manager view to the selected account; retain an
+      // explicit guard so mixed-account input can never merge same-ID objects.
+      const accountId = getRowAccountId(row);
+      if (accountId !== selectedAccountId) continue;
+
       const objectId = getObjectId(row);
+      if (!objectId) continue;
 
-      if (!accountId || !objectId) return;
-
-      const key = `${accountId}|${state.level}|${objectId}`;
-
-      if (!groups.has(key)) {
-        groups.set(key, {
-          ...row,
+      let item = groups.get(objectId);
+      if (!item) {
+        // Keep only fields consumed directly by the aggregate table.
+        // Compact source rows retain the selectable metric fields, actions,
+        // video arrays and ranking values needed by advanced columns.
+        item = {
+          account_id: row.account_id,
+          account_name: row.account_name,
+          account_currency: row.account_currency,
+          level: row.level,
+          campaign_id: row.campaign_id,
+          campaign_name: row.campaign_name,
+          adset_id: row.adset_id,
+          adset_name: row.adset_name,
+          ad_id: row.ad_id,
+          ad_name: row.ad_name,
+          date_start: row.date_start,
+          date_stop: row.date_stop,
+          frequency: row.frequency,
+          cost_per_thruplay: row.cost_per_thruplay,
+          result_type: row.result_type,
           _object_id: objectId,
-          _period_start: row.date_start || "",
-          _period_end: row.date_stop || row.date_start || "",
           spend: 0,
           impressions: 0,
           clicks: 0,
@@ -1964,67 +2704,56 @@ function renderCalendar() {
           reach: null,
           ctr: 0,
           cpc: null,
-          _daily_rows: 0,
-          _source_rows: []
-        });
+          _source_row: row
+        };
+        groups.set(objectId, item);
+        aggregated.push(item);
+      } else if (item._source_row) {
+        // Promote the single-row reference to an array only when necessary.
+        item._source_rows = [item._source_row, row];
+        delete item._source_row;
+      } else {
+        item._source_rows.push(row);
       }
-
-      const item = groups.get(key);
-      item._source_rows.push(row);
 
       item.spend += Number(row.spend) || 0;
       item.impressions += Number(row.impressions) || 0;
       item.clicks += Number(row.clicks) || 0;
-      item.results += getMetricValue(row, "results");
-      item.lead_results += getMetricValue(row, "lead_results");
-      item._daily_rows++;
+      getMetricValues(row, actionMetrics);
+      item.results += actionMetrics.results;
+      item.lead_results += actionMetrics.lead_results;
 
-      const dateStart = row.date_start || "";
-      const dateStop = row.date_stop || dateStart;
-
-      if (
-        dateStart &&
-        (!item._period_start || dateStart < item._period_start)
-      ) {
-        item._period_start = dateStart;
-      }
-
-      if (
-        dateStop &&
-        (!item._period_end || dateStop > item._period_end)
-      ) {
-        item._period_end = dateStop;
-      }
-
-      [
-        "account_name",
-        "campaign_name",
-        "adset_name",
-        "ad_name",
-        "account_currency",
-        "result_type"
-      ].forEach(field => {
+      for (const field of AGGREGATE_METADATA_FIELDS) {
         if (row[field]) {
           item[field] = row[field];
         }
-      });
-    });
+      }
+    }
 
-    return [...groups.values()]
-      .map(item => {
-        item.ctr = item.impressions
-          ? (item.clicks / item.impressions) * 100
-          : 0;
+    // Finalize in place: no Map.values() copy and no second map() array.
+    for (const item of aggregated) {
+      item.ctr = item.impressions
+        ? (item.clicks / item.impressions) * 100
+        : 0;
 
-        item.cpc = item.clicks
-          ? item.spend / item.clicks
-          : null;
+      item.cpc = item.clicks
+        ? item.spend / item.clicks
+        : null;
 
-        item.reach = null;
+      item.reach = null;
+    }
 
-        return item;
-      })
-      .sort((a, b) => b.spend - a.spend);
+    // Array#sort is stable, so equal-spend rows keep their first-seen order.
+    aggregated.sort((a, b) => b.spend - a.spend);
+
+    state.aggregateCache = {
+      sourceRows: rows,
+      level: state.level,
+      accountId: selectedAccountId,
+      value: aggregated
+    };
+
+    return aggregated;
   }
 
   const TABLE_PRESETS = {
@@ -2048,70 +2777,813 @@ function renderCalendar() {
     all: [["Chi tiêu","spend"],["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Nhấp","clicks"],["Nhấp duy nhất","unique_clicks"],["Nhấp liên kết","inline_link_clicks"],["Nhấp ra ngoài","outbound_clicks"],["CTR","ctr"],["CPC","cpc"],["CPM","cpm"],["Lead","lead_results"],["Tin nhắn","results"],["Phát video","video_play_actions"],["Mua hàng","action:purchase"],["ROAS","purchase_roas"]]
   };
 
-  function tableMetricValue(row, key) {
-    const sources = row._source_rows || [row];
-    // Tính CTR/CPC liên kết trên tổng dữ liệu gốc để đúng khi cộng dồn nhiều ngày.
-    if (key === "inline_link_click_ctr") {
-      const clicks = sources.reduce((sum,x)=>sum+(Number(x.inline_link_clicks)||0),0);
-      const impressions = sources.reduce((sum,x)=>sum+(Number(x.impressions)||0),0);
-      return impressions > 0 ? clicks / impressions * 100 : null;
-    }
-    if (key === "cost_per_inline_link_click") {
-      const spend = sources.reduce((sum,x)=>sum+(Number(x.spend)||0),0);
-      const clicks = sources.reduce((sum,x)=>sum+(Number(x.inline_link_clicks)||0),0);
-      return clicks > 0 ? spend / clicks : null;
-    }
-    if (key.startsWith("action:")) {
-      const type = key.slice(7);
-      let total = 0, found = false;
-      for (const source of sources) {
-        const actions = source.raw_insights?.actions || source.actions || [];
-        for (const action of actions) if (action.action_type === type) { total += Number(action.value) || 0; found = true; }
+  // Cache derived table metrics per aggregated row. A row is rebuilt when data or
+  // hierarchy changes, so the WeakMap cannot retain stale values across renders.
+  const tableMetricCache = new WeakMap();
+  const sourceMetricSummaryCache = new WeakMap();
+
+  // Several derived columns need the same totals from the underlying daily rows.
+  // Build those totals once per aggregated row instead of rescanning _source_rows
+  // independently for every column.
+  function getSourceMetricSummary(row) {
+    let summary = sourceMetricSummaryCache.get(row);
+    if (summary) return summary;
+
+    const sources = getAggregateSourceRows(row);
+    summary = {
+      inlineLinkClicks: 0,
+      impressions: 0,
+      spend: 0,
+      outboundClicks: 0,
+      actionTotals: new Map()
+    };
+
+    for (const source of sources) {
+      summary.inlineLinkClicks += Number(source.inline_link_clicks) || 0;
+      summary.impressions += Number(source.impressions) || 0;
+      summary.spend += Number(source.spend) || 0;
+      summary.outboundClicks += Number(source.outbound_clicks) || 0;
+
+      const actions = source.raw_insights?.actions || source.actions || [];
+      for (const action of actions) {
+        if (!action || action.action_type == null) continue;
+        const type = action.action_type;
+        summary.actionTotals.set(
+          type,
+          (summary.actionTotals.get(type) || 0) + (Number(action.value) || 0)
+        );
       }
-      return found ? total : null;
+    }
+
+    sourceMetricSummaryCache.set(row, summary);
+    return summary;
+  }
+
+  const VIDEO_METRIC_KEYS = new Set([
+    "video_play_actions",
+    "video_30_sec_watched_actions",
+    "video_p25_watched_actions",
+    "video_p50_watched_actions",
+    "video_p75_watched_actions",
+    "video_p95_watched_actions",
+    "video_p100_watched_actions"
+  ]);
+  // Indexed fixed lists avoid creating Set iterators in each source-row scan.
+  const VIDEO_METRIC_KEY_LIST = [...VIDEO_METRIC_KEYS];
+
+  const videoMetricSummaryCache = new WeakMap();
+
+  function getVideoMetricSummary(row, requestedKey) {
+    let summary = videoMetricSummaryCache.get(row);
+    if (!summary) {
+      summary = {
+        totals: new Map(),
+        found: new Set(),
+        processed: new Set()
+      };
+      videoMetricSummaryCache.set(row, summary);
+    }
+
+    const sources = getAggregateSourceRows(row);
+
+    const processKey = key => {
+      if (!key || summary.processed.has(key)) return;
+
+      let total = 0;
+      let found = false;
+      for (const source of sources) {
+        const values = source.raw_insights?.[key] || source[key] || [];
+        if (!Array.isArray(values)) continue;
+
+        found = true;
+        for (const item of values) {
+          total += Number(item.value) || 0;
+        }
+      }
+
+      if (found) {
+        summary.found.add(key);
+        summary.totals.set(key, total);
+      }
+      summary.processed.add(key);
+    };
+
+    // Iterate the shared fixed key set directly; avoid allocating a new Set
+    // for every metric lookup. Process custom video keys separately.
+    for (const key of VIDEO_METRIC_KEYS) {
+      processKey(key);
+    }
+    if (!VIDEO_METRIC_KEYS.has(requestedKey)) {
+      processKey(requestedKey);
+    }
+
+    return summary;
+  }
+
+  function tableMetricValue(row, key) {
+    if (!row || typeof row !== "object") return null;
+
+    // Normal Ads Manager rows already carry compact, pre-aggregated metrics.
+    // Their lookups are O(1), so a per-row Map only adds retained allocations
+    // as users visit more pages or switch presets. Keep memoization for legacy
+    // rows whose metric values still need to be derived from source records.
+    if (row._managerMetricAccumulator) {
+      return computeManagerAggregateMetric(row, key);
+    }
+
+    let cached = tableMetricCache.get(row);
+    if (!cached) {
+      cached = new Map();
+      tableMetricCache.set(row, cached);
+    }
+    if (cached.has(key)) return cached.get(key);
+    const value = computeTableMetricValue(row, key);
+    cached.set(key, value);
+    return value;
+  }
+
+  function computeTableMetricValue(row, key) {
+    if (row._managerMetricAccumulator) {
+      return computeManagerAggregateMetric(row, key);
+    }
+
+    // Tính CTR/CPC liên kết trên tổng dữ liệu gốc để đúng khi cộng dồn nhiều ngày.
+    if (
+      key === "inline_link_click_ctr" ||
+      key === "cost_per_inline_link_click" ||
+      key.startsWith("action:") ||
+      key === "outbound_clicks_ctr" ||
+      key === "cost_per_outbound_click"
+    ) {
+      const summary = getSourceMetricSummary(row);
+      if (key === "inline_link_click_ctr") {
+        return summary.impressions > 0
+          ? summary.inlineLinkClicks / summary.impressions * 100
+          : null;
+      }
+      if (key === "cost_per_inline_link_click") {
+        return summary.inlineLinkClicks > 0
+          ? summary.spend / summary.inlineLinkClicks
+          : null;
+      }
+      if (key.startsWith("action:")) {
+        const type = key.slice(7);
+        return summary.actionTotals.has(type)
+          ? summary.actionTotals.get(type) || 0
+          : null;
+      }
+      if (key === "outbound_clicks_ctr") {
+        return row.impressions
+          ? summary.outboundClicks / row.impressions * 100
+          : null;
+      }
+      return summary.outboundClicks
+        ? row.spend / summary.outboundClicks
+        : null;
     }
     if (key === "results" || key === "lead_results" || key === "reach" || key === "frequency") return row[key] ?? null;
     if (key === "ctr") return row.impressions ? row.clicks / row.impressions * 100 : null;
     if (key === "cpc") return row.clicks ? row.spend / row.clicks : null;
     if (key === "cpm") return row.impressions ? row.spend / row.impressions * 1000 : null;
-    if (key === "outbound_clicks_ctr") { const n=sources.reduce((s,x)=>s+(Number(x.outbound_clicks)||0),0); return row.impressions ? n/row.impressions*100 : null; }
-    if (key === "cost_per_outbound_click") { const n=sources.reduce((s,x)=>s+(Number(x.outbound_clicks)||0),0); return n ? row.spend/n : null; }
     if (key === "cost_per_thruplay") return row.cost_per_thruplay ?? null;
     if (key.startsWith("video_")) {
-      let total=0,found=false;
-      for (const source of sources) { const values=source.raw_insights?.[key]||source[key]||[]; if(Array.isArray(values)) for(const item of values){total+=Number(item.value)||0;found=true;} }
-      return found?total:null;
+      const summary = getVideoMetricSummary(row, key);
+      return summary.found.has(key)
+        ? (summary.totals.get(key) || 0)
+        : null;
     }
-    if (["quality_ranking","engagement_rate_ranking","conversion_rate_ranking","purchase_roas"].includes(key)) {
-      const value=sources.map(x=>x[key]??x.raw_insights?.[key]).find(x=>x!==undefined&&x!==null);
-      return Array.isArray(value)?(value[0]?.value??null):value;
+    if (RANKING_METRIC_KEYS.has(key)) {
+      const sources = getAggregateSourceRows(row);
+      let value;
+      for (const source of sources) {
+        const candidate = source[key] ?? source.raw_insights?.[key];
+        if (candidate !== undefined && candidate !== null) {
+          value = candidate;
+          break;
+        }
+      }
+      return Array.isArray(value) ? (value[0]?.value ?? null) : (value ?? null);
     }
+    const sources = getAggregateSourceRows(row);
     return sources.reduce((sum,x)=>sum+(Number(x[key])||0),0);
   }
 
-  function formatTableMetric(value,key,currency) {
-    if(value===null||value===undefined||value==="") return "—";
-    if(["spend","cpc","cpm","cost_per_inline_link_click","cost_per_outbound_click","cost_per_thruplay"].includes(key)) return fmtMoney(value,currency);
-    if(["ctr","inline_link_click_ctr","outbound_clicks_ctr"].includes(key)) return Number(value).toLocaleString("vi-VN",{maximumFractionDigits:2})+"%";
-    if(["frequency","purchase_roas"].includes(key)) return Number(value).toLocaleString("vi-VN",{maximumFractionDigits:2});
+  const RANKING_METRIC_KEYS = new Set([
+    "quality_ranking",
+    "engagement_rate_ranking",
+    "conversion_rate_ranking",
+    "purchase_roas"
+  ]);
+  const RANKING_METRIC_KEY_LIST = [...RANKING_METRIC_KEYS];
+
+  const MONEY_METRIC_KEYS = new Set([
+    "spend", "cpc", "cpm", "cost_per_inline_link_click",
+    "cost_per_outbound_click", "cost_per_thruplay"
+  ]);
+  const PERCENT_METRIC_KEYS = new Set([
+    "ctr", "inline_link_click_ctr", "outbound_clicks_ctr"
+  ]);
+  const DECIMAL_METRIC_KEYS = new Set(["frequency", "purchase_roas"]);
+
+  function formatTableMetric(value, key, currency) {
+    if (value === null || value === undefined || value === "") return "—";
+    if (MONEY_METRIC_KEYS.has(key)) return fmtMoney(value, currency);
+    if (PERCENT_METRIC_KEYS.has(key)) {
+      return percentFormatter.format(Number(value)) + "%";
+    }
+    if (DECIMAL_METRIC_KEYS.has(key)) {
+      return decimalFormatter.format(Number(value));
+    }
     return fmtNumber(value);
   }
 
 
   // Tùy chỉnh và lưu bộ cột riêng như Meta Ads Manager.
+  const IDENTITY_METRIC_KEYS = new Set([
+    "date_start", "date_stop", "account_name", "account_id",
+    "campaign_name", "campaign_id", "adset_name", "adset_id",
+    "ad_name", "ad_id", "account_currency"
+  ]);
+
   const COLUMN_CATALOG = (() => {
     const unique = new Map();
     Object.values(TABLE_PRESETS).flat().forEach(([label,key]) => { if(!unique.has(key)) unique.set(key,{label,key}); });
     [["Ngày bắt đầu","date_start"],["Ngày kết thúc","date_stop"],["Tài khoản","account_name"],["ID tài khoản","account_id"],["Tên chiến dịch","campaign_name"],["ID chiến dịch","campaign_id"],["Tên nhóm quảng cáo","adset_name"],["ID nhóm quảng cáo","adset_id"],["Tên quảng cáo","ad_name"],["ID quảng cáo","ad_id"],["Tiền tệ","account_currency"],["Số tiền đã chi tiêu","spend"],["Hiển thị","impressions"],["Tiếp cận","reach"],["Tần suất","frequency"],["Tất cả lượt nhấp","clicks"],["Nhấp liên kết","inline_link_clicks"],["CTR (liên kết)","inline_link_click_ctr"],["CPC (liên kết)","cost_per_inline_link_click"],["Nhấp ra ngoài","outbound_clicks"],["Lượt xem trang đích","action:landing_page_view"],["CTR (tất cả)","ctr"],["CPC (tất cả)","cpc"],["CPM","cpm"],["Lead","lead_results"],["Kết quả","results"],["Phản hồi tin nhắn mới","action:onsite_conversion.messaging_first_reply"],["Mua hàng","action:purchase"],["Thêm vào giỏ hàng","action:add_to_cart"],["Bắt đầu thanh toán","action:initiated_checkout"],["Tương tác bài viết","action:post_engagement"],["Bình luận","action:comment"],["Cảm xúc","action:post_reaction"],["Lượt phát video","video_play_actions"],["Xem video 25%","video_p25_watched_actions"],["Xem video 50%","video_p50_watched_actions"],["Xem video 75%","video_p75_watched_actions"],["Xem video 95%","video_p95_watched_actions"],["Xem video 100%","video_p100_watched_actions"],["Xếp hạng chất lượng","quality_ranking"],["Xếp hạng tương tác","engagement_rate_ranking"],["Xếp hạng chuyển đổi","conversion_rate_ranking"]].forEach(([label,key])=>{if(!unique.has(key))unique.set(key,{label,key});});
     return [...unique.values()];
   })();
+  const COLUMN_BY_KEY = new Map(
+    COLUMN_CATALOG.map(column => [column.key, column])
+  );
+
+  // The monthly cache is shared by Dashboard and Ads Manager. Retaining the
+  // complete Meta raw_insights object wastes memory because the UI reads only
+  // action arrays, supported video metrics and ranking fields from it.
+  // Keep every selectable table metric while dropping unrelated payload data.
+  const COMPACT_INSIGHT_SOURCE_FIELDS = new Set([
+    "account_id", "account_name", "account_currency", "level",
+    "campaign_id", "campaign_name", "adset_id", "adset_name",
+    "ad_id", "ad_name", "date_start", "date_stop",
+    "spend", "impressions", "clicks",
+    "message_results", "results", "lead_results", "action_totals",
+    "frequency", "cost_per_thruplay", "result_type", "actions",
+    ...COLUMN_CATALOG
+      .map(column => column.key)
+      .filter(key => key && !key.startsWith("action:"))
+  ]);
+
+  const COMPACT_RAW_INSIGHT_FIELDS = new Set([
+    "actions",
+    ...VIDEO_METRIC_KEYS,
+    ...RANKING_METRIC_KEYS
+  ]);
+
+  const hasOwnInsightField = (object, key) =>
+    Object.prototype.hasOwnProperty.call(object, key);
+
+  function compactInsightRow(row) {
+    if (!row || typeof row !== "object") return row;
+
+    // loadAccountMonth calls this on a freshly JSON-parsed row before the
+    // payload enters shared cache state. If every own enumerable field is
+    // already in the supported projection, reuse the row rather than creating
+    // a second object for every daily record in a 365-day load.
+    let needsTopLevelCopy = false;
+    for (const key in row) {
+      if (!hasOwnInsightField(row, key)) {
+        // Keep the historical behavior for unusual non-JSON objects with
+        // inherited enumerable properties: the projected row excludes them.
+        needsTopLevelCopy = true;
+        break;
+      }
+      if (
+        key !== "raw_insights" &&
+        !COMPACT_INSIGHT_SOURCE_FIELDS.has(key)
+      ) {
+        needsTopLevelCopy = true;
+        break;
+      }
+    }
+
+    let compact = row;
+    if (needsTopLevelCopy) {
+      compact = {};
+      for (const key in row) {
+        if (
+          hasOwnInsightField(row, key) &&
+          COMPACT_INSIGHT_SOURCE_FIELDS.has(key)
+        ) {
+          compact[key] = row[key];
+        }
+      }
+    }
+
+    const rawInsights = row.raw_insights;
+    if (
+      rawInsights &&
+      typeof rawInsights === "object" &&
+      !Array.isArray(rawInsights)
+    ) {
+      let hasCompactRawFields = false;
+      let hasUnsupportedRawFields = false;
+
+      // Reuse an already-compact raw_insights object. Only allocate a nested
+      // projection when an unsupported own or inherited field is present.
+      for (const key in rawInsights) {
+        if (!hasOwnInsightField(rawInsights, key)) {
+          hasUnsupportedRawFields = true;
+          continue;
+        }
+        if (COMPACT_RAW_INSIGHT_FIELDS.has(key)) {
+          hasCompactRawFields = true;
+        } else {
+          hasUnsupportedRawFields = true;
+        }
+      }
+
+      if (!hasCompactRawFields) {
+        delete compact.raw_insights;
+      } else if (!hasUnsupportedRawFields) {
+        compact.raw_insights = rawInsights;
+      } else {
+        const compactRawInsights = {};
+        for (const key in rawInsights) {
+          if (
+            hasOwnInsightField(rawInsights, key) &&
+            COMPACT_RAW_INSIGHT_FIELDS.has(key)
+          ) {
+            compactRawInsights[key] = rawInsights[key];
+          }
+        }
+        compact.raw_insights = compactRawInsights;
+      }
+    } else {
+      delete compact.raw_insights;
+    }
+
+    return compact;
+  }
+
+  // Ads Manager reduces each account/month payload to object-level summaries.
+  // These summaries retain every selectable metric but never hold daily source rows.
+  function createEmptyManagerMetrics() {
+    return {
+      spend: {},
+      impressions: 0,
+      clicks: 0,
+      results: 0,
+      leads: 0
+    };
+  }
+
+  function addManagerKpiRow(
+    metrics,
+    row,
+    spend,
+    impressions,
+    clicks,
+    actionMetrics
+  ) {
+    const currency = row.account_currency || "UNKNOWN";
+    metrics.spend[currency] =
+      (metrics.spend[currency] || 0) + spend;
+    metrics.impressions += impressions;
+    metrics.clicks += clicks;
+    metrics.results += actionMetrics.results;
+    metrics.leads += actionMetrics.lead_results;
+  }
+
+  function createManagerMetricAccumulator() {
+    return {
+      unique_clicks: 0,
+      inline_link_clicks: 0,
+      outbound_clicks: 0,
+      // Action and video arrays are sparse. Allocate their maps only when a
+      // source row carries values for the corresponding custom columns.
+      actionTotals: null,
+      videoTotals: null,
+      rankingValues: null
+    };
+  }
+
+  function createManagerAggregateRow(row, objectId) {
+    return {
+      account_id: row.account_id,
+      account_name: row.account_name,
+      account_currency: row.account_currency,
+      level: row.level,
+      campaign_id: row.campaign_id,
+      campaign_name: row.campaign_name,
+      adset_id: row.adset_id,
+      adset_name: row.adset_name,
+      ad_id: row.ad_id,
+      ad_name: row.ad_name,
+      date_start: row.date_start,
+      date_stop: row.date_stop,
+      frequency: row.frequency,
+      cost_per_thruplay: row.cost_per_thruplay,
+      result_type: row.result_type,
+      _object_id: objectId,
+      spend: 0,
+      impressions: 0,
+      clicks: 0,
+      results: 0,
+      lead_results: 0,
+      reach: null,
+      ctr: 0,
+      cpc: null,
+      _managerMetricAccumulator: createManagerMetricAccumulator()
+    };
+  }
+
+  function addManagerSourceRow(
+    item,
+    row,
+    spend,
+    impressions,
+    clicks,
+    actionMetrics
+  ) {
+    item.spend += spend;
+    item.impressions += impressions;
+    item.clicks += clicks;
+    item.results += actionMetrics.results;
+    item.lead_results += actionMetrics.lead_results;
+
+    // Last truthy daily metadata wins; frequency and cost-per-ThruPlay keep
+    // the first source value, matching the original aggregate path.
+    if (row.account_name) item.account_name = row.account_name;
+    if (row.campaign_name) item.campaign_name = row.campaign_name;
+    if (row.adset_name) item.adset_name = row.adset_name;
+    if (row.ad_name) item.ad_name = row.ad_name;
+    if (row.account_currency) item.account_currency = row.account_currency;
+    if (row.result_type) item.result_type = row.result_type;
+
+    const summary = item._managerMetricAccumulator;
+
+    const uniqueClicks = Number(row.unique_clicks) || 0;
+    const inlineLinkClicks = Number(row.inline_link_clicks) || 0;
+    const outboundClicks = Number(row.outbound_clicks) || 0;
+    if (uniqueClicks) summary.unique_clicks += uniqueClicks;
+    if (inlineLinkClicks) summary.inline_link_clicks += inlineLinkClicks;
+    if (outboundClicks) summary.outbound_clicks += outboundClicks;
+
+    // Current normalized records already carry action_totals. Reuse this
+    // compact aggregate for custom action columns; older monthly records keep
+    // the raw-actions fallback until they are refreshed by the backend.
+    const rawInsights = row.raw_insights;
+    const actionTotals = row.action_totals;
+    let accumulatedActions = summary.actionTotals;
+    if (
+      actionTotals &&
+      typeof actionTotals === "object" &&
+      !Array.isArray(actionTotals)
+    ) {
+      for (const type of Object.keys(actionTotals)) {
+        if (!accumulatedActions) {
+          accumulatedActions = summary.actionTotals = Object.create(null);
+        }
+        accumulatedActions[type] =
+          (accumulatedActions[type] || 0) +
+          (Number(actionTotals[type]) || 0);
+      }
+    } else {
+      // Missing action arrays need no fallback [] allocation: undefined and
+      // an empty array have the same no-items behavior for this loop.
+      const actions = rawInsights?.actions || row.actions;
+      if (Array.isArray(actions)) {
+        for (const action of actions) {
+          if (!action || action.action_type == null) continue;
+          if (!accumulatedActions) {
+            accumulatedActions = summary.actionTotals = Object.create(null);
+          }
+          const type = String(action.action_type);
+          accumulatedActions[type] =
+            (accumulatedActions[type] || 0) + (Number(action.value) || 0);
+        }
+      }
+    }
+
+    let videoTotals = summary.videoTotals;
+    for (let metricIndex = 0; metricIndex < VIDEO_METRIC_KEY_LIST.length; metricIndex++) {
+      const key = VIDEO_METRIC_KEY_LIST[metricIndex];
+      // Avoid allocating a new empty array for every missing metric on every
+      // source row. Array.isArray(undefined) takes the same early exit.
+      const values = rawInsights?.[key] || row[key];
+      if (!Array.isArray(values) || values.length === 0) continue;
+
+      if (!videoTotals) {
+        videoTotals = summary.videoTotals = Object.create(null);
+      }
+      let total = videoTotals[key] || 0;
+      for (const value of values) {
+        total += Number(value?.value) || 0;
+      }
+      videoTotals[key] = total;
+    }
+
+    let rankingValues = summary.rankingValues;
+    for (let rankingIndex = 0; rankingIndex < RANKING_METRIC_KEY_LIST.length; rankingIndex++) {
+      const key = RANKING_METRIC_KEY_LIST[rankingIndex];
+      if (rankingValues && hasOwnInsightField(rankingValues, key)) continue;
+      const candidate = row[key] ?? rawInsights?.[key];
+      if (candidate === undefined || candidate === null) continue;
+      if (!rankingValues) {
+        rankingValues = summary.rankingValues = Object.create(null);
+      }
+      rankingValues[key] = Array.isArray(candidate)
+        ? (candidate[0]?.value ?? null)
+        : candidate;
+    }
+  }
+
+  // Add one deduplicated monthly row to a summary. For jobs that complete
+  // in deterministic order, the groups Map can be the final combined Map;
+  // out-of-order jobs still use an isolated monthly Map and merge later.
+  function addManagerJobSummaryRow(summary, row, actionMetrics) {
+    // Read the three shared numeric KPIs once; both the page KPIs and each
+    // object aggregate consume the same normalized values.
+    const spend = Number(row.spend) || 0;
+    const impressions = Number(row.impressions) || 0;
+    const clicks = Number(row.clicks) || 0;
+    getMetricValues(row, actionMetrics);
+    addManagerKpiRow(
+      summary.metrics,
+      row,
+      spend,
+      impressions,
+      clicks,
+      actionMetrics
+    );
+
+    const objectId = getObjectId(row);
+    if (!objectId) return;
+    let item = summary.groups.get(objectId);
+    if (!item) {
+      item = createManagerAggregateRow(row, objectId);
+      summary.groups.set(objectId, item);
+    }
+    addManagerSourceRow(
+      item,
+      row,
+      spend,
+      impressions,
+      clicks,
+      actionMetrics
+    );
+  }
+
+  function createManagerJobSummary(rows) {
+    const summary = {
+      groups: new Map(),
+      metrics: createEmptyManagerMetrics()
+    };
+    const actionMetrics = { results: 0, lead_results: 0 };
+
+    for (const row of rows) {
+      addManagerJobSummaryRow(summary, row, actionMetrics);
+    }
+
+    return summary;
+  }
+
+  function mergeManagerMetricAccumulator(target, source) {
+    target.unique_clicks += source.unique_clicks;
+    target.inline_link_clicks += source.inline_link_clicks;
+    target.outbound_clicks += source.outbound_clicks;
+    if (source.actionTotals) {
+      let targetActionTotals = target.actionTotals;
+      if (!targetActionTotals) {
+        // The source month is cleared after this merge, so its owned map can
+        // become the destination without allocating and copying a duplicate.
+        target.actionTotals = source.actionTotals;
+      } else {
+        for (const key of Object.keys(source.actionTotals)) {
+          targetActionTotals[key] =
+            (targetActionTotals[key] || 0) + source.actionTotals[key];
+        }
+      }
+    }
+    if (source.videoTotals) {
+      let targetVideoTotals = target.videoTotals;
+      if (!targetVideoTotals) {
+        target.videoTotals = source.videoTotals;
+      } else {
+        for (const key of Object.keys(source.videoTotals)) {
+          targetVideoTotals[key] =
+            (targetVideoTotals[key] || 0) + source.videoTotals[key];
+        }
+      }
+    }
+    if (source.rankingValues) {
+      let targetRankingValues = target.rankingValues;
+      if (!targetRankingValues) {
+        target.rankingValues = source.rankingValues;
+      } else {
+        for (const key of Object.keys(source.rankingValues)) {
+          if (!hasOwnInsightField(targetRankingValues, key)) {
+            targetRankingValues[key] = source.rankingValues[key];
+          }
+        }
+      }
+    }
+  }
+
+  function mergeManagerAggregateRow(target, source) {
+    target.spend += source.spend;
+    target.impressions += source.impressions;
+    target.clicks += source.clicks;
+    target.results += source.results;
+    target.lead_results += source.lead_results;
+
+    if (source.account_name) target.account_name = source.account_name;
+    if (source.campaign_name) target.campaign_name = source.campaign_name;
+    if (source.adset_name) target.adset_name = source.adset_name;
+    if (source.ad_name) target.ad_name = source.ad_name;
+    if (source.account_currency) target.account_currency = source.account_currency;
+    if (source.result_type) target.result_type = source.result_type;
+
+    mergeManagerMetricAccumulator(
+      target._managerMetricAccumulator,
+      source._managerMetricAccumulator
+    );
+  }
+
+  function mergeManagerMetrics(target, source) {
+    for (const [currency, value] of Object.entries(source.spend)) {
+      target.spend[currency] =
+        (target.spend[currency] || 0) + value;
+    }
+    target.impressions += source.impressions;
+    target.clicks += source.clicks;
+    target.results += source.results;
+    target.leads += source.leads;
+  }
+
+  function createEmptyManagerJobSummary() {
+    return {
+      groups: new Map(),
+      metrics: createEmptyManagerMetrics()
+    };
+  }
+
+  function mergeManagerJobSummary(target, source) {
+    mergeManagerMetrics(target.metrics, source.metrics);
+
+    // The first non-empty monthly summary can hand over its Map directly:
+    // this combined summary is the only remaining owner after the ordered
+    // merge, so copying every object key into the pre-created empty Map is
+    // unnecessary. Later months still merge into the established Map.
+    if (target.groups.size === 0 && source.groups.size > 0) {
+      target.groups = source.groups;
+      return;
+    }
+
+    for (const [objectId, sourceRow] of source.groups) {
+      const targetRow = target.groups.get(objectId);
+      if (!targetRow) {
+        target.groups.set(objectId, sourceRow);
+      } else {
+        mergeManagerAggregateRow(targetRow, sourceRow);
+      }
+    }
+
+    // Source groups no longer own any rows after this deterministic merge.
+    source.groups.clear();
+  }
+
+  function finalizeManagerAggregates(groups) {
+    const aggregated = [...groups.values()];
+    groups.clear();
+
+    for (const item of aggregated) {
+      item.ctr = item.impressions
+        ? (item.clicks / item.impressions) * 100
+        : 0;
+      item.cpc = item.clicks
+        ? item.spend / item.clicks
+        : null;
+      item.reach = null;
+    }
+
+    // Keep the same stable spend-descending ordering as the daily-row path.
+    aggregated.sort((a, b) => b.spend - a.spend);
+    return aggregated;
+  }
+
+  function computeManagerAggregateMetric(row, key) {
+    const summary = row._managerMetricAccumulator;
+    if (!summary) return null;
+
+    if (key === "spend" || key === "impressions" || key === "clicks") {
+      return Number(row[key]) || 0;
+    }
+
+    if (
+      key === "inline_link_click_ctr" ||
+      key === "cost_per_inline_link_click"
+    ) {
+      const linkClicks = summary.inline_link_clicks || 0;
+      if (key === "inline_link_click_ctr") {
+        return row.impressions > 0
+          ? linkClicks / row.impressions * 100
+          : null;
+      }
+      return linkClicks > 0 ? row.spend / linkClicks : null;
+    }
+
+    if (key.startsWith("action:")) {
+      const type = key.slice(7);
+      const actionTotals = summary.actionTotals;
+      return actionTotals && hasOwnInsightField(actionTotals, type)
+        ? (actionTotals[type] || 0)
+        : null;
+    }
+
+    if (
+      key === "outbound_clicks_ctr" ||
+      key === "cost_per_outbound_click"
+    ) {
+      const outboundClicks = summary.outbound_clicks || 0;
+      if (key === "outbound_clicks_ctr") {
+        return row.impressions > 0
+          ? outboundClicks / row.impressions * 100
+          : null;
+      }
+      return outboundClicks > 0 ? row.spend / outboundClicks : null;
+    }
+
+    if (
+      key === "results" || key === "lead_results" ||
+      key === "reach" || key === "frequency"
+    ) {
+      return row[key] ?? null;
+    }
+    if (key === "ctr") {
+      return row.impressions ? row.clicks / row.impressions * 100 : null;
+    }
+    if (key === "cpc") {
+      return row.clicks ? row.spend / row.clicks : null;
+    }
+    if (key === "cpm") {
+      return row.impressions ? row.spend / row.impressions * 1000 : null;
+    }
+    if (key === "cost_per_thruplay") {
+      return row.cost_per_thruplay ?? null;
+    }
+
+    if (key.startsWith("video_")) {
+      // Supported video columns historically show 0 even when Meta returns
+      // no array. Keep that UI contract with a lazy accumulator map.
+      return VIDEO_METRIC_KEYS.has(key)
+        ? (summary.videoTotals?.[key] || 0)
+        : null;
+    }
+
+    if (RANKING_METRIC_KEYS.has(key)) {
+      return summary.rankingValues &&
+        hasOwnInsightField(summary.rankingValues, key)
+        ? summary.rankingValues[key]
+        : null;
+    }
+
+    return summary[key] || 0;
+  }
+
   const COLUMN_PRESET_STORE = "metaAdsCustomColumnPresets:v1";
   const CUSTOM_COLUMN_STORE = "metaAdsActiveCustomColumns:v1";
   let activeCustomColumns = null;
   let editingColumnKeys = [];
   let editingPresetName = "";
-  function readCustomPresets(){try{return JSON.parse(localStorage.getItem(COLUMN_PRESET_STORE)||"[]").filter(x=>x&&x.name&&Array.isArray(x.columns));}catch(_){return [];}}
-  function writeCustomPresets(items){localStorage.setItem(COLUMN_PRESET_STORE,JSON.stringify(items));}
+  let customPresetsCache = null;
+
+  function readCustomPresets() {
+    if (customPresetsCache !== null) return customPresetsCache;
+    try {
+      const parsed = JSON.parse(
+        localStorage.getItem(COLUMN_PRESET_STORE) || "[]"
+      );
+      customPresetsCache = Array.isArray(parsed)
+        ? parsed.filter(item =>
+            item && item.name && Array.isArray(item.columns)
+          )
+        : [];
+    } catch (_) {
+      customPresetsCache = [];
+    }
+    return customPresetsCache;
+  }
+
+  function writeCustomPresets(items) {
+    const next = Array.isArray(items) ? items : [];
+    localStorage.setItem(COLUMN_PRESET_STORE, JSON.stringify(next));
+    customPresetsCache = next;
+  }
+
+  window.addEventListener("storage", event => {
+    if (event.key === COLUMN_PRESET_STORE) {
+      customPresetsCache = null;
+    }
+  });
   function openColumnEditor(){
     const presets=readCustomPresets();
     const activeName=$("columnPreset").value;
@@ -2136,14 +3608,15 @@ function renderCalendar() {
       ["Ứng dụng và nhóm",["action:mobile_app_install","action:app_custom_event","action:onsite_conversion.group_join"]],
       ["Thiết lập và thông tin đối tượng",["quality_ranking","engagement_rate_ranking","conversion_rate_ranking","date_start","date_stop","account_name","account_id","campaign_name","campaign_id","adset_name","adset_id","ad_name","ad_id","account_currency"]]
     ];
-    const byKey=new Map(COLUMN_CATALOG.map(x=>[x.key,x]));
+    const byKey=COLUMN_BY_KEY;
+    const selectedKeys=new Set(editingColumnKeys);
     const selected=editingColumnKeys.map(k=>byKey.get(k)).filter(Boolean);
     $("columnEditorSelectedCount").textContent="Đã chọn "+selected.length+" cột";
     $("columnEditorSelected").innerHTML=selected.map((x,i)=>'<div class="column-selected-item" draggable="true" data-key="'+safeText(x.key)+'"><span class="column-grip">⠿</span><span>'+safeText(x.label)+'</span><button type="button" data-remove-column="'+safeText(x.key)+'" aria-label="Bỏ cột">×</button></div>').join("")||'<p class="column-editor-empty">Chưa chọn cột nào.</p>';
     $("columnEditorCategories").innerHTML=categories.map(([name,keys])=>{
       const items=keys.map(k=>byKey.get(k)).filter(Boolean).filter(x=>!q||x.label.toLocaleLowerCase("vi").includes(q));
       if(!items.length)return "";
-      return '<section class="column-category"><h4>'+safeText(name)+'</h4><div class="column-option-grid">'+items.map(x=>'<label class="column-option"><input type="checkbox" data-add-column="'+safeText(x.key)+'" '+(editingColumnKeys.includes(x.key)?"checked":"")+'><span>'+safeText(x.label)+'</span></label>').join("")+'</div></section>';
+      return '<section class="column-category"><h4>'+safeText(name)+'</h4><div class="column-option-grid">'+items.map(x=>'<label class="column-option"><input type="checkbox" data-add-column="'+safeText(x.key)+'" '+(selectedKeys.has(x.key)?"checked":"")+'><span>'+safeText(x.label)+'</span></label>').join("")+'</div></section>';
     }).join("");
     $("columnEditorName").value=editingPresetName;
     $("columnEditorSaved").innerHTML=readCustomPresets().map(x=>'<div class="column-saved-row"><button type="button" data-load-preset="'+safeText(x.id)+'">'+safeText(x.name)+'</button><button type="button" data-delete-preset="'+safeText(x.id)+'" aria-label="Xóa bộ cột">×</button></div>').join("")||'<p class="column-editor-empty">Chưa có bộ cột tự lưu.</p>';
@@ -2209,92 +3682,224 @@ function renderCalendar() {
   // TABLE
   // =====================================
 
+  // Debounce rapid search input so a long Ads Manager list is scanned and
+  // rendered once after typing pauses, rather than once for every keystroke.
+  const TABLE_SEARCH_DEBOUNCE_MS = 120;
+  const TABLE_SEARCH_PREFIX_DEBOUNCE_MS = 50;
+  let tableSearchTimer = null;
+
+  // Cache normalized search fields on stable aggregated rows. Table search
+  // changes frequently, while the underlying row identity and metadata usually
+  // remain unchanged between keystrokes.
+  const tableSearchCache = new WeakMap();
+  const TABLE_SEARCH_MAX_CACHED_MATCHES = 5000;
+  const TABLE_SEARCH_CACHE_MAX_SOURCE_RATIO = 0.75;
+  // Keep only small result sets so the next character can filter the previous
+  // matches instead of rescanning every aggregated object. The source-array
+  // identity and hierarchy level guard against stale results after navigation.
+  let tableSearchMatchCache = null;
+
+  function getTableSearchValue(row, level) {
+    const cached = tableSearchCache.get(row);
+    if (cached && cached.level === level) return cached.value;
+
+    // One normalized string replaces a per-row fields array and several small
+    // strings while retaining exactly the same searchable metadata.
+    const value = level === "campaign"
+      ? `${row.campaign_name || ""} ${row.account_name || ""} ${row.account_id || ""} ${row.campaign_id || ""}`.toLocaleLowerCase("vi")
+      : level === "adset"
+        ? `${row.adset_name || ""} ${row.adset_id || ""}`.toLocaleLowerCase("vi")
+        : `${row.ad_name || ""} ${row.ad_id || ""}`.toLocaleLowerCase("vi");
+
+    tableSearchCache.set(row, { level, value });
+    return value;
+  }
+
   function renderTable() {
+    // Any explicit render (pagination, preset change, drilldown or refresh)
+    // supersedes a pending debounced search and uses the latest input value.
+    if (tableSearchTimer !== null) {
+      window.clearTimeout(tableSearchTimer);
+      tableSearchTimer = null;
+    }
+
     const query = $("tableSearch")
       .value
       .trim()
       .toLocaleLowerCase("vi");
 
-    const selectedRows = filterRowsBySelectedAccount(state.rows);
-    const sourceRows = aggregateByObject(selectedRows);
+    // loadRows() already scopes state.rows to the active account(s). Keep the
+    // cached aggregate source intact and avoid constructing a full filtered
+    // array for searches that may match thousands of objects.
+    const sourceRows = aggregateByObject(state.rows);
+    const requestedPage = Math.max(1, state.page || 1);
+    let rowCount = 0;
+    let visible = [];
+    let pages = 1;
 
-    const rows = sourceRows.filter(row => {
-      if (!query) return true;
+    if (!query) {
+      // An empty query restores the full source order and releases any cached
+      // narrow result set.
+      tableSearchMatchCache = null;
+      rowCount = sourceRows.length;
+      pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+      state.page = Math.min(requestedPage, pages);
 
-      const searchable = state.level === "campaign"
-        ? [
-            row.campaign_name,
-            row.account_name,
-            row.account_id,
-            row.campaign_id
-          ]
-        : state.level === "adset"
-          ? [
-              row.adset_name,
-              row.adset_id
-            ]
-          : [
-              row.ad_name,
-              row.ad_id
-            ];
-
-      return searchable.some(value =>
-        String(value || "")
-          .toLocaleLowerCase("vi")
-          .includes(query)
+      const start = (state.page - 1) * PAGE_SIZE;
+      const end = Math.min(start + PAGE_SIZE, rowCount);
+      for (let index = start; index < end; index++) {
+        visible.push(sourceRows[index]);
+      }
+    } else {
+      const cachedSearch = tableSearchMatchCache;
+      const canReusePrefix = Boolean(
+        cachedSearch &&
+        cachedSearch.sourceRows === sourceRows &&
+        cachedSearch.level === state.level &&
+        query.startsWith(cachedSearch.query)
       );
-    });
+      const canReuseExact = canReusePrefix &&
+        query === cachedSearch.query;
+      const candidateRows = canReusePrefix
+        ? cachedSearch.rows
+        : sourceRows;
 
-    state.filteredRows = rows;
+      if (canReuseExact) {
+        // Pagination and other renders for the same query can use its cached
+        // matches directly: no substring scan and no extra filtered array.
+        rowCount = candidateRows.length;
+        pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+        state.page = Math.min(requestedPage, pages);
+        const start = (state.page - 1) * PAGE_SIZE;
+        const end = Math.min(start + PAGE_SIZE, rowCount);
+        for (let index = start; index < end; index++) {
+          visible.push(candidateRows[index]);
+        }
+      } else {
+        const requestedStart = (requestedPage - 1) * PAGE_SIZE;
+        const cacheLimit = Math.min(
+          TABLE_SEARCH_MAX_CACHED_MATCHES,
+          Math.floor(sourceRows.length * TABLE_SEARCH_CACHE_MAX_SOURCE_RATIO)
+        );
+        let nextMatches = query.length >= 2 ? [] : null;
 
-    const pages = Math.max(
-      1,
-      Math.ceil(rows.length / PAGE_SIZE)
-    );
+        for (const row of candidateRows) {
+          if (!getTableSearchValue(row, state.level).includes(query)) continue;
+          if (nextMatches) {
+            if (nextMatches.length < cacheLimit) {
+              nextMatches.push(row);
+            } else {
+              // Do not retain a second near-full copy for broad searches.
+              nextMatches = null;
+            }
+          }
+          if (rowCount >= requestedStart && visible.length < PAGE_SIZE) {
+            visible.push(row);
+          }
+          rowCount++;
+        }
 
-    state.page = Math.min(state.page, pages);
+        pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+        state.page = Math.min(requestedPage, pages);
 
-    const start = (state.page - 1) * PAGE_SIZE;
-    const visible = rows.slice(start, start + PAGE_SIZE);
+        // Only an invalidated page needs a second scan after the page clamp.
+        // Reuse the narrower candidate set when the query extends a prior one.
+        if (state.page !== requestedPage) {
+          visible = [];
+          const clampedStart = (state.page - 1) * PAGE_SIZE;
+          let matched = 0;
+          for (const row of candidateRows) {
+            if (!getTableSearchValue(row, state.level).includes(query)) continue;
+            if (matched >= clampedStart && visible.length < PAGE_SIZE) {
+              visible.push(row);
+            }
+            matched++;
+          }
+        }
+
+        if (nextMatches && nextMatches.length === rowCount) {
+          tableSearchMatchCache = {
+            sourceRows,
+            level: state.level,
+            query,
+            rows: nextMatches
+          };
+        } else {
+          tableSearchMatchCache = null;
+        }
+      }
+    }
+
+    state.filteredRowCount = rowCount;
 
     const activePreset = $("columnPreset")?.value || "performance";
-    const customPreset = readCustomPresets().find(x=>x.id===activePreset);
-    const customKeys = customPreset?.columns || (activeCustomColumns && activePreset.startsWith("custom_") ? activeCustomColumns : null);
-    const presetMetrics = customKeys ? customKeys.map(key=>{const found=COLUMN_CATALOG.find(x=>x.key===key);return found?[found.label,key]:null;}).filter(Boolean) : (TABLE_PRESETS[activePreset] || TABLE_PRESETS.performance);
-    const identityHeaders = state.level === "campaign" ? ["Tài khoản","Chiến dịch"] : state.level === "adset" ? ["Nhóm quảng cáo"] : ["Quảng cáo"];
-    const headers = [...identityHeaders,...(customKeys?[]:["Tiền tệ"]),...presetMetrics.map(item=>item[0])];
+    const customPreset = readCustomPresets().find(x => x.id === activePreset);
+    const customKeys = customPreset?.columns ||
+      (activeCustomColumns && activePreset.startsWith("custom_")
+        ? activeCustomColumns
+        : null);
+    const presetMetrics = customKeys
+      ? customKeys.map(key => {
+          const found = COLUMN_BY_KEY.get(key);
+          return found ? [found.label, key] : null;
+        }).filter(Boolean)
+      : (TABLE_PRESETS[activePreset] || TABLE_PRESETS.performance);
+    const identityHeaders = state.level === "campaign"
+      ? ["Tài khoản", "Chiến dịch"]
+      : state.level === "adset"
+        ? ["Nhóm quảng cáo"]
+        : ["Quảng cáo"];
+    const headers = [
+      ...identityHeaders,
+      ...(customKeys ? [] : ["Tiền tệ"]),
+      ...presetMetrics.map(item => item[0])
+    ];
 
     const headerRow = $("dataTable")
       .closest("table")
       .querySelector("thead tr");
+    const columnStorageKey =
+      `metaAdsTableColumnOrder:${state.level}:${activePreset}`;
 
-    const columnStorageKey = `metaAdsTableColumnOrder:${state.level}:${activePreset}`;
-
-    if (headerRow) {
-      headerRow.innerHTML = headers
-        .map(header => `
-          <th draggable="true" data-column-key="${safeText(header)}"
-              title="Kéo để thay đổi thứ tự cột">
-            <span class="column-drag-handle" aria-hidden="true">⠿</span>
-            ${safeText(header)}
-          </th>
-        `)
-        .join("");
+    // Load the persisted order before creating any table DOM. For ordinary
+    // unique column labels, both headers and body cells are emitted directly
+    // in their final order, avoiding a second DOM pass and one fragment/array
+    // allocation per visible row.
+    let savedOrder = [];
+    try {
+      savedOrder = JSON.parse(localStorage.getItem(columnStorageKey) || "[]");
+      if (!Array.isArray(savedOrder)) savedOrder = [];
+    } catch (_) {
+      savedOrder = [];
     }
 
-    const commonMetrics = row => `
-      ${customKeys ? "" : '<td><span class="currency-tag">'+safeText(row.account_currency || "—")+"</td>"}
-      ${presetMetrics.map(([label,key]) => {
-        const value = ["date_start","date_stop","account_name","account_id","campaign_name","campaign_id","adset_name","adset_id","ad_name","ad_id","account_currency"].includes(key) ? (row[key] ?? null) : tableMetricValue(row,key);
-        return `<td class="numeric" title="${value == null ? "Meta không trả dữ liệu cho chỉ số này" : ""}">${safeText(["date_start","date_stop","account_name","account_id","campaign_name","campaign_id","adset_name","adset_id","ad_name","ad_id","account_currency"].includes(key) ? (value ?? "—") : formatTableMetric(value,key,row.account_currency))}</td>`;
-      }).join("")}
-    `;
+    const headerKeySet = new Set(headers);
+    const savedOrderSet = new Set(savedOrder);
+    const desiredOrder = [
+      ...savedOrder.filter(key => headerKeySet.has(key)),
+      ...headers.filter(key => !savedOrderSet.has(key))
+    ];
 
-    $("dataTable").innerHTML = visible.map(row => {
-      if (state.level === "campaign") {
-        return `
-          <tr>
-            <td>${safeText(row.account_name || "—")}</td>
+    const originalIndexByKey = new Map(
+      headers.map((key, index) => [key, index])
+    );
+    const columnIndexes = desiredOrder.map(
+      key => originalIndexByKey.get(key)
+    );
+    const originalKeySet = new Set(headers);
+    const columnIndexSet = new Set(columnIndexes);
+    const canRenderInDesiredOrder =
+      headers.length === identityHeaders.length +
+        (customKeys ? 0 : 1) + presetMetrics.length &&
+      originalKeySet.size === headers.length &&
+      columnIndexes.length === headers.length &&
+      columnIndexes.every(index => Number.isInteger(index)) &&
+      columnIndexSet.size === headers.length;
+
+    const identityCellRenderers = state.level === "campaign"
+      ? [
+          row => `<td>${safeText(row.account_name || "—")}</td>`,
+          row => `
             <td>
               <button
                 class="row-link"
@@ -2305,46 +3910,88 @@ function renderCalendar() {
                 ${safeText(row.campaign_name || "—")} ↗
               </button>
             </td>
-            ${commonMetrics(row)}
-          </tr>
-        `;
-      }
+          `
+        ]
+      : state.level === "adset"
+        ? [
+            row => `
+              <td>
+                <button
+                  class="row-link"
+                  data-action="open-adset"
+                  data-id="${safeText(row.adset_id)}"
+                  data-name="${safeText(row.adset_name)}"
+                >
+                  ${safeText(row.adset_name || "—")} ↗
+                </button>
+              </td>
+            `
+          ]
+        : [
+            row => `
+              <td>
+                <button
+                  class="row-link"
+                  data-action="open-ad"
+                  data-id="${safeText(row.ad_id || row._object_id)}"
+                  data-name="${safeText(row.ad_name || "Quảng cáo")}"
+                  title="Bấm để xem nội dung và media quảng cáo"
+                >
+                  ${safeText(row.ad_name || "—")} ↗
+                </button>
+              </td>
+            `
+          ];
 
-      if (state.level === "adset") {
-        return `
-          <tr>
-            <td>
-              <button
-                class="row-link"
-                data-action="open-adset"
-                data-id="${safeText(row.adset_id)}"
-                data-name="${safeText(row.adset_name)}"
-              >
-                ${safeText(row.adset_name || "—")} ↗
-              </button>
-            </td>
-            ${commonMetrics(row)}
-          </tr>
-        `;
-      }
+    const currencyCellRenderers = customKeys
+      ? []
+      : [
+          row => `<td><span class="currency-tag">${safeText(
+            row.account_currency || "—"
+          )}</td>`
+        ];
 
-      return `
-        <tr>
-          <td>
-            <button
-              class="row-link"
-              data-action="open-ad"
-              data-id="${safeText(row.ad_id || row._object_id)}"
-              data-name="${safeText(row.ad_name || "Quảng cáo")}"
-              title="Bấm để xem nội dung và media quảng cáo"
-            >
-              ${safeText(row.ad_name || "—")} ↗
-            </button>
-          </td>
-          ${commonMetrics(row)}
-        </tr>
-      `;
-    }).join("") || `
+    const metricCellRenderers = presetMetrics.map(([, key]) => row => {
+      const isIdentity = IDENTITY_METRIC_KEYS.has(key);
+      const value = isIdentity ? (row[key] ?? null) : tableMetricValue(row, key);
+      return `<td class="numeric" title="${value == null
+        ? "Meta không trả dữ liệu cho chỉ số này"
+        : ""}">${safeText(
+          isIdentity
+            ? (value ?? "—")
+            : formatTableMetric(value, key, row.account_currency)
+        )}</td>`;
+    });
+    const columnRenderers = [
+      ...identityCellRenderers,
+      ...currencyCellRenderers,
+      ...metricCellRenderers
+    ];
+
+    // Duplicate labels and malformed legacy orders retain the previous
+    // DOM-reorder fallback. Valid unique labels render once, already ordered.
+    const renderIndexes = canRenderInDesiredOrder
+      ? columnIndexes
+      : headers.map((_, index) => index);
+    const renderedHeaders = canRenderInDesiredOrder
+      ? desiredOrder
+      : headers;
+
+    if (headerRow) {
+      headerRow.innerHTML = renderedHeaders
+        .map(header => `
+          <th draggable="true" data-column-key="${safeText(header)}"
+              title="Kéo để thay đổi thứ tự cột">
+            <span class="column-drag-handle" aria-hidden="true">⠿</span>
+            ${safeText(header)}
+          </th>
+        `)
+        .join("");
+    }
+
+    $("dataTable").innerHTML = visible.map(row => `
+      <tr>${renderIndexes.map(index => columnRenderers[index](row)).join("")}</tr>
+    `).join("") || `
       <tr>
         <td colspan="${headers.length}"
             style="text-align:center;padding:30px;color:#929caf">
@@ -2353,43 +4000,64 @@ function renderCalendar() {
       </tr>
     `;
 
-    // Mỗi cấp quảng cáo lưu thứ tự cột riêng trên trình duyệt.
-    let savedOrder = [];
-    try {
-      savedOrder = JSON.parse(localStorage.getItem(columnStorageKey) || "[]");
-      if (!Array.isArray(savedOrder)) savedOrder = [];
-    } catch (_) {
-      savedOrder = [];
-    }
-
-    const desiredOrder = [
-      ...savedOrder.filter(key => headers.includes(key)),
-      ...headers.filter(key => !savedOrder.includes(key))
-    ];
-
-    function moveColumn(fromIndex, toIndex) {
-      if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
-
-      headerRow.insertBefore(
-        headerRow.children[fromIndex],
-        headerRow.children[toIndex] || null
+    if (!canRenderInDesiredOrder) {
+      // Preserve the legacy fallback for duplicate labels or malformed
+      // persisted orders, where a one-to-one header-to-cell index is unsafe.
+      const originalKeys = [...headerRow.children].map(
+        th => th.dataset.columnKey
       );
-
-      [...$("dataTable").rows].forEach(row => {
-        if (row.cells.length !== headers.length) return;
-        row.insertBefore(
-          row.cells[fromIndex],
-          row.cells[toIndex] || null
-        );
-      });
-    }
-
-    desiredOrder.forEach((key, targetIndex) => {
-      const currentIndex = [...headerRow.children].findIndex(
-        th => th.dataset.columnKey === key
+      const originalIndexByHeader = new Map(
+        originalKeys.map((key, index) => [key, index])
       );
-      moveColumn(currentIndex, targetIndex);
-    });
+      const fallbackIndexes = desiredOrder.map(
+        key => originalIndexByHeader.get(key)
+      );
+      const fallbackIndexSet = new Set(fallbackIndexes);
+      const canBatchReorder =
+        fallbackIndexes.length === headers.length &&
+        new Set(originalKeys).size === originalKeys.length &&
+        fallbackIndexes.every(index => Number.isInteger(index)) &&
+        fallbackIndexSet.size === headers.length;
+
+      if (canBatchReorder) {
+        const reorderCells = row => {
+          if (row.cells.length !== headers.length) return;
+          const cells = [...row.cells];
+          const fragment = document.createDocumentFragment();
+          for (const index of fallbackIndexes) {
+            fragment.appendChild(cells[index]);
+          }
+          row.appendChild(fragment);
+        };
+
+        reorderCells(headerRow);
+        [...$("dataTable").rows].forEach(reorderCells);
+      } else {
+        function moveColumn(fromIndex, toIndex) {
+          if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
+
+          headerRow.insertBefore(
+            headerRow.children[fromIndex],
+            headerRow.children[toIndex] || null
+          );
+
+          [...$("dataTable").rows].forEach(row => {
+            if (row.cells.length !== headers.length) return;
+            row.insertBefore(
+              row.cells[fromIndex],
+              row.cells[toIndex] || null
+            );
+          });
+        }
+
+        desiredOrder.forEach((key, targetIndex) => {
+          const currentIndex = [...headerRow.children].findIndex(
+            th => th.dataset.columnKey === key
+          );
+          moveColumn(currentIndex, targetIndex);
+        });
+      }
+    }
 
     // Kéo tiêu đề cột để đổi vị trí; cấu hình được giữ sau khi tải lại trang.
     headerRow.ondragstart = event => {
@@ -2439,11 +4107,11 @@ function renderCalendar() {
     };
 
     $("rowCount").textContent =
-      `${fmtNumber(rows.length)} đối tượng quảng cáo ` +
+      `${fmtNumber(rowCount)} đối tượng quảng cáo ` +
       "(đã cộng dồn theo ID)";
 
     $("pageInfo").textContent =
-      `Trang ${state.page}/${pages} · Hiển thị ${visible.length}/${rows.length}`;
+      `Trang ${state.page}/${pages} · Hiển thị ${visible.length}/${rowCount}`;
 
     $("prevPage").disabled = state.page <= 1;
     $("nextPage").disabled = state.page >= pages;
@@ -2454,7 +4122,8 @@ function renderCalendar() {
   // =====================================
 
   function renderDashboard() {
-    const rows = filterRowsBySelectedAccount(state.rows);
+    // loadRows() has already scoped state.rows to the active accounts.
+    const rows = state.rows;
     const isManager = state.viewMode === "manager";
     const activeAccounts = getActiveAccounts();
 
@@ -2479,8 +4148,6 @@ function renderCalendar() {
 
     syncManagerNav();
 
-    renderKPIs(rows);
-
     $("chartGrid").classList.toggle("hidden", isManager);
 
     const tablePanel = document.querySelector(".table-panel");
@@ -2492,13 +4159,20 @@ function renderCalendar() {
     $("managerModeHint").classList.toggle("hidden", !isManager);
 
     if (isManager) {
+      renderKPIs(rows, state.managerMetrics);
+
       $("tableTitle").textContent =
         "Hiệu quả cộng dồn theo đối tượng";
 
       destroyCharts();
+      // Let aggregateByObject cache by the stable state.rows reference so
+      // pagination, search, preset changes and column reorders reuse it.
       renderTable();
     } else {
-      drawCharts(rows);
+      const metrics =
+        state.dashboardMetrics || collectDashboardMetrics(rows);
+      renderKPIs(rows, metrics);
+      drawCharts(rows, metrics);
     }
   }
 
@@ -2509,6 +4183,10 @@ function renderCalendar() {
   function setViewMode(mode) {
     if (!["dashboard", "manager"].includes(mode)) return;
     if (state.viewMode === mode) return;
+
+    if (state.viewMode === "manager" && mode === "dashboard") {
+      clearAllManagerChildIndexes();
+    }
 
     if (mode === "manager") {
       const currentAccounts = getActiveAccounts();
@@ -2556,6 +4234,12 @@ function renderCalendar() {
 
     const campaignId = button.dataset.id;
     if (!campaignId) return;
+
+    const activeAccount = getActiveAccounts()[0];
+    const accountId = normalizeAccountId(
+      activeAccount?.account_id || state.selectedManagerAccountId
+    );
+    clearManagerChildIndexesExcept(accountId, campaignId);
 
     state.selectedCampaignId = campaignId;
     state.selectedCampaignName = button.dataset.name || "";
@@ -2789,7 +4473,8 @@ function renderCalendar() {
 
   $("refreshBtn").addEventListener("click", async () => {
     state.cache.clear();
-    await loadRows();
+    state.cacheRowCount = 0;
+    await loadRows(true);
   });
 
   document.querySelectorAll(".level-tab")
@@ -2845,8 +4530,11 @@ function renderCalendar() {
 
     if (!account) return;
 
-    state.selectedManagerAccountId =
-      normalizeAccountId(account.account_id);
+    const nextAccountId = normalizeAccountId(account.account_id);
+    if (state.selectedManagerAccountId !== nextAccountId) {
+      clearAllManagerChildIndexes();
+    }
+    state.selectedManagerAccountId = nextAccountId;
 
     updateAccountPickerLabel();
 
@@ -2859,9 +4547,32 @@ function renderCalendar() {
   $("columnPreset")?.addEventListener("change", () => { activeCustomColumns=null; state.page = 1; renderTable(); });
   $("columnPreset")?.addEventListener("dblclick", openColumnEditor);
 
-  $("tableSearch").addEventListener("input", () => {
+  $("tableSearch").addEventListener("input", event => {
     state.page = 1;
-    renderTable();
+
+    if (tableSearchTimer !== null) {
+      window.clearTimeout(tableSearchTimer);
+    }
+
+    const query = event.currentTarget.value
+      .trim()
+      .toLocaleLowerCase("vi");
+    const cachedSearch = tableSearchMatchCache;
+    const canNarrowCachedMatches = Boolean(
+      cachedSearch &&
+      query.length > cachedSearch.query.length &&
+      query.startsWith(cachedSearch.query)
+    );
+    // A search that extends a small cached result set can render sooner.
+    // Keep the normal delay for first searches, broad results and backspaces.
+    const delay = canNarrowCachedMatches
+      ? TABLE_SEARCH_PREFIX_DEBOUNCE_MS
+      : TABLE_SEARCH_DEBOUNCE_MS;
+
+    tableSearchTimer = window.setTimeout(() => {
+      tableSearchTimer = null;
+      renderTable();
+    }, delay);
   });
 
   $("prevPage").addEventListener("click", () => {
@@ -2874,7 +4585,7 @@ function renderCalendar() {
   $("nextPage").addEventListener("click", () => {
     const pages = Math.max(
       1,
-      Math.ceil(state.filteredRows.length / PAGE_SIZE)
+      Math.ceil(state.filteredRowCount / PAGE_SIZE)
     );
 
     if (state.page < pages) {

@@ -15,7 +15,7 @@ from config import (
     validate_config,
 )
 from meta_api import MetaAPIClient, MetaAPIError
-from processor import normalize_insights
+from processor import normalize_insights_owned
 from storage import (
     get_storage_stats,
     load_sync_state,
@@ -304,11 +304,15 @@ def process_task(client, account, task, audit=False):
         until=until,
     )
 
-    normalized = normalize_insights(
+    rows_received = len(rows)
+    normalized = normalize_insights_owned(
         rows,
         level,
         account,
     )
+    # The returned raw_insights entries now own the Meta row dictionaries.
+    # Release the source list container before storage processing.
+    del rows
 
     if audit:
         saved = upsert_audit_ads(
@@ -319,23 +323,27 @@ def process_task(client, account, task, audit=False):
             level,
         )
     else:
+        # normalize_insights_owned() produced a fresh row graph for this
+        # task. Storage consumes it synchronously and the caller does not
+        # reuse the normalized rows after persistence.
         saved = update_ads(
             account,
             normalized,
             since,
             until,
             level,
+            _take_ownership=True,
         )
 
     LOGGER.info(
         "Completed account=%s level=%s rows_received=%s rows_saved=%s",
         account_id,
         level,
-        len(rows),
+        rows_received,
         saved,
     )
 
-    return len(rows)
+    return rows_received
 
 
 
@@ -355,6 +363,10 @@ def run_tasks(
     total = len(tasks)
     completed = start_index
     processed_since_commit = 0
+    # Build the deferred-task lookup only if a transient failure occurs.
+    # Keep the first existing entry for duplicate keys, matching the
+    # previous linear-search behavior while avoiding repeated full scans.
+    pending_index = None
 
     for index in range(start_index, total):
         elapsed = time.monotonic() - started_at
@@ -410,23 +422,8 @@ def run_tasks(
                     task.get("since"),
                     task.get("until"),
                 )
-                existing = {
-                    (
-                        item.get("account_id"),
-                        item.get("level"),
-                        item.get("since"),
-                        item.get("until"),
-                    )
-                    for item in pending
-                }
-                if task_key not in existing:
-                    pending.append({
-                        **task,
-                        "attempts": 1,
-                        "last_error": str(exc)[:500],
-                        "deferred_at": datetime.now().astimezone().isoformat(),
-                    })
-                else:
+                if pending_index is None:
+                    pending_index = {}
                     for item in pending:
                         item_key = (
                             item.get("account_id"),
@@ -434,11 +431,22 @@ def run_tasks(
                             item.get("since"),
                             item.get("until"),
                         )
-                        if item_key == task_key:
-                            item["attempts"] = int(item.get("attempts", 0)) + 1
-                            item["last_error"] = str(exc)[:500]
-                            item["deferred_at"] = datetime.now().astimezone().isoformat()
-                            break
+                        pending_index.setdefault(item_key, item)
+
+                pending_item = pending_index.get(task_key)
+                if pending_item is None:
+                    pending_item = {
+                        **task,
+                        "attempts": 1,
+                        "last_error": str(exc)[:500],
+                        "deferred_at": datetime.now().astimezone().isoformat(),
+                    }
+                    pending.append(pending_item)
+                    pending_index[task_key] = pending_item
+                else:
+                    pending_item["attempts"] = int(pending_item.get("attempts", 0)) + 1
+                    pending_item["last_error"] = str(exc)[:500]
+                    pending_item["deferred_at"] = datetime.now().astimezone().isoformat()
 
                 LOGGER.warning(
                     "%s task deferred for a later retry; checkpoint will "
@@ -454,7 +462,6 @@ def run_tasks(
 
         completed = index + 1
         state[index_key] = completed
-        save_sync_state(state)
 
         processed_since_commit += 1
 
@@ -467,11 +474,16 @@ def run_tasks(
         )
 
         if processed_since_commit >= COMMIT_EVERY_TASKS:
+            # Persist the exact task checkpoint before committing data. If the
+            # process stops between checkpoints, already completed tasks may
+            # replay; storage merges are idempotent and retain existing rows.
+            save_sync_state(state)
             commit_progress(
                 f"Meta Ads data sync - {phase_name}"
             )
             processed_since_commit = 0
 
+    # Also persist progress when a phase ends or the time budget is reached.
     save_sync_state(state)
 
     return completed >= total

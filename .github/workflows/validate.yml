@@ -1,0 +1,160 @@
+name: Validate Dashboard
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - perf/safe-optimizations-rebased
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    name: Python, JavaScript, and backend tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout only files required by validation
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            /backend/
+            /docs/js/app.js
+            /tests/benchmarks/
+            /requirements.txt
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install backend dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Check Python syntax
+        run: python -m compileall -q backend
+
+      - name: Run backend tests when present
+        shell: bash
+        run: |
+          if [ -d backend/tests ]; then
+            python -m unittest discover -s backend/tests -v
+          else
+            echo "::notice::backend/tests does not exist in this repository revision; backend test suite skipped."
+          fi
+
+      - name: Benchmark monthly storage merge path (2,000 rows)
+        run: python backend/benchmarks/benchmark_storage_merge.py --rows 2000
+
+      - name: Benchmark monthly storage merge path (10,000 rows)
+        run: python backend/benchmarks/benchmark_storage_merge.py --rows 10000
+
+      - name: Benchmark full monthly storage pipeline (10,000 rows across 12 months)
+        run: python backend/benchmarks/benchmark_storage_pipeline.py --rows 10000
+
+      - name: Benchmark end-to-end 7-day sync task (10,000 rows)
+        run: python backend/benchmarks/benchmark_sync_task.py --rows 10000
+
+      - name: Benchmark Insights normalization (10,000 rows)
+        run: python backend/benchmarks/benchmark_processor_normalize.py --rows 10000
+
+      - name: Benchmark Meta Insights row merging (10,000 keys)
+        run: python backend/benchmarks/benchmark_meta_row_merge.py --rows 10000
+
+      - name: Benchmark dashboard aggregation map keys (1 account and 134 accounts)
+        run: node tests/benchmarks/aggregate_grouping.mjs
+
+      - name: Benchmark dashboard loading deduplication (134 accounts, 90 days)
+        run: node tests/benchmarks/load_rows_dedupe.mjs
+
+      - name: Benchmark dashboard KPI and chart aggregation (134 accounts, 90 days)
+        run: node tests/benchmarks/dashboard_metrics.mjs
+
+      - name: Benchmark dashboard daily-row retention (603,000 rows)
+        run: node --expose-gc tests/benchmarks/dashboard_row_retention.mjs
+      - name: Benchmark Ads Manager 365-day row retention (120,060 rows)
+        run: node --expose-gc tests/benchmarks/manager_row_retention.mjs
+
+      - name: Benchmark Ads Manager sparse video metric accumulators (10,001 objects × 12 months)
+        run: node --expose-gc tests/benchmarks/manager_video_accumulator.mjs
+      - name: Benchmark Ads Manager optional metric array scan (120,060 rows)
+        run: node tests/benchmarks/manager_optional_metric_arrays.mjs
+
+      - name: Benchmark Ads Manager sparse action metric accumulators (10,001 objects × 12 months)
+        run: node --expose-gc tests/benchmarks/manager_action_accumulator.mjs
+
+      - name: Benchmark Ads Manager sparse metric-map merge (10,001 objects × 12 months)
+        run: node --expose-gc tests/benchmarks/manager_accumulator_merge.mjs
+
+      - name: Benchmark Ads Manager first-month aggregate Map adoption (10,001 objects × 12 months)
+        run: node tests/benchmarks/manager_summary_map_adoption.mjs
+
+      - name: Benchmark Ads Manager ordered direct monthly summary (120,023 rows)
+        run: node tests/benchmarks/manager_ordered_direct_summary.mjs
+
+      - name: Benchmark Ads Manager cached hierarchy row index (8,000 campaigns)
+        run: node tests/benchmarks/manager_hierarchy_index.mjs
+
+      - name: Benchmark Ads Manager filtered page retention (10,001 matching objects)
+        run: node tests/benchmarks/manager_search_page.mjs
+      - name: Benchmark Ads Manager direct metric lookup (10,001 objects)
+        run: node tests/benchmarks/manager_metric_lookup.mjs
+      - name: Benchmark reusable source-row metric scratch (120,060 rows)
+        run: node --expose-gc tests/benchmarks/metric_values_scratch.mjs
+
+      - name: Benchmark monthly JSON row compaction (120,060 rows)
+        run: node tests/benchmarks/insight_row_compaction.mjs
+      - name: Benchmark monthly compaction reuse for already-clean objects (120,060 rows)
+        run: node tests/benchmarks/manager_compaction_object_reuse.mjs
+
+      - name: Benchmark monthly load deduplication index (10,001 objects × 1/7/30 days)
+        run: node tests/benchmarks/month_job_dedupe.mjs
+
+      - name: Check JavaScript syntax
+        run: node --check docs/js/app.js
+
+  browser-smoke:
+    name: Dashboard browser smoke tests
+    # Playwright 1.57 supports the Ubuntu 24.04 browser image; ubuntu-latest
+    # currently resolves to 26.04, which that pinned browser release rejects.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout browser test files
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            /docs/index.html
+            /docs/css/style.css
+            /docs/js/app.js
+            /tests/browser/
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install Playwright
+        run: |
+          npm init -y
+          npm install --no-save playwright@1.57.0
+
+      - name: Cache Playwright browser binaries
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-ubuntu-24.04-1.57.0-chromium
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run browser smoke tests with 10,000 campaigns
+        env:
+          DASHBOARD_SMOKE_EXTRA_CAMPAIGNS: "10000"
+        run: node --test tests/browser/dashboard.smoke.test.mjs

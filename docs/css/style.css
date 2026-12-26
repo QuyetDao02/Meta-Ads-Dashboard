@@ -595,7 +595,7 @@ body { min-width: 320px; overflow-x: hidden; }
   .subtitle { max-width: 250px; font-size: 10px; line-height: 1.5; }
   .top-actions { flex-direction: column-reverse; align-items: flex-end; gap: 6px; }
   .updated-label { max-width: 125px; text-align: right; font-size: 8px; line-height: 1.35; }
-  .btn-primary { min-height: 38px; padding: 8px 11px; }
+  .btn-primary { min-height: 44px; padding: 8px 11px; }
   .btn-primary span { display: inline; }
 
   /* Bộ lọc xếp dọc, thao tác dễ bằng ngón tay */
@@ -613,7 +613,28 @@ body { min-width: 320px; overflow-x: hidden; }
     min-height: 44px;
     font-size: 12px;
   }
-  .apply-btn { width: 100%; height: 42px; }
+  .account-picker input { padding-right: 50px; }
+  .picker-toggle {
+    top: 50%;
+    right: 0;
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    transform: translateY(-50%);
+  }
+  .calendar-toolbar button {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    display: inline-grid;
+    place-items: center;
+    margin-left: 6px;
+    font-size: 21px;
+    touch-action: manipulation;
+  }
+  .apply-btn { width: 100%; height: 44px; min-height: 44px; }
   .account-dropdown { max-height: 55vh; }
   .account-dropdown-list { max-height: 52vh; }
   .account-option { min-height: 55px; }
@@ -637,13 +658,13 @@ body { min-width: 320px; overflow-x: hidden; }
     border-bottom: 1px solid #edf0f4;
   }
   .preset-heading { grid-column: 1 / -1; }
-  .date-presets button { min-height: 38px; padding: 8px; font-size: 10px; }
+  .date-presets button { min-height: 44px; padding: 8px; font-size: 10px; }
   .calendar-area { padding: 11px; }
   .calendar-months { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .calendar-month:not(:first-child) { display: none; }
-  .calendar-day { height: 36px; }
+  .calendar-day { height: 44px; }
   .calendar-footer { align-items: flex-start; flex-direction: column; }
-  .calendar-footer .btn { width: 100%; min-height: 40px; }
+  .calendar-footer .btn { width: 100%; min-height: 44px; }
 
   /* Điều hướng cấp chiến dịch cuộn ngang */
   .manager-nav { margin: 0 0 15px; padding: 0 10px; }
@@ -682,15 +703,16 @@ body { min-width: 320px; overflow-x: hidden; }
   .table-panel { min-width: 0; }
   .table-heading { align-items: stretch; flex-direction: column; gap: 10px; padding: 13px 11px; }
   .table-tools { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; gap: 8px; }
-  .table-tools > * { width: 100%; max-width: none; min-height: 40px; margin: 0; }
-  .search-input { height: 40px; font-size: 12px; }
+  .table-tools > * { width: 100%; max-width: none; min-height: 44px; margin: 0; }
+  .search-input { height: 44px; min-height: 44px; font-size: 12px; }
+  .row-link { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 4px; }
   .table-scroll { width: 100%; max-height: 62vh; overflow: auto; -webkit-overflow-scrolling: touch; }
   table { min-width: 1050px; font-size: 10px; }
   th { position: sticky; top: 0; padding: 11px 9px; }
   td { padding: 10px 9px; }
   .table-footer { gap: 8px; padding: 10px; font-size: 9px; }
   .table-footer > div { display: flex; gap: 5px; }
-  .table-footer .btn { min-height: 38px; margin: 0; padding: 8px 10px; }
+  .table-footer .btn { min-height: 44px; margin: 0; padding: 10px 12px; }
   footer { padding: 18px 4px 8px; font-size: 8px; line-height: 1.5; }
 
   /* Modal cột và chi tiết quảng cáo vừa màn hình */
@@ -709,6 +731,100 @@ body { min-width: 320px; overflow-x: hidden; }
   .creative-dialog-body { padding: 12px; }
 }
 
+
+/* Column editor: usable, independently scrollable panes on touch screens. */
+@media (max-width: 680px) {
+  .column-editor-modal {
+    align-items: stretch;
+    padding: max(5px, env(safe-area-inset-top)) 5px max(5px, env(safe-area-inset-bottom));
+  }
+  .column-editor-dialog {
+    height: calc(100dvh - 10px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    min-height: 0;
+  }
+  .column-editor-header {
+    flex: 0 0 auto;
+    min-height: 60px;
+    padding: 8px 12px;
+  }
+  .column-editor-header > button {
+    width: 44px;
+    height: 44px;
+    flex: 0 0 44px;
+  }
+  .column-editor-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1.15fr) minmax(0, .85fr);
+    overflow: hidden;
+  }
+  .column-editor-left,
+  .column-editor-right {
+    min-width: 0;
+    min-height: 0;
+    max-height: none;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .column-editor-left {
+    position: relative;
+    padding: 10px 12px;
+  }
+  .column-editor-left > input {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    min-height: 44px;
+    background: #fff;
+  }
+  .column-option {
+    min-height: 44px;
+    padding: 10px 6px;
+  }
+  .column-option input {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
+  }
+  .column-editor-right {
+    padding: 10px 12px;
+  }
+  .column-selected-item {
+    min-height: 44px;
+    align-items: center;
+  }
+  .column-selected-item button,
+  .column-saved-row button:last-child {
+    min-width: 44px;
+    min-height: 44px;
+    flex: 0 0 44px;
+    display: grid;
+    place-items: center;
+  }
+  .column-saved-row button:first-child {
+    min-height: 44px;
+    flex: 1 1 auto;
+  }
+  .column-editor-footer {
+    flex: 0 0 auto;
+    gap: 8px;
+    padding: 10px;
+    flex-wrap: wrap;
+  }
+  .column-editor-footer > input {
+    flex: 1 1 100%;
+    min-height: 44px;
+    max-width: none;
+  }
+  .column-editor-footer .btn {
+    min-width: 76px;
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 380px) {
   .main-content { padding-left: 9px; padding-right: 9px; }
   .topbar h1 { font-size: 19px; }
@@ -718,4 +834,29 @@ body { min-width: 320px; overflow-x: hidden; }
   .kpi-top { font-size: 6.5px; }
   .kpi-value { font-size: 17px; }
   .calendar-selected { gap: 8px; }
+}
+
+/* Mobile hierarchy and creative controls: keep navigation and close actions easy to tap. */
+@media (max-width: 680px) {
+  .crumb {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 8px 9px;
+  }
+  .creative-dialog-header {
+    align-items: center;
+    gap: 12px;
+  }
+  .creative-close {
+    width: 44px;
+    height: 44px;
+    flex: 0 0 44px;
+    display: grid;
+    place-items: center;
+  }
+  .creative-error .btn {
+    min-height: 44px;
+    padding: 11px 14px;
+  }
 }

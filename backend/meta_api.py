@@ -3,6 +3,7 @@ import json
 import logging
 import random
 import time
+from itertools import chain
 
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlparse
@@ -844,6 +845,29 @@ class MetaAPIClient:
             str(row.get("date_stop", "")),
         )
 
+    @staticmethod
+    def _merge_insight_rows(rows, level: str) -> List[Dict[str, Any]]:
+        """
+        Merge duplicate rows returned by Insights field-splitting requests.
+
+        The row dictionaries come from this client's private API response
+        buffers. Reuse the first dictionary for each identity and merge later
+        fields into it instead of making another shallow dict copy per row.
+        The returned list takes ownership of those dictionaries.
+        """
+        merged = {}
+
+        for row in rows:
+            key = MetaAPIClient._insight_row_key(row, level)
+            existing = merged.get(key)
+
+            if existing is None:
+                merged[key] = row
+            else:
+                existing.update(row)
+
+        return list(merged.values())
+
     # =================================
     # INSIGHT REQUEST
     # =================================
@@ -880,11 +904,12 @@ class MetaAPIClient:
 
         try:
 
-            rows = list(
-                self._paginate(
-                    url,
-                    params,
-                )
+            # Merge directly from the page iterator. This avoids materializing
+            # a second full list of response-row references before the identity
+            # map is built; only the current API page and merged result are held.
+            rows = self._merge_insight_rows(
+                self._paginate(url, params),
+                level,
             )
 
             report["supported"].extend(
@@ -903,10 +928,10 @@ class MetaAPIClient:
 
             if transient:
                 if transient_retry >= INSIGHTS_FIELD_SET_RETRIES:
-                    # If a large optional field group keeps triggering Meta
-                    # internal errors, isolate the problematic field(s)
-                    # instead of abandoning the entire account/date task.
-                    # Required identity and delivery fields are never dropped.
+                    # A service failure does not identify an unsupported
+                    # field. Keep every requested field and fail the task so
+                    # its checkpoint cannot advance with silently incomplete
+                    # metrics. The next workflow run can retry the full group.
                     time_range = base_params.get("time_range", "")
                     logger.error(
                         "Meta Insights field group failed after %s extra retries "
@@ -919,68 +944,6 @@ class MetaAPIClient:
                         time_range,
                         str(exc)[:300],
                     )
-
-                    if len(optional_fields) > 1:
-                        middle = len(optional_fields) // 2
-                        left_fields = optional_fields[:middle]
-                        right_fields = optional_fields[middle:]
-
-                        logger.warning(
-                            "Isolating transient Meta error at level=%s: "
-                            "splitting %s optional fields into %s and %s.",
-                            level,
-                            len(optional_fields),
-                            len(left_fields),
-                            len(right_fields),
-                        )
-
-                        left_rows = self._fetch_insight_field_set(
-                            url=url,
-                            base_params=base_params,
-                            required_fields=required_fields,
-                            optional_fields=left_fields,
-                            level=level,
-                            report=report,
-                        )
-                        right_rows = self._fetch_insight_field_set(
-                            url=url,
-                            base_params=base_params,
-                            required_fields=required_fields,
-                            optional_fields=right_fields,
-                            level=level,
-                            report=report,
-                        )
-
-                        merged = {}
-                        for row in left_rows + right_rows:
-                            key = self._insight_row_key(row, level)
-                            if key not in merged:
-                                merged[key] = dict(row)
-                            else:
-                                merged[key].update(row)
-                        return list(merged.values())
-
-                    if len(optional_fields) == 1:
-                        field = optional_fields[0]
-                        report["unsupported"].append(field)
-                        logger.warning(
-                            "Skipping optional Meta field '%s' at level=%s "
-                            "after repeated internal API errors; required fields "
-                            "will still be fetched.",
-                            field,
-                            level,
-                        )
-                        return self._fetch_insight_field_set(
-                            url=url,
-                            base_params=base_params,
-                            required_fields=required_fields,
-                            optional_fields=(),
-                            level=level,
-                            report=report,
-                        )
-
-                    # The request containing required fields only failed.
-                    # Stop safely; do not advance the Backfill checkpoint.
                     raise
 
                 delay = min(
@@ -1085,23 +1048,12 @@ class MetaAPIClient:
                 report=report,
             )
 
-            # Hợp nhất theo khóa đối tượng + ngày.
-            merged = {}
-
-            for row in left_rows + right_rows:
-
-                key = self._insight_row_key(
-                    row,
-                    level,
-                )
-
-                if key not in merged:
-                    merged[key] = dict(row)
-
-                else:
-                    merged[key].update(row)
-
-            return list(merged.values())
+            # Merge with ownership of the private response rows; do not
+            # allocate another dictionary for every row in each field group.
+            return self._merge_insight_rows(
+                chain(left_rows, right_rows),
+                level,
+            )
 
     # =================================
     # GET INSIGHTS
@@ -1203,34 +1155,13 @@ class MetaAPIClient:
             len(report["requested"]),
         )
 
-        rows = self._fetch_insight_field_set(
+        result = self._fetch_insight_field_set(
             url=url,
             base_params=base_params,
             required_fields=required_fields,
             optional_fields=optional_fields,
             level=level,
             report=report,
-        )
-
-        # Loại bỏ bản ghi trùng khi các nhóm field
-        # được truy vấn riêng và hợp nhất.
-        deduplicated = {}
-
-        for row in rows:
-
-            key = self._insight_row_key(
-                row,
-                level,
-            )
-
-            if key not in deduplicated:
-                deduplicated[key] = dict(row)
-
-            else:
-                deduplicated[key].update(row)
-
-        result = list(
-            deduplicated.values()
         )
 
         report["supported"] = sorted(

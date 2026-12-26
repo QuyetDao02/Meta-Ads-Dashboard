@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 
 from datetime import date, datetime, timezone
@@ -29,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 ACCOUNT_ID_PATTERN = re.compile(r"^\d+$")
 MONTH_PATTERN = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+STREAM_MONTH_FILE_THRESHOLD_BYTES = 2 * 1024 * 1024
 
 VALID_LEVELS = {
     "campaign",
@@ -167,21 +169,19 @@ def _json_bytes(data: Any) -> bytes:
     return content.encode("utf-8")
 
 
-def _write_temp_file(
+def _write_temp_json(
     path: str,
-    content: bytes,
+    data: Any,
 ) -> str:
     """
-    Tạo file tạm cùng thư mục để os.replace
-    có thể thực hiện atomic trên cùng filesystem.
+    Serialize JSON directly to the temporary file.
+
+    Avoids holding both a full JSON string and its UTF-8 byte copy
+    in memory for large monthly Insights payloads.
     """
 
     directory = os.path.dirname(path)
-
-    os.makedirs(
-        directory,
-        exist_ok=True,
-    )
+    os.makedirs(directory, exist_ok=True)
 
     fd, temp_path = tempfile.mkstemp(
         prefix=".tmp_",
@@ -190,22 +190,24 @@ def _write_temp_file(
     )
 
     try:
-
-        with os.fdopen(fd, "wb") as file:
-
-            file.write(content)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as file:
+            json.dump(
+                data,
+                file,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
             file.flush()
             os.fsync(file.fileno())
 
         return temp_path
 
     except Exception:
-
         try:
             os.unlink(temp_path)
         except OSError:
             pass
-
         raise
 
 
@@ -217,11 +219,9 @@ def _atomic_write_json(
     Ghi JSON bằng file tạm và thay thế nguyên tử.
     """
 
-    content = _json_bytes(data)
-
-    temp_path = _write_temp_file(
+    temp_path = _write_temp_json(
         path,
-        content,
+        data,
     )
 
     try:
@@ -241,113 +241,123 @@ def _atomic_write_json(
         raise
 
 
-def _atomic_write_many(
-    items: List[Tuple[str, Any]],
-) -> None:
+def _copy_temp_file(source_path: str, target_path: str) -> str:
     """
-    Chuẩn bị toàn bộ file trước khi thay thế.
-
-    Nếu một thao tác thay thế thất bại, cố gắng
-    khôi phục các file đã thay thế trước đó.
+    Sao lưu file theo luồng vào cùng thư mục, không nạp toàn bộ
+    nội dung file cũ vào RAM.
     """
 
-    staged = []
-    originals = {}
-    replaced = []
+    directory = os.path.dirname(target_path)
+    os.makedirs(directory, exist_ok=True)
+
+    fd, backup_path = tempfile.mkstemp(
+        prefix=".bak_",
+        suffix=".json",
+        dir=directory,
+    )
 
     try:
+        with open(source_path, "rb") as source:
+            with os.fdopen(fd, "wb") as backup:
+                shutil.copyfileobj(source, backup, length=1024 * 1024)
+                backup.flush()
+                os.fsync(backup.fileno())
 
-        # Giai đoạn 1: chuẩn bị tất cả file tạm.
-        for path, data in items:
-
-            content = _json_bytes(data)
-
-            existed = os.path.exists(path)
-
-            original = None
-
-            if existed:
-
-                with open(path, "rb") as file:
-                    original = file.read()
-
-            temp_path = _write_temp_file(
-                path,
-                content,
-            )
-
-            staged.append({
-                "path": path,
-                "temp": temp_path,
-                "existed": existed,
-                "original": original,
-            })
-
-        # Giai đoạn 2: thay thế file.
-        for item in staged:
-
-            os.replace(
-                item["temp"],
-                item["path"],
-            )
-
-            replaced.append(item)
+        return backup_path
 
     except Exception:
-
-        logger.exception(
-            "Multi-file write failed. Attempting rollback."
-        )
-
-        # Khôi phục các file đã thay thế.
-        for item in reversed(replaced):
-
-            path = item["path"]
-
-            try:
-
-                if item["existed"]:
-
-                    backup_path = _write_temp_file(
-                        path,
-                        item["original"],
-                    )
-
-                    os.replace(
-                        backup_path,
-                        path,
-                    )
-
-                elif os.path.exists(path):
-
-                    os.unlink(path)
-
-            except Exception:
-
-                logger.exception(
-                    "Rollback failed for %s",
-                    path,
-                )
-
+        try:
+            os.unlink(backup_path)
+        except OSError:
+            pass
         raise
 
-    finally:
 
-        # Xóa các file tạm còn sót.
-        for item in staged:
-
-            temp_path = item["temp"]
-
+def _cleanup_staged_writes(staged: List[Dict[str, Any]]) -> None:
+    """Remove staged JSON and rollback files, retaining backups after failed rollback."""
+    for item in staged:
+        for temp_path in (item.get("temp"), item.get("backup")):
+            if (
+                not temp_path
+                or item.get("keep_backup")
+                and temp_path == item.get("backup")
+            ):
+                continue
             if os.path.exists(temp_path):
-
                 try:
                     os.unlink(temp_path)
                 except OSError:
-                    logger.warning(
-                        "Cannot remove temporary file: %s",
-                        temp_path,
-                    )
+                    logger.warning("Cannot remove temporary file: %s", temp_path)
 
+
+def _atomic_replace_many(staged: List[Dict[str, Any]]) -> None:
+    """Atomically replace a staged file set, rolling back earlier replacements on failure."""
+    if not staged:
+        return
+
+    replaced = []
+    try:
+        # Create every rollback copy before replacing the first destination.
+        # A single os.replace is atomic by itself and needs no backup copy.
+        if len(staged) > 1:
+            for item in staged:
+                path = item["path"]
+                item["existed"] = os.path.exists(path)
+                item["backup"] = None
+                item["keep_backup"] = False
+                if item["existed"]:
+                    item["backup"] = _copy_temp_file(path, path)
+
+        for item in staged:
+            os.replace(item["temp"], item["path"])
+            replaced.append(item)
+
+    except Exception:
+        logger.exception("Multi-file write failed. Attempting rollback.")
+        for item in reversed(replaced):
+            path = item["path"]
+            try:
+                if item.get("existed"):
+                    os.replace(item["backup"], path)
+                    item["backup"] = None
+                elif os.path.exists(path):
+                    os.unlink(path)
+            except Exception:
+                item["keep_backup"] = True
+                logger.exception(
+                    "Rollback failed for %s; backup retained at %s",
+                    path,
+                    item.get("backup"),
+                )
+        raise
+    finally:
+        _cleanup_staged_writes(staged)
+
+
+def _atomic_write_many(items: List[Tuple[str, Any]]) -> None:
+    """Serialize a set of payloads, then atomically replace them as one batch."""
+    # A single os.replace is already atomic and does not need a rollback copy.
+    if len(items) == 1:
+        path, data = items[0]
+        _atomic_write_json(path, data)
+        return
+
+    staged = []
+    try:
+        for path, data in items:
+            temp_path = _write_temp_json(path, data)
+            staged.append({
+                "path": path,
+                "temp": temp_path,
+                "existed": False,
+                "backup": None,
+                "keep_backup": False,
+            })
+    except Exception:
+        _cleanup_staged_writes(staged)
+        raise
+
+    _atomic_replace_many(staged)
 
 # =====================================
 # PATH VALIDATION
@@ -404,6 +414,15 @@ def _merge_dict(
     new: Dict[str, Any],
 ) -> Dict[str, Any]:
 
+    # Fast path for first-time nested merges: preserve the same None-skipping
+    # semantics while avoiding an empty deepcopy target and per-field copies.
+    if not old:
+        return {
+            key: copy.deepcopy(value)
+            for key, value in new.items()
+            if value is not None
+        }
+
     result = copy.deepcopy(old)
 
     for key, value in new.items():
@@ -428,63 +447,101 @@ def _merge_dict(
     return result
 
 
-def _merge_record(
-    old_row: Dict[str, Any],
-    new_row: Dict[str, Any],
-) -> Dict[str, Any]:
+def _merge_dict_in_place(
+    old: Dict[str, Any],
+    new: Dict[str, Any],
+) -> bool:
     """
-    Gộp bản ghi mới vào bản ghi cũ.
+    Merge into a freshly loaded, locally owned dictionary.
 
-    - Giá trị None không ghi đè dữ liệu cũ.
-    - Giá trị 0 vẫn được cập nhật.
-    - raw_insights được gộp theo từng trường.
-    - Các trường metadata mới được cập nhật.
+    Matches _merge_dict's None-skipping and empty-dictionary semantics,
+    but avoids copying the complete existing nested dictionary.
+    Returns whether any stored value changed.
     """
 
-    result = copy.deepcopy(old_row)
+    changed = False
 
-    for key, value in new_row.items():
+    # Preserve _merge_dict's first-merge fast path exactly: only top-level
+    # None values are skipped; nested values are copied as supplied.
+    if not old:
+        for key, value in new.items():
+            if value is None:
+                continue
+            old[key] = copy.deepcopy(value)
+            changed = True
+        return changed
 
+    for key, value in new.items():
         if value is None:
             continue
 
+        previous = old.get(key)
+
+        if isinstance(value, dict) and isinstance(previous, dict):
+            if _merge_dict_in_place(previous, value):
+                changed = True
+            continue
+
+        # Most incremental sync rows repeat values already stored. Compare
+        # before deepcopy so identical scalars/lists allocate nothing.
+        if key in old and value == previous:
+            continue
+
+        old[key] = copy.deepcopy(value)
+        changed = True
+
+    return changed
+
+
+def _merge_record_in_place(
+    old_row: Dict[str, Any],
+    new_row: Dict[str, Any],
+) -> bool:
+    """
+    Merge into an existing row owned by the current monthly-file load.
+
+    The caller may safely mutate old_row because it came from the freshly
+    loaded JSON payload and is not shared with the incoming Meta rows.
+    Incoming nested values are still deep-copied to preserve isolation.
+    Returns whether the record changed.
+    """
+
+    changed = False
+
+    for key, value in new_row.items():
+        if value is None:
+            continue
+
+        previous = old_row.get(key)
+
         if key == "raw_insights":
-
-            old_raw = result.get("raw_insights")
-
-            if isinstance(old_raw, dict) and isinstance(value, dict):
-
-                result["raw_insights"] = _merge_dict(
-                    old_raw,
-                    value,
-                )
-
+            if isinstance(previous, dict) and isinstance(value, dict):
+                if _merge_dict_in_place(previous, value):
+                    changed = True
             else:
-
-                result["raw_insights"] = copy.deepcopy(value)
-
+                if key not in old_row or value != previous:
+                    old_row[key] = copy.deepcopy(value)
+                    changed = True
             continue
 
         if key == "_collector":
-
-            result["_collector"] = copy.deepcopy(value)
+            if key not in old_row or value != previous:
+                old_row[key] = copy.deepcopy(value)
+                changed = True
             continue
 
-        if (
-            isinstance(value, dict)
-            and isinstance(result.get(key), dict)
-        ):
+        if isinstance(value, dict) and isinstance(previous, dict):
+            if _merge_dict_in_place(previous, value):
+                changed = True
+            continue
 
-            result[key] = _merge_dict(
-                result[key],
-                value,
-            )
+        if key in old_row and value == previous:
+            continue
 
-        else:
+        old_row[key] = copy.deepcopy(value)
+        changed = True
 
-            result[key] = copy.deepcopy(value)
-
-    return result
+    return changed
 
 
 # =====================================
@@ -571,10 +628,12 @@ def _load_month_payload(
         month,
     )
 
-    result = copy.deepcopy(payload)
-    result["data"] = rows
-
-    return result
+    # _read_json returns a fresh, locally-owned object. Reuse it instead
+    # of deep-copying the complete monthly payload (which can be large).
+    # Validation above is read-only, and assigning the already-loaded rows
+    # preserves the exact payload contents and ownership semantics.
+    payload["data"] = rows
+    return payload
 
 
 # =====================================
@@ -633,7 +692,10 @@ def save_accounts(
                 f"Duplicate account in accounts.json: {account_id}"
             )
 
-        old_map[account_id] = copy.deepcopy(item)
+        # _read_json returned a fresh local payload. _merge_dict and the
+        # final_map copy below provide the required isolation, so this
+        # intermediate per-account deep copy is redundant.
+        old_map[account_id] = item
 
     current_map = {}
 
@@ -653,7 +715,10 @@ def save_accounts(
                 f"Duplicate account returned by Meta: {account_id}"
             )
 
-        current = copy.deepcopy(item)
+        # _merge_dict deep-copies every value into the merged output.
+        # A shallow top-level copy is sufficient to normalize this record
+        # without recursively copying its nested payload a second time.
+        current = dict(item)
 
         current["account_id"] = account_id
         current["id"] = account_id
@@ -681,16 +746,21 @@ def save_accounts(
             "Refusing to overwrite accounts.json."
         )
 
-    final_map = copy.deepcopy(old_map)
+    # Active accounts are replaced by independently merged records below.
+    # Shallow-copy the index, then deep-copy only retired records before
+    # changing their status; this avoids copying active records twice.
+    final_map = dict(old_map)
 
     for account_id, account in current_map.items():
         final_map[account_id] = account
 
-    for account_id, account in final_map.items():
+    for account_id, account in old_map.items():
 
         if account_id not in current_map:
 
-            account["status"] = "removed"
+            retired = copy.deepcopy(account)
+            retired["status"] = "removed"
+            final_map[account_id] = retired
 
     final_accounts = sorted(
         final_map.values(),
@@ -890,6 +960,768 @@ def _prepare_rows(
     return grouped
 
 
+class _UnsortedMonthRows(Exception):
+    """Signal that a legacy month needs the standard sort/repair path."""
+
+
+class _StreamSerializationFallback(Exception):
+    """Signal that strict JSON serialization needs the existing writer path."""
+
+
+def _iter_month_payload_rows_from_text(
+    text: str,
+    account_id: str,
+    month: str,
+    path: str,
+):
+    """Decode a monthly data array one row at a time from its JSON text."""
+    decoder = json.JSONDecoder()
+
+    def skip_whitespace(position: int) -> int:
+        while position < len(text) and text[position] in " \t\r\n":
+            position += 1
+        return position
+
+    def expect_character(position: int, expected: str) -> int:
+        position = skip_whitespace(position)
+        if position >= len(text) or text[position] != expected:
+            raise RuntimeError(
+                f"Invalid monthly JSON structure: {account_id}/{month}"
+            )
+        return position + 1
+
+    try:
+        position = skip_whitespace(0)
+        position = expect_character(position, "{")
+        payload_account = None
+        payload_month = None
+        data_seen = False
+
+        while True:
+            position = skip_whitespace(position)
+            if position >= len(text):
+                raise RuntimeError(
+                    f"Invalid monthly JSON structure: {account_id}/{month}"
+                )
+            if text[position] == "}":
+                position += 1
+                break
+
+            key, position = decoder.raw_decode(text, position)
+            if not isinstance(key, str):
+                raise RuntimeError(
+                    f"Invalid monthly JSON structure: {account_id}/{month}"
+                )
+
+            position = expect_character(position, ":")
+            position = skip_whitespace(position)
+
+            if key == "data":
+                if data_seen or position >= len(text) or text[position] != "[":
+                    raise RuntimeError(
+                        f"Missing or invalid data array in {account_id}/{month}"
+                    )
+                data_seen = True
+                position += 1
+
+                while True:
+                    position = skip_whitespace(position)
+                    if position >= len(text):
+                        raise RuntimeError(
+                            f"Invalid monthly JSON structure: {account_id}/{month}"
+                        )
+                    if text[position] == "]":
+                        position += 1
+                        break
+
+                    row, position = decoder.raw_decode(text, position)
+                    if not isinstance(row, dict):
+                        raise RuntimeError(
+                            f"Invalid row at {account_id}/{month}"
+                        )
+                    yield row
+
+                    position = skip_whitespace(position)
+                    if position >= len(text):
+                        raise RuntimeError(
+                            f"Invalid monthly JSON structure: {account_id}/{month}"
+                        )
+                    if text[position] == ",":
+                        position += 1
+                        continue
+                    if text[position] == "]":
+                        position += 1
+                        break
+                    raise RuntimeError(
+                        f"Invalid monthly JSON structure: {account_id}/{month}"
+                    )
+            else:
+                value, position = decoder.raw_decode(text, position)
+                if key == "account_id":
+                    payload_account = value
+                elif key == "month":
+                    payload_month = value
+
+            position = skip_whitespace(position)
+            if position >= len(text):
+                raise RuntimeError(
+                    f"Invalid monthly JSON structure: {account_id}/{month}"
+                )
+            if text[position] == ",":
+                position += 1
+                continue
+            if text[position] == "}":
+                position += 1
+                break
+            raise RuntimeError(
+                f"Invalid monthly JSON structure: {account_id}/{month}"
+            )
+
+        if skip_whitespace(position) != len(text):
+            raise RuntimeError(
+                f"Invalid monthly JSON structure: {account_id}/{month}"
+            )
+        if not data_seen:
+            raise RuntimeError(
+                f"Missing or invalid data array in {account_id}/{month}"
+            )
+
+        if payload_account is not None:
+            try:
+                payload_account = _normalize_account_id(payload_account)
+            except ValueError as exc:
+                raise RuntimeError(
+                    f"Invalid account ID inside {account_id}/{month}"
+                ) from exc
+            if payload_account != account_id:
+                raise RuntimeError(f"Account mismatch in {account_id}/{month}")
+
+        if payload_month is not None and payload_month != month:
+            raise RuntimeError(f"Month mismatch in {account_id}/{month}")
+
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Corrupted JSON file: {path}") from exc
+
+
+class _JSONStreamReader:
+    """Incremental JSON decoder that retains only a bounded input buffer."""
+
+    def __init__(self, source_file, chunk_size=64 * 1024):
+        if chunk_size < 1:
+            raise ValueError("chunk_size must be >= 1")
+        self.source_file = source_file
+        self.chunk_size = chunk_size
+        self.decoder = json.JSONDecoder()
+        self.buffer = ""
+        self.position = 0
+        self.eof = False
+
+    def _read_more(self):
+        # Discard already-decoded input before appending the next chunk.
+        if self.position:
+            self.buffer = self.buffer[self.position:]
+            self.position = 0
+
+        if self.eof:
+            return False
+
+        chunk = self.source_file.read(self.chunk_size)
+        if not chunk:
+            self.eof = True
+            return False
+
+        self.buffer += chunk
+        return True
+
+    def skip_whitespace(self):
+        while True:
+            while (
+                self.position < len(self.buffer)
+                and self.buffer[self.position] in " \\t\\r\\n"
+            ):
+                self.position += 1
+
+            if self.position < len(self.buffer):
+                return
+
+            if not self._read_more():
+                return
+
+    def peek(self):
+        self.skip_whitespace()
+        if self.position >= len(self.buffer):
+            return None
+        return self.buffer[self.position]
+
+    def consume(self, expected):
+        if self.peek() != expected:
+            raise ValueError(f"Expected JSON character {expected!r}")
+        self.position += 1
+
+    def decode(self):
+        self.skip_whitespace()
+
+        while True:
+            try:
+                value, end_position = self.decoder.raw_decode(
+                    self.buffer,
+                    self.position,
+                )
+            except json.JSONDecodeError:
+                if self._read_more():
+                    continue
+                raise
+
+            self.position = end_position
+            return value
+
+
+def _iter_month_payload_rows_from_stream(
+    source_file,
+    account_id: str,
+    month: str,
+    path: str,
+    chunk_size: int = 64 * 1024,
+):
+    """Decode a monthly payload's data array using bounded file-read chunks."""
+    reader = _JSONStreamReader(source_file, chunk_size=chunk_size)
+
+    try:
+        reader.consume("{")
+        payload_account = None
+        payload_month = None
+        data_seen = False
+
+        while reader.peek() != "}":
+            if reader.peek() is None:
+                raise RuntimeError(
+                    f"Invalid monthly JSON structure: {account_id}/{month}"
+                )
+
+            key = reader.decode()
+            if not isinstance(key, str):
+                raise RuntimeError(
+                    f"Invalid monthly JSON structure: {account_id}/{month}"
+                )
+
+            reader.consume(":")
+            if key == "data":
+                if data_seen or reader.peek() != "[":
+                    raise RuntimeError(
+                        f"Missing or invalid data array in {account_id}/{month}"
+                    )
+                data_seen = True
+                reader.consume("[")
+
+                if reader.peek() != "]":
+                    while True:
+                        row = reader.decode()
+                        if not isinstance(row, dict):
+                            raise RuntimeError(
+                                f"Invalid row at {account_id}/{month}"
+                            )
+                        yield row
+
+                        separator = reader.peek()
+                        if separator == ",":
+                            reader.consume(",")
+                            continue
+                        if separator == "]":
+                            break
+                        raise RuntimeError(
+                            f"Invalid monthly JSON structure: {account_id}/{month}"
+                        )
+
+                reader.consume("]")
+            else:
+                value = reader.decode()
+                if key == "account_id":
+                    payload_account = value
+                elif key == "month":
+                    payload_month = value
+
+            separator = reader.peek()
+            if separator == ",":
+                reader.consume(",")
+                continue
+            if separator == "}":
+                break
+            raise RuntimeError(
+                f"Invalid monthly JSON structure: {account_id}/{month}"
+            )
+
+        reader.consume("}")
+        if reader.peek() is not None:
+            raise RuntimeError(
+                f"Invalid monthly JSON structure: {account_id}/{month}"
+            )
+        if not data_seen:
+            raise RuntimeError(
+                f"Missing or invalid data array in {account_id}/{month}"
+            )
+
+        if payload_account is not None:
+            try:
+                payload_account = _normalize_account_id(payload_account)
+            except ValueError as exc:
+                raise RuntimeError(
+                    f"Invalid account ID inside {account_id}/{month}"
+                ) from exc
+            if payload_account != account_id:
+                raise RuntimeError(f"Account mismatch in {account_id}/{month}")
+
+        if payload_month is not None and payload_month != month:
+            raise RuntimeError(f"Month mismatch in {account_id}/{month}")
+
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"Corrupted JSON file: {path}") from exc
+
+
+def _iter_month_payload_rows_from_file(
+    path: str,
+    account_id: str,
+    month: str,
+    chunk_size: int = 64 * 1024,
+):
+    try:
+        with open(path, "r", encoding="utf-8") as source_file:
+            yield from _iter_month_payload_rows_from_stream(
+                source_file,
+                account_id,
+                month,
+                path,
+                chunk_size=chunk_size,
+            )
+    except OSError as exc:
+        raise RuntimeError(f"Cannot read JSON file: {path}") from exc
+
+
+def _record_sort_key(row: Dict[str, Any]) -> Tuple[Any, Any, Any]:
+    return (
+        row.get("date_start", ""),
+        row.get("level", ""),
+        row.get("object_id", ""),
+    )
+
+
+def _stage_streamed_month_update(
+    account_id: str,
+    month: str,
+    incoming: Dict[str, Dict[str, Any]],
+    now: str,
+) -> Optional[Dict[str, Any]]:
+    """Stream a large sorted month through a temp file without retaining old rows."""
+    path = _account_month_file(account_id, month)
+
+    # Keep only a sorted list of incoming row references. The previous
+    # tuple list also retained a sort-key tuple and a duplicate record-key
+    # string for every row throughout both merge passes.
+    incoming_rows = sorted(
+        incoming.values(),
+        key=_record_sort_key,
+    )
+
+    # First scan without creating an output file. The common incremental
+    # case is an identical Meta response; avoid serializing an entire large
+    # month to a temp file only to delete it after discovering there are no
+    # changes. If the first difference is found, the write pass below reopens
+    # the source and decodes it again using bounded input chunks.
+    scan_unchanged = 0
+    scan_preserved = 0
+    scan_incoming_index = 0
+    scan_previous_sort_key = None
+    needs_write = False
+
+    try:
+        for old_row in _iter_month_payload_rows_from_file(
+            path,
+            account_id,
+            month,
+        ):
+            old_key = make_record_key(old_row)
+            if not old_key:
+                raise RuntimeError(
+                    f"Invalid old record key: {account_id}/{month}"
+                )
+
+            old_sort_key = _record_sort_key(old_row)
+            if scan_previous_sort_key is not None:
+                if old_sort_key < scan_previous_sort_key:
+                    raise _UnsortedMonthRows
+                if old_sort_key == scan_previous_sort_key:
+                    raise RuntimeError(
+                        f"Duplicate old record key: {old_key}"
+                    )
+            scan_previous_sort_key = old_sort_key
+
+            matched = False
+            while scan_incoming_index < len(incoming_rows):
+                new_row = incoming_rows[scan_incoming_index]
+                new_sort_key = _record_sort_key(new_row)
+                new_key = make_record_key(new_row)
+
+                if new_sort_key < old_sort_key:
+                    # An incoming row must be inserted before this old row.
+                    needs_write = True
+                    break
+                if new_sort_key == old_sort_key:
+                    if new_key != old_key:
+                        raise RuntimeError(
+                            f"Record key/order mismatch: {old_key}"
+                        )
+                    if _merge_record_in_place(old_row, new_row):
+                        # A real update is needed. Continue with the write pass.
+                        needs_write = True
+                        break
+                    scan_unchanged += 1
+                    scan_incoming_index += 1
+                    matched = True
+                break
+
+            if needs_write:
+                break
+            if not matched:
+                scan_preserved += 1
+
+        if scan_incoming_index < len(incoming_rows):
+            # There are incoming rows after the final old record, or the first
+            # change was found before the scan reached the end.
+            needs_write = True
+
+        if not needs_write:
+            return {
+                "staged": None,
+                "inserted": 0,
+                "updated": 0,
+                "unchanged": scan_unchanged,
+                "preserved": scan_preserved,
+            }
+
+    except _UnsortedMonthRows:
+        return None
+
+    directory = os.path.dirname(path)
+    fd, temp_path = tempfile.mkstemp(
+        prefix=".tmp_",
+        suffix=".json",
+        dir=directory,
+    )
+
+    inserted = 0
+    updated = 0
+    unchanged = 0
+    preserved = 0
+    incoming_index = 0
+    previous_old_sort_key = None
+    first_output_row = True
+
+    def write_json_value(file, value) -> None:
+        try:
+            json.dump(
+                value,
+                file,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        except ValueError as exc:
+            raise _StreamSerializationFallback from exc
+
+    def write_output_row(file, row) -> None:
+        nonlocal first_output_row
+        if not first_output_row:
+            file.write(",")
+        write_json_value(file, row)
+        first_output_row = False
+
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as output_file:
+            output_file.write('{"account_id":')
+            write_json_value(output_file, account_id)
+            output_file.write(',"month":')
+            write_json_value(output_file, month)
+            output_file.write(',"updated_at":')
+            write_json_value(output_file, now)
+            output_file.write(',"data":[')
+
+            for old_row in _iter_month_payload_rows_from_file(
+                path,
+                account_id,
+                month,
+            ):
+                old_key = make_record_key(old_row)
+                if not old_key:
+                    raise RuntimeError(
+                        f"Invalid old record key: {account_id}/{month}"
+                    )
+
+                old_sort_key = _record_sort_key(old_row)
+                if previous_old_sort_key is not None:
+                    if old_sort_key < previous_old_sort_key:
+                        raise _UnsortedMonthRows
+                    if old_sort_key == previous_old_sort_key:
+                        raise RuntimeError(
+                            f"Duplicate old record key: {old_key}"
+                        )
+
+                previous_old_sort_key = old_sort_key
+
+                matched = False
+                while incoming_index < len(incoming_rows):
+                    new_row = incoming_rows[incoming_index]
+                    new_sort_key = _record_sort_key(new_row)
+                    new_key = make_record_key(new_row)
+
+                    if new_sort_key < old_sort_key:
+                        write_output_row(output_file, new_row)
+                        inserted += 1
+                        incoming_index += 1
+                        continue
+
+                    if new_sort_key == old_sort_key:
+                        if new_key != old_key:
+                            raise RuntimeError(
+                                f"Record key/order mismatch: {old_key}"
+                            )
+                        if _merge_record_in_place(old_row, new_row):
+                            updated += 1
+                        else:
+                            unchanged += 1
+                        incoming_index += 1
+                        matched = True
+                    break
+
+                if not matched:
+                    preserved += 1
+                write_output_row(output_file, old_row)
+
+            while incoming_index < len(incoming_rows):
+                new_row = incoming_rows[incoming_index]
+                write_output_row(output_file, new_row)
+                inserted += 1
+                incoming_index += 1
+
+            output_file.write("]}")
+            output_file.flush()
+            os.fsync(output_file.fileno())
+
+        # Do not replace a monthly file when every identity and value matched.
+        if not inserted and not updated:
+            os.unlink(temp_path)
+            return {
+                "staged": None,
+                "inserted": inserted,
+                "updated": updated,
+                "unchanged": unchanged,
+                "preserved": preserved,
+            }
+
+        return {
+            "staged": {
+                "path": path,
+                "temp": temp_path,
+                "existed": False,
+                "backup": None,
+                "keep_backup": False,
+            },
+            "inserted": inserted,
+            "updated": updated,
+            "unchanged": unchanged,
+            "preserved": preserved,
+        }
+
+    except (_UnsortedMonthRows, _StreamSerializationFallback):
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        return None
+    except Exception:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _prepare_month_writes(
+    account_id: str,
+    months: List[str],
+    grouped: Dict[str, Dict[str, Dict[str, Any]]],
+    now: str,
+    stream_staged_writes: bool,
+    take_ownership: bool = False,
+) -> Tuple[List[Any], int, int, int, int]:
+    """Merge requested months, optionally taking ownership of fresh input rows."""
+    prepared_writes = []
+    inserted = 0
+    updated = 0
+    unchanged = 0
+    preserved = 0
+
+    try:
+        for month in months:
+            incoming = grouped.pop(month, {})
+            path = _account_month_file(account_id, month)
+
+            # Large canonical month files can be processed one old row at a
+            # time. Small files, missing files, and unsorted legacy files keep
+            # using the established in-memory merge/repair implementation.
+            if (
+                incoming
+                and os.path.exists(path)
+                and os.path.getsize(path) >= STREAM_MONTH_FILE_THRESHOLD_BYTES
+            ):
+                streamed = _stage_streamed_month_update(
+                    account_id=account_id,
+                    month=month,
+                    incoming=incoming,
+                    now=now,
+                )
+                if streamed is not None:
+                    inserted += streamed["inserted"]
+                    updated += streamed["updated"]
+                    unchanged += streamed["unchanged"]
+                    preserved += streamed["preserved"]
+                    if streamed["staged"] is not None:
+                        prepared_writes.append(streamed["staged"])
+                    del incoming
+                    continue
+
+            payload = _load_month_payload(account_id, month)
+            old_rows = payload["data"]
+
+            # Empty API responses are common for paused/removed objects and
+            # date ranges with no delivery. Validate old identities with a set
+            # rather than building a full key -> row lookup table.
+            if not incoming:
+                seen_old_keys = set()
+                for old_row in old_rows:
+                    key = make_record_key(old_row)
+                    if not key:
+                        raise RuntimeError(
+                            f"Invalid old record key: {account_id}/{month}"
+                        )
+                    if key in seen_old_keys:
+                        raise RuntimeError(f"Duplicate old record key: {key}")
+                    seen_old_keys.add(key)
+
+                preserved += len(old_rows)
+                del seen_old_keys, incoming, old_rows, payload
+                continue
+
+            # A newly created month has no existing identities to merge.
+            # In the internal owned-row path, sort the incoming values directly
+            # instead of allocating a second key -> row dictionary with the
+            # same keys already held by incoming.
+            if not old_rows and take_ownership:
+                final_rows = sorted(
+                    incoming.values(),
+                    key=_record_sort_key,
+                )
+                inserted += len(final_rows)
+                final_payload = {
+                    "account_id": account_id,
+                    "month": month,
+                    "updated_at": now,
+                    "data": final_rows,
+                }
+
+                if stream_staged_writes:
+                    temp_path = _write_temp_json(path, final_payload)
+                    prepared_writes.append({
+                        "path": path,
+                        "temp": temp_path,
+                        "existed": False,
+                        "backup": None,
+                        "keep_backup": False,
+                    })
+                else:
+                    prepared_writes.append((path, final_payload))
+
+                del incoming, old_rows, payload, final_rows, final_payload
+                continue
+
+            merged = {}
+            for old_row in old_rows:
+                key = make_record_key(old_row)
+                if not key:
+                    raise RuntimeError(
+                        f"Invalid old record key: {account_id}/{month}"
+                    )
+                if key in merged:
+                    raise RuntimeError(f"Duplicate old record key: {key}")
+                merged[key] = old_row
+
+            month_inserted = 0
+            month_updated = 0
+
+            for key, new_row in incoming.items():
+                old_row = merged.get(key)
+                if old_row is None:
+                    merged[key] = (
+                        new_row
+                        if take_ownership
+                        else copy.deepcopy(new_row)
+                    )
+                    inserted += 1
+                    month_inserted += 1
+                else:
+                    changed = _merge_record_in_place(old_row, new_row)
+                    if changed:
+                        updated += 1
+                        month_updated += 1
+                    else:
+                        unchanged += 1
+
+            preserved += len(merged) - len(incoming)
+
+            final_rows = (
+                list(merged.values())
+                if month_inserted
+                else old_rows
+            )
+            needs_sort = bool(month_inserted) or any(
+                _record_sort_key(previous) > _record_sort_key(current)
+                for previous, current in zip(final_rows, final_rows[1:])
+            )
+            if needs_sort:
+                final_rows.sort(key=_record_sort_key)
+
+            if not month_inserted and not month_updated and not needs_sort:
+                del merged, incoming, old_rows, payload, final_rows
+                continue
+
+            final_payload = {
+                "account_id": account_id,
+                "month": month,
+                "updated_at": now,
+                "data": final_rows,
+            }
+
+            if stream_staged_writes:
+                temp_path = _write_temp_json(path, final_payload)
+                prepared_writes.append({
+                    "path": path,
+                    "temp": temp_path,
+                    "existed": False,
+                    "backup": None,
+                    "keep_backup": False,
+                })
+            else:
+                prepared_writes.append((path, final_payload))
+
+            del merged, incoming, old_rows, payload, final_rows, final_payload
+
+        return prepared_writes, inserted, updated, unchanged, preserved
+
+    except Exception:
+        _cleanup_staged_writes(
+            [item for item in prepared_writes if isinstance(item, dict)]
+        )
+        raise
+
+
 # =====================================
 # UPDATE ADS
 # =====================================
@@ -900,6 +1732,8 @@ def update_ads(
     since: str,
     until: str,
     level: str,
+    *,
+    _take_ownership: bool = False,
 ) -> Dict[str, Any]:
     """
     Cập nhật dữ liệu quảng cáo theo tài khoản,
@@ -909,6 +1743,9 @@ def update_ads(
     trả chúng trong lần truy vấn hiện tại.
 
     Chỉ gộp các bản ghi có cùng record key.
+
+    Internal callers may set _take_ownership=True only when new_rows contains
+    freshly normalized rows that are no longer needed after this call.
     """
 
     if not isinstance(account, dict):
@@ -936,110 +1773,25 @@ def update_ads(
         until,
     )
 
-    prepared_writes = []
-
-    inserted = 0
-    updated = 0
-    unchanged = 0
-    preserved = 0
-
     now = datetime.now(
         timezone.utc
     ).isoformat()
 
-    # ---------------------------------
-    # Preflight: đọc và kiểm tra tất cả
-    # tháng trước khi ghi bất kỳ tháng nào.
-    # ---------------------------------
-
-    for month in months:
-
-        payload = _load_month_payload(
-            account_id,
-            month,
+    # Initial sync tasks are normally 7 days long and can touch at most two
+    # monthly files. Preserve the existing batch-write path for those common
+    # tasks; stream wider requests to cap retained payload memory.
+    stream_staged_writes = len(months) > 2
+    prepared_writes, inserted, updated, unchanged, preserved = (
+        _prepare_month_writes(
+            account_id=account_id,
+            months=months,
+            grouped=grouped,
+            now=now,
+            stream_staged_writes=stream_staged_writes,
+            take_ownership=_take_ownership,
         )
-
-        old_rows = payload["data"]
-
-        merged = {}
-
-        for old_row in old_rows:
-
-            key = make_record_key(old_row)
-
-            if not key:
-                raise RuntimeError(
-                    f"Invalid old record key: {account_id}/{month}"
-                )
-
-            if key in merged:
-                raise RuntimeError(
-                    f"Duplicate old record key: {key}"
-                )
-
-            merged[key] = old_row
-
-        incoming = grouped.get(
-            month,
-            {},
-        )
-
-        for key, new_row in incoming.items():
-
-            old_row = merged.get(key)
-
-            if old_row is None:
-
-                merged[key] = copy.deepcopy(new_row)
-                inserted += 1
-
-            else:
-
-                combined = _merge_record(
-                    old_row,
-                    new_row,
-                )
-
-                if combined == old_row:
-                    unchanged += 1
-
-                else:
-                    updated += 1
-
-                merged[key] = combined
-
-        # Giữ tất cả bản ghi cũ trong tháng,
-        # kể cả những ngày ngoài phạm vi cập nhật.
-        for key in merged:
-
-            if key not in incoming:
-                preserved += 1
-
-        final_rows = sorted(
-            merged.values(),
-            key=lambda row: (
-                row.get("date_start", ""),
-                row.get("level", ""),
-                row.get("object_id", ""),
-            ),
-        )
-
-        final_payload = {
-            "account_id": account_id,
-            "month": month,
-            "updated_at": now,
-            "data": final_rows,
-        }
-
-        path = _account_month_file(
-            account_id,
-            month,
-        )
-
-        prepared_writes.append((
-            path,
-            final_payload,
-        ))
+    )
+    del grouped
 
     # ---------------------------------
     # Commit: chỉ ghi sau khi preflight
@@ -1047,9 +1799,45 @@ def update_ads(
     # ---------------------------------
 
     if prepared_writes:
-        _atomic_write_many(
-            prepared_writes
-        )
+        if any(isinstance(item, dict) for item in prepared_writes):
+            # A large month may already be row-streamed while another month in
+            # the same task still uses the standard in-memory payload. Stage
+            # the latter before replacing any destination so rollback remains
+            # transactional across the full set.
+            staged_writes = []
+            try:
+                for item in prepared_writes:
+                    if isinstance(item, dict):
+                        staged_writes.append(item)
+                    else:
+                        path, payload = item
+                        temp_path = _write_temp_json(path, payload)
+                        staged_writes.append({
+                            "path": path,
+                            "temp": temp_path,
+                            "existed": False,
+                            "backup": None,
+                            "keep_backup": False,
+                        })
+            except Exception:
+                already_staged = {
+                    item.get("temp")
+                    for item in staged_writes
+                    if isinstance(item, dict)
+                }
+                not_yet_collected = [
+                    item
+                    for item in prepared_writes
+                    if isinstance(item, dict)
+                    and item.get("temp") not in already_staged
+                ]
+                _cleanup_staged_writes(staged_writes + not_yet_collected)
+                raise
+            _atomic_replace_many(staged_writes)
+        elif stream_staged_writes:
+            _atomic_replace_many(prepared_writes)
+        else:
+            _atomic_write_many(prepared_writes)
 
     result = {
         "account_id": account_id,
@@ -1227,13 +2015,14 @@ def prune_expired_data() -> Dict[str, Any]:
 
             else:
 
-                new_payload = copy.deepcopy(payload)
-
-                new_payload["data"] = kept_rows
-
-                new_payload["updated_at"] = datetime.now(
+                # The JSON payload is freshly loaded and locally owned.
+                # Reuse it instead of deep-copying every retained insight row.
+                payload["data"] = kept_rows
+                payload["updated_at"] = datetime.now(
                     timezone.utc
                 ).isoformat()
+
+                new_payload = payload
 
                 staged_updates.append((
                     path,
