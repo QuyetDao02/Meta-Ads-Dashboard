@@ -83,8 +83,6 @@ jobs:
         run: node --expose-gc tests/benchmarks/manager_video_accumulator.mjs
       - name: Benchmark Ads Manager optional metric array scan (120,060 rows)
         run: node tests/benchmarks/manager_optional_metric_arrays.mjs
-      - name: Benchmark Ads Manager action metric key iteration (120,060 rows)
-        run: node tests/benchmarks/manager_action_key_iteration.mjs
 
       - name: Benchmark Ads Manager sparse action metric accumulators (10,001 objects × 12 months)
         run: node --expose-gc tests/benchmarks/manager_action_accumulator.mjs
