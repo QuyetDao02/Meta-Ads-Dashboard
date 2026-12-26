@@ -3043,16 +3043,37 @@ function renderCalendar() {
   function compactInsightRow(row) {
     if (!row || typeof row !== "object") return row;
 
-    const compact = {};
-    // Parsed JSON rows usually contain far fewer properties than the full
-    // selectable-column whitelist. Visit actual own fields once rather than
-    // performing dozens of hasOwn checks for every 365-day source row.
+    // loadAccountMonth calls this on a freshly JSON-parsed row before the
+    // payload enters shared cache state. If every own enumerable field is
+    // already in the supported projection, reuse the row rather than creating
+    // a second object for every daily record in a 365-day load.
+    let needsTopLevelCopy = false;
     for (const key in row) {
+      if (!hasOwnInsightField(row, key)) {
+        // Keep the historical behavior for unusual non-JSON objects with
+        // inherited enumerable properties: the projected row excludes them.
+        needsTopLevelCopy = true;
+        break;
+      }
       if (
-        hasOwnInsightField(row, key) &&
-        COMPACT_INSIGHT_SOURCE_FIELDS.has(key)
+        key !== "raw_insights" &&
+        !COMPACT_INSIGHT_SOURCE_FIELDS.has(key)
       ) {
-        compact[key] = row[key];
+        needsTopLevelCopy = true;
+        break;
+      }
+    }
+
+    let compact = row;
+    if (needsTopLevelCopy) {
+      compact = {};
+      for (const key in row) {
+        if (
+          hasOwnInsightField(row, key) &&
+          COMPACT_INSIGHT_SOURCE_FIELDS.has(key)
+        ) {
+          compact[key] = row[key];
+        }
       }
     }
 
@@ -3062,23 +3083,41 @@ function renderCalendar() {
       typeof rawInsights === "object" &&
       !Array.isArray(rawInsights)
     ) {
-      const compactRawInsights = {};
       let hasCompactRawFields = false;
+      let hasUnsupportedRawFields = false;
 
-      // raw_insights is also a JSON object with a sparse set of used fields.
+      // Reuse an already-compact raw_insights object. Only allocate a nested
+      // projection when an unsupported own or inherited field is present.
       for (const key in rawInsights) {
-        if (
-          hasOwnInsightField(rawInsights, key) &&
-          COMPACT_RAW_INSIGHT_FIELDS.has(key)
-        ) {
-          compactRawInsights[key] = rawInsights[key];
+        if (!hasOwnInsightField(rawInsights, key)) {
+          hasUnsupportedRawFields = true;
+          continue;
+        }
+        if (COMPACT_RAW_INSIGHT_FIELDS.has(key)) {
           hasCompactRawFields = true;
+        } else {
+          hasUnsupportedRawFields = true;
         }
       }
 
-      if (hasCompactRawFields) {
+      if (!hasCompactRawFields) {
+        delete compact.raw_insights;
+      } else if (!hasUnsupportedRawFields) {
+        compact.raw_insights = rawInsights;
+      } else {
+        const compactRawInsights = {};
+        for (const key in rawInsights) {
+          if (
+            hasOwnInsightField(rawInsights, key) &&
+            COMPACT_RAW_INSIGHT_FIELDS.has(key)
+          ) {
+            compactRawInsights[key] = rawInsights[key];
+          }
+        }
         compact.raw_insights = compactRawInsights;
       }
+    } else {
+      delete compact.raw_insights;
     }
 
     return compact;
