@@ -182,6 +182,12 @@ function measure(mode) {
   }
   const elapsed = performance.now() - started;
   global.gc();
+
+  // Keep the WeakMap and its first value observably live across the heap
+  // measurement. Without this read, V8 may collect a function-local WeakMap
+  // after the scan even though the production cache is module-scoped.
+  const retainedSample = mode === "weakmap" ? cache.get(rows[0]) : scratch;
+  if (!retainedSample) throw new Error("Metric result keep-alive check failed");
   const retainedHeapBytes = process.memoryUsage().heapUsed - beforeHeap;
   return {
     mode,
@@ -190,7 +196,8 @@ function measure(mode) {
     elapsedMs: Number(elapsed.toFixed(2)),
     retainedHeapBytes: Math.max(0, retainedHeapBytes),
     retainedMetricValueObjects: mode === "weakmap" ? ROWS : 1,
-    weakMapEntries: mode === "weakmap" ? ROWS : 0
+    weakMapEntries: mode === "weakmap" ? ROWS : 0,
+    retainedSampleChecksum: retainedSample.results + retainedSample.lead_results
   };
 }
 
