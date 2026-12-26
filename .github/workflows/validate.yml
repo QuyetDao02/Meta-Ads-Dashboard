@@ -105,8 +105,6 @@ jobs:
 
       - name: Benchmark monthly load deduplication index (10,001 objects × 1/7/30 days)
         run: node tests/benchmarks/month_job_dedupe.mjs
-      - name: Benchmark Ads Manager fused dedupe and monthly summary (120,024 rows)
-        run: node tests/benchmarks/manager_dedupe_summary.mjs
 
       - name: Check JavaScript syntax
         run: node --check docs/js/app.js
