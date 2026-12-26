@@ -1024,8 +1024,8 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       { length: EXTRA_CAMPAIGNS },
       (_, index) => String(index + 1).padStart(2, "0")
     );
-    const prefixSearchCount = prefixNames.filter(name => name.includes("0")).length;
-    const narrowedSearchCount = prefixNames.filter(name => name.includes("09")).length;
+    const prefixSearchCount = prefixNames.filter(name => name.startsWith("1")).length;
+    const narrowedSearchCount = prefixNames.filter(name => name.startsWith("10")).length;
     const expectedPageInfo = count =>
       `Trang 1/${Math.max(1, Math.ceil(count / 50))} · Hiển thị ${Math.min(count, 50)}/${count}`;
     const measureSearchRender = async query =>
@@ -1044,19 +1044,19 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
         query
       );
 
-    const prefixSearchRenderMs = await measureSearchRender("Campaign Extra 0");
+    const prefixSearchRenderMs = await measureSearchRender("Campaign Extra 1");
     assert.equal(
       (await page.locator("#pageInfo").textContent()).trim(),
       expectedPageInfo(prefixSearchCount),
       "the first narrow search must count every matching campaign"
     );
-    const narrowedSearchRenderMs = await measureSearchRender("Campaign Extra 09");
+    const narrowedSearchRenderMs = await measureSearchRender("Campaign Extra 10");
     assert.equal(
       (await page.locator("#pageInfo").textContent()).trim(),
       expectedPageInfo(narrowedSearchCount),
       "adding a character must return the exact narrower result count"
     );
-    await page.locator("#tableSearch").fill("Campaign Extra 0");
+    await page.locator("#tableSearch").fill("Campaign Extra 1");
     await page.waitForFunction(expected =>
       document.querySelector("#pageInfo")?.textContent?.trim() === expected,
       expectedPageInfo(prefixSearchCount)
