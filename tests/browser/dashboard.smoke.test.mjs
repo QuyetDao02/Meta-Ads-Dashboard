@@ -1017,6 +1017,59 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       `[manager-search-many-perf] matches=10000 visible=50 render_ms=${multiMatchSearchRenderMs.toFixed(1)}`
     );
 
+    // A narrow result set is cached so adding another character scans only
+    // the previous matches. Backspacing must return to the wider cached set
+    // (or rescan its source) without losing or reordering any result.
+    const prefixNames = Array.from(
+      { length: EXTRA_CAMPAIGNS },
+      (_, index) => String(index + 1).padStart(2, "0")
+    );
+    const prefixSearchCount = prefixNames.filter(name => name.includes("0")).length;
+    const narrowedSearchCount = prefixNames.filter(name => name.includes("09")).length;
+    const expectedPageInfo = count =>
+      `Trang 1/${Math.max(1, Math.ceil(count / 50))} · Hiển thị ${Math.min(count, 50)}/${count}`;
+    const measureSearchRender = async query =>
+      page.locator("#tableSearch").evaluate(
+        (input, value) => new Promise(resolve => {
+          const tableBody = document.querySelector("#dataTable");
+          const started = performance.now();
+          const observer = new MutationObserver(() => {
+            observer.disconnect();
+            resolve(performance.now() - started);
+          });
+          observer.observe(tableBody, { childList: true });
+          input.value = value;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }),
+        query
+      );
+
+    const prefixSearchRenderMs = await measureSearchRender("Campaign Extra 0");
+    assert.equal(
+      (await page.locator("#pageInfo").textContent()).trim(),
+      expectedPageInfo(prefixSearchCount),
+      "the first narrow search must count every matching campaign"
+    );
+    const narrowedSearchRenderMs = await measureSearchRender("Campaign Extra 09");
+    assert.equal(
+      (await page.locator("#pageInfo").textContent()).trim(),
+      expectedPageInfo(narrowedSearchCount),
+      "adding a character must return the exact narrower result count"
+    );
+    await page.locator("#tableSearch").fill("Campaign Extra 0");
+    await page.waitForFunction((expected, pageInfo) =>
+      document.querySelector("#pageInfo")?.textContent?.trim() === pageInfo,
+      expectedPageInfo(prefixSearchCount)
+    );
+    assert.equal(
+      (await page.locator("#pageInfo").textContent()).trim(),
+      expectedPageInfo(prefixSearchCount),
+      "backspacing must restore all matches for the shorter query"
+    );
+    console.log(
+      `[manager-search-prefix-perf] prefix_matches=${prefixSearchCount} narrowed_matches=${narrowedSearchCount} first_render_ms=${prefixSearchRenderMs.toFixed(1)} narrowed_render_ms=${narrowedSearchRenderMs.toFixed(1)}`
+    );
+
     await page.locator("#tableSearch").fill("Campaign Alpha");
     const campaignButton = page.locator(
       "#dataTable [data-action='open-campaign']"

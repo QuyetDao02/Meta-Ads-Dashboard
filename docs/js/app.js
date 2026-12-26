@@ -1926,6 +1926,7 @@ function renderCalendar() {
     // Release the previous view's detailed source rows before the next
     // account/range load starts. The Manager view rebuilds its aggregates.
     state.rows = [];
+    tableSearchMatchCache = null;
     state.filteredRowCount = 0;
     state.dashboardMetrics = null;
     state.managerAggregates = null;
@@ -3599,6 +3600,12 @@ function renderCalendar() {
   // changes frequently, while the underlying row identity and metadata usually
   // remain unchanged between keystrokes.
   const tableSearchCache = new WeakMap();
+  const TABLE_SEARCH_MAX_CACHED_MATCHES = 5000;
+  const TABLE_SEARCH_CACHE_MAX_SOURCE_RATIO = 0.75;
+  // Keep only small result sets so the next character can filter the previous
+  // matches instead of rescanning every aggregated object. The source-array
+  // identity and hierarchy level guard against stale results after navigation.
+  let tableSearchMatchCache = null;
 
   function getTableSearchValue(row, level) {
     const cached = tableSearchCache.get(row);
@@ -3639,6 +3646,9 @@ function renderCalendar() {
     let pages = 1;
 
     if (!query) {
+      // An empty query restores the full source order and releases any cached
+      // narrow result set.
+      tableSearchMatchCache = null;
       rowCount = sourceRows.length;
       pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
       state.page = Math.min(requestedPage, pages);
@@ -3649,30 +3659,81 @@ function renderCalendar() {
         visible.push(sourceRows[index]);
       }
     } else {
-      const requestedStart = (requestedPage - 1) * PAGE_SIZE;
-      for (const row of sourceRows) {
-        if (!getTableSearchValue(row, state.level).includes(query)) continue;
-        if (rowCount >= requestedStart && visible.length < PAGE_SIZE) {
-          visible.push(row);
+      const cachedSearch = tableSearchMatchCache;
+      const canReusePrefix = Boolean(
+        cachedSearch &&
+        cachedSearch.sourceRows === sourceRows &&
+        cachedSearch.level === state.level &&
+        query.startsWith(cachedSearch.query)
+      );
+      const canReuseExact = canReusePrefix &&
+        query === cachedSearch.query;
+      const candidateRows = canReusePrefix
+        ? cachedSearch.rows
+        : sourceRows;
+
+      if (canReuseExact) {
+        // Pagination and other renders for the same query can use its cached
+        // matches directly: no substring scan and no extra filtered array.
+        rowCount = candidateRows.length;
+        pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+        state.page = Math.min(requestedPage, pages);
+        const start = (state.page - 1) * PAGE_SIZE;
+        const end = Math.min(start + PAGE_SIZE, rowCount);
+        for (let index = start; index < end; index++) {
+          visible.push(candidateRows[index]);
         }
-        rowCount++;
-      }
+      } else {
+        const requestedStart = (requestedPage - 1) * PAGE_SIZE;
+        const cacheLimit = Math.min(
+          TABLE_SEARCH_MAX_CACHED_MATCHES,
+          Math.floor(sourceRows.length * TABLE_SEARCH_CACHE_MAX_SOURCE_RATIO)
+        );
+        let nextMatches = query.length >= 2 ? [] : null;
 
-      pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
-      state.page = Math.min(requestedPage, pages);
-
-      // Only an invalidated page needs a second scan after the page clamp.
-      // Normal searches retain no more than PAGE_SIZE matching row references.
-      if (state.page !== requestedPage) {
-        visible = [];
-        const clampedStart = (state.page - 1) * PAGE_SIZE;
-        let matched = 0;
-        for (const row of sourceRows) {
+        for (const row of candidateRows) {
           if (!getTableSearchValue(row, state.level).includes(query)) continue;
-          if (matched >= clampedStart && visible.length < PAGE_SIZE) {
+          if (nextMatches) {
+            if (nextMatches.length < cacheLimit) {
+              nextMatches.push(row);
+            } else {
+              // Do not retain a second near-full copy for broad searches.
+              nextMatches = null;
+            }
+          }
+          if (rowCount >= requestedStart && visible.length < PAGE_SIZE) {
             visible.push(row);
           }
-          matched++;
+          rowCount++;
+        }
+
+        pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+        state.page = Math.min(requestedPage, pages);
+
+        // Only an invalidated page needs a second scan after the page clamp.
+        // Reuse the narrower candidate set when the query extends a prior one.
+        if (state.page !== requestedPage) {
+          visible = [];
+          const clampedStart = (state.page - 1) * PAGE_SIZE;
+          let matched = 0;
+          for (const row of candidateRows) {
+            if (!getTableSearchValue(row, state.level).includes(query)) continue;
+            if (matched >= clampedStart && visible.length < PAGE_SIZE) {
+              visible.push(row);
+            }
+            matched++;
+          }
+        }
+
+        if (nextMatches && nextMatches.length === rowCount) {
+          tableSearchMatchCache = {
+            sourceRows,
+            level: state.level,
+            query,
+            rows: nextMatches
+          };
+        } else {
+          tableSearchMatchCache = null;
         }
       }
     }
