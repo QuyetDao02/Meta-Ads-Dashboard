@@ -2033,6 +2033,16 @@ function renderCalendar() {
           );
           const jobDedupeIndex = new Map();
           const jobRows = [];
+          // Most account/month files are already identity-unique. In that case
+          // build the monthly Manager summary while deduplicating, avoiding a
+          // second full pass over the selected rows. A duplicate invalidates
+          // this provisional summary; the ordered last-row-wins array is then
+          // summarized through the established path below.
+          let hasDuplicateRows = false;
+          let fusedManagerSummary = null;
+          const managerActionMetrics = isDashboardLoad
+            ? null
+            : { results: 0, lead_results: 0 };
           const candidateCount = candidateIndexes
             ? candidateIndexes.length
             : data.length;
@@ -2072,8 +2082,26 @@ function renderCalendar() {
             if (existingIndex === undefined) {
               innerIndex.set(innerKey, jobRows.length);
               jobRows.push(row);
+              if (!isDashboardLoad && !hasDuplicateRows) {
+                if (!fusedManagerSummary) {
+                  fusedManagerSummary = createEmptyManagerJobSummary();
+                }
+                addManagerJobSummaryRow(
+                  fusedManagerSummary,
+                  row,
+                  objectId,
+                  managerActionMetrics
+                );
+              }
             } else {
               jobRows[existingIndex] = row;
+              if (!isDashboardLoad && !hasDuplicateRows) {
+                // Discard the provisional summary once a replacement changes
+                // an earlier slot. Rebuilding below preserves the exact
+                // first-position/last-value semantics for all summary fields.
+                hasDuplicateRows = true;
+                fusedManagerSummary = null;
+              }
             }
           }
 
@@ -2081,7 +2109,9 @@ function renderCalendar() {
             if (isDashboardLoad) {
               jobSummaries[jobIndex] = collectDashboardMetrics(jobRows);
             } else {
-              managerJobSummary = createManagerJobSummary(jobRows);
+              managerJobSummary = hasDuplicateRows
+                ? createManagerJobSummary(jobRows)
+                : (fusedManagerSummary || createEmptyManagerJobSummary());
             }
           }
 
@@ -3222,44 +3252,47 @@ function renderCalendar() {
     }
   }
 
+  // Add one already-filtered source row to a monthly summary. The same
+  // helper is used by the post-dedupe fallback and the unique-row fast path.
+  function addManagerJobSummaryRow(summary, row, objectId, actionMetrics) {
+    // Read the three shared numeric KPIs once; both the page KPIs and each
+    // object aggregate consume the same normalized values.
+    const spend = Number(row.spend) || 0;
+    const impressions = Number(row.impressions) || 0;
+    const clicks = Number(row.clicks) || 0;
+    getMetricValues(row, actionMetrics);
+    addManagerKpiRow(
+      summary.metrics,
+      row,
+      spend,
+      impressions,
+      clicks,
+      actionMetrics
+    );
+
+    let item = summary.groups.get(objectId);
+    if (!item) {
+      item = createManagerAggregateRow(row, objectId);
+      summary.groups.set(objectId, item);
+    }
+    addManagerSourceRow(
+      item,
+      row,
+      spend,
+      impressions,
+      clicks,
+      actionMetrics
+    );
+  }
+
   function createManagerJobSummary(rows) {
-    const summary = {
-      groups: new Map(),
-      metrics: createEmptyManagerMetrics()
-    };
+    const summary = createEmptyManagerJobSummary();
     const actionMetrics = { results: 0, lead_results: 0 };
 
     for (const row of rows) {
-      // Read the three shared numeric KPIs once; both the page KPIs and each
-      // object aggregate consume the same normalized values.
-      const spend = Number(row.spend) || 0;
-      const impressions = Number(row.impressions) || 0;
-      const clicks = Number(row.clicks) || 0;
-      getMetricValues(row, actionMetrics);
-      addManagerKpiRow(
-        summary.metrics,
-        row,
-        spend,
-        impressions,
-        clicks,
-        actionMetrics
-      );
-
       const objectId = getObjectId(row);
       if (!objectId) continue;
-      let item = summary.groups.get(objectId);
-      if (!item) {
-        item = createManagerAggregateRow(row, objectId);
-        summary.groups.set(objectId, item);
-      }
-      addManagerSourceRow(
-        item,
-        row,
-        spend,
-        impressions,
-        clicks,
-        actionMetrics
-      );
+      addManagerJobSummaryRow(summary, row, objectId, actionMetrics);
     }
 
     return summary;
