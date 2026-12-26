@@ -3162,6 +3162,7 @@ function renderCalendar() {
     // Current normalized records already carry action_totals. Reuse this
     // compact aggregate for custom action columns; older monthly records keep
     // the raw-actions fallback until they are refreshed by the backend.
+    const rawInsights = row.raw_insights;
     const actionTotals = row.action_totals;
     let accumulatedActions = summary.actionTotals;
     if (
@@ -3178,7 +3179,9 @@ function renderCalendar() {
           (Number(actionTotals[type]) || 0);
       }
     } else {
-      const actions = row.raw_insights?.actions || row.actions || [];
+      // Missing action arrays need no fallback [] allocation: undefined and
+      // an empty array have the same no-items behavior for this loop.
+      const actions = rawInsights?.actions || row.actions;
       if (Array.isArray(actions)) {
         for (const action of actions) {
           if (!action || action.action_type == null) continue;
@@ -3194,7 +3197,9 @@ function renderCalendar() {
 
     let videoTotals = summary.videoTotals;
     for (const key of VIDEO_METRIC_KEYS) {
-      const values = row.raw_insights?.[key] || row[key] || [];
+      // Avoid allocating a new empty array for every missing metric on every
+      // source row. Array.isArray(undefined) takes the same early exit.
+      const values = rawInsights?.[key] || row[key];
       if (!Array.isArray(values) || values.length === 0) continue;
 
       if (!videoTotals) {
@@ -3210,7 +3215,7 @@ function renderCalendar() {
     let rankingValues = summary.rankingValues;
     for (const key of RANKING_METRIC_KEYS) {
       if (rankingValues && hasOwnInsightField(rankingValues, key)) continue;
-      const candidate = row[key] ?? row.raw_insights?.[key];
+      const candidate = row[key] ?? rawInsights?.[key];
       if (candidate === undefined || candidate === null) continue;
       if (!rankingValues) {
         rankingValues = summary.rankingValues = Object.create(null);
