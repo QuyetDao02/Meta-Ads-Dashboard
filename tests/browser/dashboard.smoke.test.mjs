@@ -1320,13 +1320,60 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     await page.waitForSelector("#dataTable [data-action='open-ad']");
     assert.equal(await page.locator("#dataTable [data-action='open-ad']").count(), 1);
 
+    // At phone width, both hierarchy breadcrumbs and the creative close
+    // action must remain comfortably tappable without overflowing the page.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobileHierarchyTargets = await page.evaluate(() => {
+      const heights = selector => [...document.querySelectorAll(selector)]
+        .filter(element => element.getClientRects().length > 0)
+        .map(element => element.getBoundingClientRect().height);
+      return {
+        breadcrumbs: heights("#hierarchyBreadcrumb .crumb"),
+        levelTabs: heights(".level-tabs .level-tab"),
+        documentWidth: document.documentElement.scrollWidth
+      };
+    });
+    assert.ok(
+      mobileHierarchyTargets.breadcrumbs.length >= 2 &&
+      mobileHierarchyTargets.breadcrumbs.every(height => height >= 44) &&
+      mobileHierarchyTargets.levelTabs.length === 3 &&
+      mobileHierarchyTargets.levelTabs.every(height => height >= 44) &&
+      mobileHierarchyTargets.documentWidth <= 390,
+      `mobile hierarchy navigation must remain tappable and contained: ${JSON.stringify(mobileHierarchyTargets)}`
+    );
+
     await page.locator("#dataTable [data-action='open-ad']").click();
     await page.waitForSelector("#adCreativeModal:not(.hidden)");
     await page.waitForSelector("#creativeModalBody .creative-copy");
+    const mobileCreativeState = await page.evaluate(() => {
+      const dialog = document.querySelector(".creative-dialog").getBoundingClientRect();
+      const close = document.querySelector(".creative-close").getBoundingClientRect();
+      return {
+        dialog: { left: dialog.left, top: dialog.top, right: dialog.right, bottom: dialog.bottom },
+        closeWidth: close.width,
+        closeHeight: close.height,
+        documentWidth: document.documentElement.scrollWidth
+      };
+    });
+    assert.ok(
+      mobileCreativeState.dialog.left >= 0 &&
+      mobileCreativeState.dialog.top >= 0 &&
+      mobileCreativeState.dialog.right <= 390 &&
+      mobileCreativeState.dialog.bottom <= 844 &&
+      mobileCreativeState.closeWidth >= 44 &&
+      mobileCreativeState.closeHeight >= 44 &&
+      mobileCreativeState.documentWidth <= 390,
+      `creative details and close action must fit a 390 x 844 viewport: ${JSON.stringify(mobileCreativeState)}`
+    );
     assert.equal(
       await page.locator("#creativeModalBody .creative-copy").textContent(),
       "Primary copy browser smoke test"
     );
+    await page.locator(".creative-close").click();
+    await page.waitForFunction(() =>
+      document.querySelector("#adCreativeModal")?.classList.contains("hidden")
+    );
+    await page.setViewportSize({ width: 1280, height: 900 });
 
     assert.deepEqual(creativeRequests, [{ ad_id: "30001" }]);
     // Close the creative overlay before interacting with date controls.

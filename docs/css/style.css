@@ -814,3 +814,28 @@ body { min-width: 320px; overflow-x: hidden; }
   .kpi-value { font-size: 17px; }
   .calendar-selected { gap: 8px; }
 }
+
+/* Mobile hierarchy and creative controls: keep navigation and close actions easy to tap. */
+@media (max-width: 680px) {
+  .crumb {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 8px 9px;
+  }
+  .creative-dialog-header {
+    align-items: center;
+    gap: 12px;
+  }
+  .creative-close {
+    width: 44px;
+    height: 44px;
+    flex: 0 0 44px;
+    display: grid;
+    place-items: center;
+  }
+  .creative-error .btn {
+    min-height: 44px;
+    padding: 11px 14px;
+  }
+}
