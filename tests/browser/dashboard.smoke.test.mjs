@@ -1555,6 +1555,12 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     assert.ok(mobileShell.sidebarBottom >= 843, "mobile navigation must stay at the bottom edge");
     assert.equal(mobileShell.navButtonsVisible, true, "both mobile navigation items must remain visible");
 
+    const mobileAccountToggle = await page.locator("#accountPickerToggle").boundingBox();
+    assert.ok(
+      mobileAccountToggle && mobileAccountToggle.width >= 44 && mobileAccountToggle.height >= 44,
+      `account picker toggle must have a 44 px mobile tap target: ${JSON.stringify(mobileAccountToggle)}`
+    );
+
     // The date picker is a fixed, viewport-bounded panel on narrow screens.
     await page.locator("#dateRangeButton").click();
     await page.waitForFunction(() =>
@@ -1575,14 +1581,25 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
         );
       const days = visibleButtons("#dateRangeDropdown .calendar-day");
       const presets = visibleButtons("#dateRangeDropdown .date-presets button");
+      const monthNav = visibleButtons("#calendarPrev, #calendarNext");
       return {
         dayCount: days.length,
         presetCount: presets.length,
+        monthNavCount: monthNav.length,
         minDayHeight: Math.min(...days.map(button => button.getBoundingClientRect().height)),
-        minPresetHeight: Math.min(...presets.map(button => button.getBoundingClientRect().height))
+        minPresetHeight: Math.min(...presets.map(button => button.getBoundingClientRect().height)),
+        minMonthNavWidth: Math.min(...monthNav.map(button => button.getBoundingClientRect().width)),
+        minMonthNavHeight: Math.min(...monthNav.map(button => button.getBoundingClientRect().height))
       };
     });
-    assert.ok(datePickerTargets.dayCount > 0 && datePickerTargets.presetCount > 0);
+    assert.ok(
+      datePickerTargets.dayCount > 0 &&
+      datePickerTargets.presetCount > 0 &&
+      datePickerTargets.monthNavCount === 2 &&
+      datePickerTargets.minMonthNavWidth >= 44 &&
+      datePickerTargets.minMonthNavHeight >= 44,
+      `calendar month navigation must have two 44 px tap targets: ${JSON.stringify(datePickerTargets)}`
+    );
     assert.ok(
       datePickerTargets.minDayHeight >= 44,
       `calendar day touch targets must be at least 44 px: ${JSON.stringify(datePickerTargets)}`
@@ -1767,6 +1784,10 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
         tableClientWidth: table?.clientWidth || 0,
         tableScrollWidth: table?.scrollWidth || 0,
         tableScrollLeft: table?.scrollLeft || 0,
+        accountToggle: (() => {
+          const toggle = document.getElementById("accountPickerToggle")?.getBoundingClientRect();
+          return toggle ? { width: toggle.width, height: toggle.height } : null;
+        })(),
         tableControlHeights: ["customizeColumnsBtn", "columnPreset", "tableSearch", "prevPage", "nextPage"]
           .map(id => {
             const element = document.getElementById(id);
@@ -1785,6 +1806,12 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     assert.equal(narrowMobileState.sidebarPosition, "fixed");
     assert.ok(narrowMobileState.sidebarBottom >= 739, "bottom navigation must remain pinned to the phone viewport");
     assert.equal(narrowMobileState.navItemsVisible, true, "both mobile navigation targets must remain usable");
+    assert.ok(
+      narrowMobileState.accountToggle &&
+      narrowMobileState.accountToggle.width >= 44 &&
+      narrowMobileState.accountToggle.height >= 44,
+      `320 px account picker toggle must retain a 44 px tap target: ${JSON.stringify(narrowMobileState.accountToggle)}`
+    );
     assert.ok(
       narrowMobileState.tableScrollWidth > narrowMobileState.tableClientWidth &&
       narrowMobileState.tableScrollLeft > 0,
@@ -1815,15 +1842,22 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
         );
       const days = visibleButtons("#dateRangeDropdown .calendar-day");
       const presets = visibleButtons("#dateRangeDropdown .date-presets button");
+      const monthNav = visibleButtons("#calendarPrev, #calendarNext");
       return {
         minDayHeight: Math.min(...days.map(button => button.getBoundingClientRect().height)),
-        minPresetHeight: Math.min(...presets.map(button => button.getBoundingClientRect().height))
+        minPresetHeight: Math.min(...presets.map(button => button.getBoundingClientRect().height)),
+        monthNavCount: monthNav.length,
+        minMonthNavWidth: Math.min(...monthNav.map(button => button.getBoundingClientRect().width)),
+        minMonthNavHeight: Math.min(...monthNav.map(button => button.getBoundingClientRect().height))
       };
     });
     assert.ok(
       narrowDateTargets.minDayHeight >= 44 &&
-      narrowDateTargets.minPresetHeight >= 44,
-      `320 px date controls must keep 44 px touch targets: ${JSON.stringify(narrowDateTargets)}`
+      narrowDateTargets.minPresetHeight >= 44 &&
+      narrowDateTargets.monthNavCount === 2 &&
+      narrowDateTargets.minMonthNavWidth >= 44 &&
+      narrowDateTargets.minMonthNavHeight >= 44,
+      `320 px date controls and month navigation must keep 44 px touch targets: ${JSON.stringify(narrowDateTargets)}`
     );
     // The open panel covers its trigger on narrow screens, so close it
     // by clicking the visible bottom navigation outside the fixed panel.

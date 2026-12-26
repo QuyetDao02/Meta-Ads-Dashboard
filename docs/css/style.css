@@ -613,6 +613,27 @@ body { min-width: 320px; overflow-x: hidden; }
     min-height: 44px;
     font-size: 12px;
   }
+  .account-picker input { padding-right: 50px; }
+  .picker-toggle {
+    top: 50%;
+    right: 0;
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    transform: translateY(-50%);
+  }
+  .calendar-toolbar button {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    display: inline-grid;
+    place-items: center;
+    margin-left: 6px;
+    font-size: 21px;
+    touch-action: manipulation;
+  }
   .apply-btn { width: 100%; height: 42px; }
   .account-dropdown { max-height: 55vh; }
   .account-dropdown-list { max-height: 52vh; }
