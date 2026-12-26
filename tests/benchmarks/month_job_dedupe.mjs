@@ -45,25 +45,36 @@ function makeRows(days, order) {
 }
 
 function prefersDateFirst(rows) {
-  let previousObjectId = "";
-  let previousDate = "";
+  const objectKeys = new Set();
+  const dateKeys = new Set();
   let inspected = 0;
   for (const row of rows) {
     if (!row?.id || !row.date) continue;
-    if (previousObjectId) {
-      if (row.date === previousDate && row.id !== previousObjectId) {
-        return true;
-      }
-      if (row.id === previousObjectId && row.date !== previousDate) {
-        return false;
-      }
-    }
-    previousObjectId = row.id;
-    previousDate = row.date;
+    objectKeys.add(row.id);
+    dateKeys.add(row.date);
     inspected++;
     if (inspected >= 32) break;
   }
-  return false;
+  return dateKeys.size < objectKeys.size;
+}
+
+function makeMixedRows() {
+  const rows = [];
+  const append = (objectIndex, day) => {
+    const date = "2026-05-" + String(day + 1).padStart(2, "0");
+    const id = "campaign-" + String(objectIndex).padStart(5, "0");
+    rows.push({ id, date, spend: (objectIndex * 13 + day * 7) % 100_000 });
+    if ((objectIndex * 31 + day * 17) % 997 === 0) {
+      rows.push({ id, date, spend: 100_000 + objectIndex * 13 + day * 7 });
+    }
+  };
+
+  // Reproduce the 365-day browser fixture: the first campaign has multiple
+  // dates, then nearly every remaining campaign appears on only one date.
+  append(0, 0);
+  append(0, 1);
+  for (let object = 1; object < OBJECTS; object++) append(object, 0);
+  return rows;
 }
 
 function dedupeByObject(rows) {
@@ -134,12 +145,15 @@ const scenarios = [
   { name: "one_day_date_major", days: 1, order: "date_major" },
   { name: "seven_days_date_major", days: 7, order: "date_major" },
   { name: "thirty_days_date_major", days: 30, order: "date_major" },
-  { name: "thirty_days_object_major", days: 30, order: "object_major" }
+  { name: "thirty_days_object_major", days: 30, order: "object_major" },
+  { name: "mixed_first_object_multiple_days", days: 2, order: "mixed_first_object" }
 ];
 
 const report = [];
 for (const scenario of scenarios) {
-  const rows = makeRows(scenario.days, scenario.order);
+  const rows = scenario.order === "mixed_first_object"
+    ? makeMixedRows()
+    : makeRows(scenario.days, scenario.order);
   const reference = dedupeByObject(rows);
   const samples = { object_index: [], adaptive_index: [] };
   let adaptiveInnerMaps = 0;
@@ -158,6 +172,12 @@ for (const scenario of scenarios) {
       if (name === "adaptive_index") {
         adaptiveInnerMaps = actual.innerMapCount;
         selectedOrientation = actual.selectedOrientation;
+        if (scenario.name === "mixed_first_object_multiple_days") {
+          assert.equal(selectedOrientation, "date_index",
+            "the mixed fixture should choose the orientation with fewer date groups");
+          assert.equal(adaptiveInnerMaps, 2,
+            "two distinct dates should need only two inner Maps");
+        }
       }
       if (run >= WARMUPS) samples[name].push(elapsedMs);
       actual.index.clear();
@@ -194,5 +214,5 @@ console.log(JSON.stringify({
   runs_per_strategy: RUNS,
   warmup_runs: WARMUPS,
   scenarios: report,
-  scope_note: "Synthetic CPU-only comparison of temporary per-file deduplication indexes. Container counts represent Map objects, not measured heap bytes. The adaptive detector scans at most 32 valid rows. Excludes JSON parsing, network, summary aggregation, browser rendering, and live production data."
+  scope_note: "Synthetic CPU-only comparison of temporary per-file deduplication indexes. Container counts represent Map objects, not measured heap bytes. The detector scans at most 32 valid rows and chooses the dimension with fewer distinct keys. Excludes JSON parsing, network, summary aggregation, browser rendering, and live production data."
 }, null, 2));

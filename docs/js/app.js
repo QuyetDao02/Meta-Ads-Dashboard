@@ -1740,16 +1740,16 @@ function renderCalendar() {
     level,
     candidateIndexes = null
   ) {
-    // Use the selected hierarchy's shorter row-index list when available.
-    // The first Campaign view retains its existing single full-file pass and
-    // does not pay to construct an index until the user drills down.
-    let previousObjectId = "";
-    let previousDateStart = "";
-    let inspected = 0;
+    // Choose the orientation with fewer outer groups. A two-row decision is
+    // too eager for mixed payloads where the first object has multiple dates
+    // but almost every later object appears only once.
+    const objectKeys = new Set();
+    const dateKeys = new Set();
     const hasCandidates = Array.isArray(candidateIndexes);
     const candidateCount = hasCandidates
       ? candidateIndexes.length
       : rows.length;
+    let inspected = 0;
 
     for (let index = 0; index < candidateCount; index++) {
       const row = rows[
@@ -1768,24 +1768,15 @@ function renderCalendar() {
       const dateStart = String(row.date_start || "").trim();
       if (!objectId || !dateStart) continue;
 
-      if (previousObjectId) {
-        if (
-          dateStart === previousDateStart &&
-          objectId !== previousObjectId
-        ) return true;
-        if (
-          objectId === previousObjectId &&
-          dateStart !== previousDateStart
-        ) return false;
-      }
-
-      previousObjectId = objectId;
-      previousDateStart = dateStart;
+      objectKeys.add(objectId);
+      dateKeys.add(dateStart);
       inspected++;
       if (inspected >= 32) break;
     }
 
-    return false;
+    // Date-first uses one inner Map per date; object-first uses one per
+    // object. Ties retain the historical object-first fallback.
+    return dateKeys.size < objectKeys.size;
   }
 
   // Retain child rows for the most recently opened Campaign in each
