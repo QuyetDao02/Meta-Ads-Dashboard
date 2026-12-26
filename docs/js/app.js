@@ -261,45 +261,48 @@
   const MESSAGE_ACTION_PRIORITY_SET = new Set(MESSAGE_ACTION_PRIORITY);
   const LEAD_ACTION_PRIORITY_SET = new Set(LEAD_ACTION_PRIORITY);
 
+  // The legacy action fallback has only eight supported priority types.
+  // Resolve each action to a fixed numeric slot once per input item, then use
+  // a reusable typed buffer and a presence bitmask instead of a Map per scan.
+  const ACTION_PRIORITY_INDEX = new Map([
+    ...MESSAGE_ACTION_PRIORITY.map((type, index) => [type, index]),
+    ...LEAD_ACTION_PRIORITY.map((type, index) => [type, index + 4])
+  ]);
+
   function getPreferredActionValues(actions, target) {
     target.results = null;
     target.lead_results = null;
     if (!Array.isArray(actions) || actions.length === 0) return target;
 
-    // The caller reuses this scratch object for an entire source-row scan.
-    // Reuse its Map too, instead of allocating one Map for every legacy row.
-    let totals = target.actionTotalsScratch;
-    if (!totals) {
-      totals = target.actionTotalsScratch = new Map();
+    let values = target.actionPriorityValues;
+    if (!values) {
+      values = target.actionPriorityValues = new Float64Array(8);
     } else {
-      totals.clear();
+      values.fill(0);
     }
 
-    // One pass over Meta actions supplies both messaging and lead metrics.
+    let presenceMask = 0;
+
+    // One pass sums duplicate action types into fixed slots. The bitmask
+    // distinguishes an explicit zero from a missing priority action.
     for (const item of actions) {
       if (!item) continue;
-      const actionType = item.action_type;
-      if (
-        !MESSAGE_ACTION_PRIORITY_SET.has(actionType) &&
-        !LEAD_ACTION_PRIORITY_SET.has(actionType)
-      ) continue;
-
-      totals.set(
-        actionType,
-        (totals.get(actionType) || 0) + (Number(item.value) || 0)
-      );
+      const index = ACTION_PRIORITY_INDEX.get(item.action_type);
+      if (index === undefined) continue;
+      values[index] += Number(item.value) || 0;
+      presenceMask |= 1 << index;
     }
 
-    for (const actionType of MESSAGE_ACTION_PRIORITY) {
-      if (totals.has(actionType)) {
-        target.results = totals.get(actionType);
+    for (let index = 0; index < 4; index++) {
+      if (presenceMask & (1 << index)) {
+        target.results = values[index];
         break;
       }
     }
 
-    for (const actionType of LEAD_ACTION_PRIORITY) {
-      if (totals.has(actionType)) {
-        target.lead_results = totals.get(actionType);
+    for (let index = 4; index < 8; index++) {
+      if (presenceMask & (1 << index)) {
+        target.lead_results = values[index];
         break;
       }
     }
