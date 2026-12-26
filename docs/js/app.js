@@ -1979,6 +1979,9 @@ function renderCalendar() {
       const combinedManager = isDashboardLoad
         ? null
         : createEmptyManagerJobSummary();
+      // Manager jobs may finish in any network order. The next expected index
+      // can merge directly into the combined summary; only later jobs need a
+      // temporary month-local group Map while they wait.
       let nextManagerSummaryIndex = 0;
       const errors = [];
 
@@ -1986,6 +1989,7 @@ function renderCalendar() {
 
       await Limit(jobs, CONCURRENCY, async (job, jobIndex) => {
         let managerJobSummary = null;
+        let mergeManagerJobDirectly = false;
         try {
           const loadedMonth = await loadAccountMonth(
             job.account.account_id,
@@ -1997,6 +2001,12 @@ function renderCalendar() {
           // request was in flight. Do not scan, deduplicate, or summarize its
           // rows when the result can no longer be displayed.
           if (version !== state.loadVersion) return;
+
+          // There is no await after this point in the task. If this job is the
+          // next expected index, it can add rows directly to the combined Map;
+          // otherwise its summary must wait for preceding jobs.
+          mergeManagerJobDirectly =
+            !isDashboardLoad && jobIndex === nextManagerSummaryIndex;
 
           // One worker task owns exactly one account/month file. Checking the
           // requested account also prevents a bad row from another active
@@ -2080,6 +2090,26 @@ function renderCalendar() {
           if (jobRows.length) {
             if (isDashboardLoad) {
               jobSummaries[jobIndex] = collectDashboardMetrics(jobRows);
+            } else if (mergeManagerJobDirectly) {
+              // Preserve per-month KPI summation order, but reuse the final
+              // object Map. This avoids allocating one temporary aggregate row
+              // per campaign and then merging it immediately into the target.
+              const directSummary = {
+                groups: combinedManager.groups,
+                metrics: createEmptyManagerMetrics()
+              };
+              const actionMetrics = { results: 0, lead_results: 0 };
+              for (const row of jobRows) {
+                addManagerJobSummaryRow(
+                  directSummary,
+                  row,
+                  actionMetrics
+                );
+              }
+              mergeManagerMetrics(
+                combinedManager.metrics,
+                directSummary.metrics
+              );
             } else {
               managerJobSummary = createManagerJobSummary(jobRows);
             }
@@ -2100,12 +2130,17 @@ function renderCalendar() {
         if (version !== state.loadVersion) return;
 
         if (!isDashboardLoad) {
-          // Jobs fetch concurrently, but summaries merge in their original
-          // account/month order. Only out-of-order completed months wait here.
-          managerPendingSummaries.set(
-            jobIndex,
-            managerJobSummary || createEmptyManagerJobSummary()
-          );
+          if (jobIndex === nextManagerSummaryIndex) {
+            // The expected job was already applied directly above. A failed
+            // or empty expected job also advances the sequence with no data.
+            nextManagerSummaryIndex++;
+          } else {
+            // Only out-of-order jobs retain a temporary monthly summary.
+            managerPendingSummaries.set(
+              jobIndex,
+              managerJobSummary || createEmptyManagerJobSummary()
+            );
+          }
           while (managerPendingSummaries.has(nextManagerSummaryIndex)) {
             const nextSummary =
               managerPendingSummaries.get(nextManagerSummaryIndex);
@@ -3222,6 +3257,42 @@ function renderCalendar() {
     }
   }
 
+  // Add one deduplicated monthly row to a summary. For jobs that complete
+  // in deterministic order, the groups Map can be the final combined Map;
+  // out-of-order jobs still use an isolated monthly Map and merge later.
+  function addManagerJobSummaryRow(summary, row, actionMetrics) {
+    // Read the three shared numeric KPIs once; both the page KPIs and each
+    // object aggregate consume the same normalized values.
+    const spend = Number(row.spend) || 0;
+    const impressions = Number(row.impressions) || 0;
+    const clicks = Number(row.clicks) || 0;
+    getMetricValues(row, actionMetrics);
+    addManagerKpiRow(
+      summary.metrics,
+      row,
+      spend,
+      impressions,
+      clicks,
+      actionMetrics
+    );
+
+    const objectId = getObjectId(row);
+    if (!objectId) return;
+    let item = summary.groups.get(objectId);
+    if (!item) {
+      item = createManagerAggregateRow(row, objectId);
+      summary.groups.set(objectId, item);
+    }
+    addManagerSourceRow(
+      item,
+      row,
+      spend,
+      impressions,
+      clicks,
+      actionMetrics
+    );
+  }
+
   function createManagerJobSummary(rows) {
     const summary = {
       groups: new Map(),
@@ -3230,36 +3301,7 @@ function renderCalendar() {
     const actionMetrics = { results: 0, lead_results: 0 };
 
     for (const row of rows) {
-      // Read the three shared numeric KPIs once; both the page KPIs and each
-      // object aggregate consume the same normalized values.
-      const spend = Number(row.spend) || 0;
-      const impressions = Number(row.impressions) || 0;
-      const clicks = Number(row.clicks) || 0;
-      getMetricValues(row, actionMetrics);
-      addManagerKpiRow(
-        summary.metrics,
-        row,
-        spend,
-        impressions,
-        clicks,
-        actionMetrics
-      );
-
-      const objectId = getObjectId(row);
-      if (!objectId) continue;
-      let item = summary.groups.get(objectId);
-      if (!item) {
-        item = createManagerAggregateRow(row, objectId);
-        summary.groups.set(objectId, item);
-      }
-      addManagerSourceRow(
-        item,
-        row,
-        spend,
-        impressions,
-        clicks,
-        actionMetrics
-      );
+      addManagerJobSummaryRow(summary, row, actionMetrics);
     }
 
     return summary;

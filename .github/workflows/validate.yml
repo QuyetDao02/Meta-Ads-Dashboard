@@ -93,6 +93,9 @@ jobs:
       - name: Benchmark Ads Manager first-month aggregate Map adoption (10,001 objects × 12 months)
         run: node tests/benchmarks/manager_summary_map_adoption.mjs
 
+      - name: Benchmark Ads Manager ordered direct monthly summary (120,023 rows)
+        run: node tests/benchmarks/manager_ordered_direct_summary.mjs
+
       - name: Benchmark Ads Manager cached hierarchy row index (8,000 campaigns)
         run: node tests/benchmarks/manager_hierarchy_index.mjs
 
