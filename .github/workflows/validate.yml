@@ -108,6 +108,8 @@ jobs:
 
       - name: Benchmark monthly JSON row compaction (120,060 rows)
         run: node tests/benchmarks/insight_row_compaction.mjs
+      - name: Benchmark monthly compaction reuse for already-clean objects (120,060 rows)
+        run: node tests/benchmarks/manager_compaction_object_reuse.mjs
 
       - name: Benchmark monthly load deduplication index (10,001 objects × 1/7/30 days)
         run: node tests/benchmarks/month_job_dedupe.mjs
