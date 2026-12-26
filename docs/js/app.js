@@ -3580,6 +3580,11 @@ function renderCalendar() {
   // TABLE
   // =====================================
 
+  // Debounce rapid search input so a long Ads Manager list is scanned and
+  // rendered once after typing pauses, rather than once for every keystroke.
+  const TABLE_SEARCH_DEBOUNCE_MS = 120;
+  let tableSearchTimer = null;
+
   // Cache normalized search fields on stable aggregated rows. Table search
   // changes frequently, while the underlying row identity and metadata usually
   // remain unchanged between keystrokes.
@@ -3602,6 +3607,13 @@ function renderCalendar() {
   }
 
   function renderTable() {
+    // Any explicit render (pagination, preset change, drilldown or refresh)
+    // supersedes a pending debounced search and uses the latest input value.
+    if (tableSearchTimer !== null) {
+      window.clearTimeout(tableSearchTimer);
+      tableSearchTimer = null;
+    }
+
     const query = $("tableSearch")
       .value
       .trim()
@@ -4374,7 +4386,15 @@ function renderCalendar() {
 
   $("tableSearch").addEventListener("input", () => {
     state.page = 1;
-    renderTable();
+
+    if (tableSearchTimer !== null) {
+      window.clearTimeout(tableSearchTimer);
+    }
+
+    tableSearchTimer = window.setTimeout(() => {
+      tableSearchTimer = null;
+      renderTable();
+    }, TABLE_SEARCH_DEBOUNCE_MS);
   });
 
   $("prevPage").addEventListener("click", () => {

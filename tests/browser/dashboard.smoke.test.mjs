@@ -940,14 +940,48 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       new RegExp(`Trang 2\\/${expectedPages}`)
     );
 
+    // A burst of keystrokes should schedule only one full search/render pass.
+    const burstRenderCount = await page.locator("#tableSearch").evaluate(input =>
+      new Promise(resolve => {
+        const tableBody = document.querySelector("#dataTable");
+        let mutationCount = 0;
+        const observer = new MutationObserver(records => {
+          mutationCount += records.length;
+        });
+        observer.observe(tableBody, { childList: true });
+
+        for (const value of ["Campaign E", "Campaign Ex", "Campaign Extra"]) {
+          input.value = value;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+
+        window.setTimeout(() => {
+          observer.disconnect();
+          resolve(mutationCount);
+        }, 240);
+      })
+    );
+    assert.equal(
+      burstRenderCount,
+      1,
+      "three rapid search input events must produce one table-body render"
+    );
+
     // Broad search: count 10,000 matches, but retain/render only the 50 rows
-    // belonging to the visible page.
-    const multiMatchSearchRenderMs = await page.locator("#tableSearch").evaluate(input => {
-      const started = performance.now();
-      input.value = "Campaign Extra";
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      return performance.now() - started;
-    });
+    // belonging to the visible page. Timing includes the debounce and actual render.
+    const multiMatchSearchRenderMs = await page.locator("#tableSearch").evaluate(input =>
+      new Promise(resolve => {
+        const tableBody = document.querySelector("#dataTable");
+        const started = performance.now();
+        const observer = new MutationObserver(() => {
+          observer.disconnect();
+          resolve(performance.now() - started);
+        });
+        observer.observe(tableBody, { childList: true });
+        input.value = "Campaign Extra";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      })
+    );
     assert.equal(
       await page.locator("#rowCount").textContent(),
       "10.000 đối tượng quảng cáo (đã cộng dồn theo ID)"
@@ -986,12 +1020,17 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
 
     const searchQuery = `Campaign Extra ${EXTRA_CAMPAIGNS}`;
     const managerSearchRenderMs = await page.locator("#tableSearch").evaluate(
-      (input, query) => {
+      (input, query) => new Promise(resolve => {
+        const tableBody = document.querySelector("#dataTable");
         const started = performance.now();
+        const observer = new MutationObserver(() => {
+          observer.disconnect();
+          resolve(performance.now() - started);
+        });
+        observer.observe(tableBody, { childList: true });
         input.value = query;
         input.dispatchEvent(new Event("input", { bubbles: true }));
-        return performance.now() - started;
-      },
+      }),
       searchQuery
     );
     const lastCampaignId = `cmp-extra-${String(EXTRA_CAMPAIGNS).padStart(2, "0")}`;
