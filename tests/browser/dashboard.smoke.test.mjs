@@ -1555,6 +1555,18 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     assert.ok(mobileShell.sidebarBottom >= 843, "mobile navigation must stay at the bottom edge");
     assert.equal(mobileShell.navButtonsVisible, true, "both mobile navigation items must remain visible");
 
+    const mobilePrimaryActionHeights = await page.evaluate(() =>
+      ["refreshBtn", "applyBtn"].map(id => {
+        const element = document.getElementById(id);
+        return element ? element.getBoundingClientRect().height : 0;
+      })
+    );
+    assert.ok(
+      mobilePrimaryActionHeights.length === 2 &&
+      mobilePrimaryActionHeights.every(height => height >= 44),
+      `refresh and main Apply buttons must have 44 px tap targets: ${JSON.stringify(mobilePrimaryActionHeights)}`
+    );
+
     const mobileAccountToggle = await page.locator("#accountPickerToggle").boundingBox();
     assert.ok(
       mobileAccountToggle && mobileAccountToggle.width >= 44 && mobileAccountToggle.height >= 44,
@@ -1589,7 +1601,8 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
         minDayHeight: Math.min(...days.map(button => button.getBoundingClientRect().height)),
         minPresetHeight: Math.min(...presets.map(button => button.getBoundingClientRect().height)),
         minMonthNavWidth: Math.min(...monthNav.map(button => button.getBoundingClientRect().width)),
-        minMonthNavHeight: Math.min(...monthNav.map(button => button.getBoundingClientRect().height))
+        minMonthNavHeight: Math.min(...monthNav.map(button => button.getBoundingClientRect().height)),
+        applyHeight: document.getElementById("dateRangeApply")?.getBoundingClientRect().height || 0
       };
     });
     assert.ok(
@@ -1597,8 +1610,9 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       datePickerTargets.presetCount > 0 &&
       datePickerTargets.monthNavCount === 2 &&
       datePickerTargets.minMonthNavWidth >= 44 &&
-      datePickerTargets.minMonthNavHeight >= 44,
-      `calendar month navigation must have two 44 px tap targets: ${JSON.stringify(datePickerTargets)}`
+      datePickerTargets.minMonthNavHeight >= 44 &&
+      datePickerTargets.applyHeight >= 44,
+      `calendar month navigation and Apply action must have 44 px tap targets: ${JSON.stringify(datePickerTargets)}`
     );
     assert.ok(
       datePickerTargets.minDayHeight >= 44,
@@ -1784,6 +1798,10 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
         tableClientWidth: table?.clientWidth || 0,
         tableScrollWidth: table?.scrollWidth || 0,
         tableScrollLeft: table?.scrollLeft || 0,
+        primaryActionHeights: ["refreshBtn", "applyBtn"].map(id => {
+          const element = document.getElementById(id);
+          return element ? element.getBoundingClientRect().height : 0;
+        }),
         accountToggle: (() => {
           const toggle = document.getElementById("accountPickerToggle")?.getBoundingClientRect();
           return toggle ? { width: toggle.width, height: toggle.height } : null;
@@ -1806,6 +1824,11 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     assert.equal(narrowMobileState.sidebarPosition, "fixed");
     assert.ok(narrowMobileState.sidebarBottom >= 739, "bottom navigation must remain pinned to the phone viewport");
     assert.equal(narrowMobileState.navItemsVisible, true, "both mobile navigation targets must remain usable");
+    assert.ok(
+      narrowMobileState.primaryActionHeights.length === 2 &&
+      narrowMobileState.primaryActionHeights.every(height => height >= 44),
+      `320 px refresh and Apply buttons must retain 44 px tap targets: ${JSON.stringify(narrowMobileState.primaryActionHeights)}`
+    );
     assert.ok(
       narrowMobileState.accountToggle &&
       narrowMobileState.accountToggle.width >= 44 &&
@@ -1848,12 +1871,14 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
         minPresetHeight: Math.min(...presets.map(button => button.getBoundingClientRect().height)),
         monthNavCount: monthNav.length,
         minMonthNavWidth: Math.min(...monthNav.map(button => button.getBoundingClientRect().width)),
-        minMonthNavHeight: Math.min(...monthNav.map(button => button.getBoundingClientRect().height))
+        minMonthNavHeight: Math.min(...monthNav.map(button => button.getBoundingClientRect().height)),
+        applyHeight: document.getElementById("dateRangeApply")?.getBoundingClientRect().height || 0
       };
     });
     assert.ok(
       narrowDateTargets.minDayHeight >= 44 &&
       narrowDateTargets.minPresetHeight >= 44 &&
+      narrowDateTargets.applyHeight >= 44 &&
       narrowDateTargets.monthNavCount === 2 &&
       narrowDateTargets.minMonthNavWidth >= 44 &&
       narrowDateTargets.minMonthNavHeight >= 44,
