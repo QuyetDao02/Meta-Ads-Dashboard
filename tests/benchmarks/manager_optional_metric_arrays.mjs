@@ -24,6 +24,8 @@ const RANKING_KEYS = [
   "conversion_rate_ranking",
   "purchase_roas"
 ];
+const VIDEO_KEY_SET = new Set(VIDEO_KEYS);
+const RANKING_KEY_SET = new Set(RANKING_KEYS);
 let emptyFallbackArraysCreated = 0;
 
 function makeRows() {
@@ -99,26 +101,48 @@ function aggregate(rows, mode) {
       }
     }
 
-    for (const key of VIDEO_KEYS) {
-      const values = mode === "legacy"
-        ? rawInsights?.[key] || row[key] || (emptyFallbackArraysCreated++, [])
-        : rawInsights?.[key] || row[key];
-      if (!Array.isArray(values) || values.length === 0) continue;
-      let total = videos[key] || 0;
-      for (const item of values) {
-        total += Number(item?.value) || 0;
-        videoItems++;
+    if (mode === "indexed-no-empty") {
+      for (let keyIndex = 0; keyIndex < VIDEO_KEYS.length; keyIndex++) {
+        const key = VIDEO_KEYS[keyIndex];
+        const values = rawInsights?.[key] || row[key];
+        if (!Array.isArray(values) || values.length === 0) continue;
+        let total = videos[key] || 0;
+        for (const item of values) {
+          total += Number(item?.value) || 0;
+          videoItems++;
+        }
+        videos[key] = total;
       }
-      videos[key] = total;
-    }
-
-    for (const key of RANKING_KEYS) {
-      if (Object.hasOwn(rankings, key)) continue;
-      const candidate = row[key] ?? rawInsights?.[key];
-      if (candidate === undefined || candidate === null) continue;
-      rankings[key] = Array.isArray(candidate)
-        ? (candidate[0]?.value ?? null)
-        : candidate;
+      for (let keyIndex = 0; keyIndex < RANKING_KEYS.length; keyIndex++) {
+        const key = RANKING_KEYS[keyIndex];
+        if (Object.hasOwn(rankings, key)) continue;
+        const candidate = row[key] ?? rawInsights?.[key];
+        if (candidate === undefined || candidate === null) continue;
+        rankings[key] = Array.isArray(candidate)
+          ? (candidate[0]?.value ?? null)
+          : candidate;
+      }
+    } else {
+      for (const key of VIDEO_KEY_SET) {
+        const values = mode === "legacy-set"
+          ? rawInsights?.[key] || row[key] || (emptyFallbackArraysCreated++, [])
+          : rawInsights?.[key] || row[key];
+        if (!Array.isArray(values) || values.length === 0) continue;
+        let total = videos[key] || 0;
+        for (const item of values) {
+          total += Number(item?.value) || 0;
+          videoItems++;
+        }
+        videos[key] = total;
+      }
+      for (const key of RANKING_KEY_SET) {
+        if (Object.hasOwn(rankings, key)) continue;
+        const candidate = row[key] ?? rawInsights?.[key];
+        if (candidate === undefined || candidate === null) continue;
+        rankings[key] = Array.isArray(candidate)
+          ? (candidate[0]?.value ?? null)
+          : candidate;
+      }
     }
   }
 
@@ -137,14 +161,17 @@ function median(values) {
 }
 
 const rows = makeRows();
-const expected = aggregate(rows, "legacy");
-const timings = { legacy: [], no_empty_fallback: [] };
+const expected = aggregate(rows, "legacy-set");
+const timings = { legacy_set: [], set_no_empty: [], indexed_no_empty: [] };
 let fallbackArraysPerLegacyScan = 0;
+const modeOrders = [
+  ["legacy-set", "set-no-empty", "indexed-no-empty"],
+  ["set-no-empty", "indexed-no-empty", "legacy-set"],
+  ["indexed-no-empty", "legacy-set", "set-no-empty"]
+];
 
 for (let run = 0; run < WARMUPS + RUNS; run++) {
-  const modes = run % 2 === 0
-    ? ["legacy", "no_empty_fallback"]
-    : ["no_empty_fallback", "legacy"];
+  const modes = modeOrders[run % modeOrders.length];
   for (const mode of modes) {
     const beforeFallbacks = emptyFallbackArraysCreated;
     const started = performance.now();
@@ -155,7 +182,7 @@ for (let run = 0; run < WARMUPS + RUNS; run++) {
       expected,
       mode + " must preserve exact action/video/ranking aggregation"
     );
-    if (mode === "legacy") {
+    if (mode === "legacy-set") {
       fallbackArraysPerLegacyScan = emptyFallbackArraysCreated - beforeFallbacks;
     } else {
       assert.equal(
@@ -164,14 +191,20 @@ for (let run = 0; run < WARMUPS + RUNS; run++) {
         "the no-allocation path must not create fallback arrays"
       );
     }
-    if (run >= WARMUPS) timings[mode].push(elapsedMs);
+    const timingKey = mode === "legacy-set"
+      ? "legacy_set"
+      : mode === "set-no-empty"
+        ? "set_no_empty"
+        : "indexed_no_empty";
+    if (run >= WARMUPS) timings[timingKey].push(elapsedMs);
   }
 }
 
-const legacyMedian = median(timings.legacy);
-const candidateMedian = median(timings.no_empty_fallback);
+const legacyMedian = median(timings.legacy_set);
+const setMedian = median(timings.set_no_empty);
+const indexedMedian = median(timings.indexed_no_empty);
 console.log(JSON.stringify({
-  benchmark: "ads_manager_optional_metric_array_fallbacks",
+  benchmark: "ads_manager_optional_metric_array_fallbacks_and_key_iteration",
   source_rows: rows.length,
   supported_video_keys: VIDEO_KEYS.length,
   supported_ranking_keys: RANKING_KEYS.length,
@@ -181,11 +214,16 @@ console.log(JSON.stringify({
   empty_fallback_arrays_created_per_candidate_scan: 0,
   temporary_fallback_arrays_avoided_percent: 100,
   median_ms: {
-    legacy_empty_array_fallback: Number(legacyMedian.toFixed(2)),
-    no_empty_array_fallback: Number(candidateMedian.toFixed(2))
+    legacy_set_with_empty_fallback: Number(legacyMedian.toFixed(2)),
+    set_without_empty_fallback: Number(setMedian.toFixed(2)),
+    indexed_array_without_empty_fallback: Number(indexedMedian.toFixed(2))
   },
-  elapsed_time_change_percent: Number(
-    ((candidateMedian / legacyMedian - 1) * 100).toFixed(1)
+  elapsed_time_change_percent_vs_legacy: {
+    set_without_empty_fallback: Number(((setMedian / legacyMedian - 1) * 100).toFixed(1)),
+    indexed_array_without_empty_fallback: Number(((indexedMedian / legacyMedian - 1) * 100).toFixed(1))
+  },
+  indexed_array_time_change_percent_vs_set_without_fallback: Number(
+    ((indexedMedian / setMedian - 1) * 100).toFixed(1)
   ),
   correctness: "Exact action totals, seven video metric totals, first-available ranking values, action/video item counts and missing-value behavior match.",
   scope_note: "Synthetic Node CPU benchmark for the optional-metric loops on 120,060 rows. Temporary array counts are source-level allocation counts; elapsed time is measured in Node and is not a browser/device guarantee."

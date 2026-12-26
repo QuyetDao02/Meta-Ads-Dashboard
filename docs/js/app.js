@@ -2802,6 +2802,8 @@ function renderCalendar() {
     "video_p95_watched_actions",
     "video_p100_watched_actions"
   ]);
+  // Indexed fixed lists avoid creating Set iterators in each source-row scan.
+  const VIDEO_METRIC_KEY_LIST = [...VIDEO_METRIC_KEYS];
 
   const videoMetricSummaryCache = new WeakMap();
 
@@ -2946,6 +2948,7 @@ function renderCalendar() {
     "conversion_rate_ranking",
     "purchase_roas"
   ]);
+  const RANKING_METRIC_KEY_LIST = [...RANKING_METRIC_KEYS];
 
   const MONEY_METRIC_KEYS = new Set([
     "spend", "cpc", "cpm", "cost_per_inline_link_click",
@@ -3196,7 +3199,8 @@ function renderCalendar() {
     }
 
     let videoTotals = summary.videoTotals;
-    for (const key of VIDEO_METRIC_KEYS) {
+    for (let metricIndex = 0; metricIndex < VIDEO_METRIC_KEY_LIST.length; metricIndex++) {
+      const key = VIDEO_METRIC_KEY_LIST[metricIndex];
       // Avoid allocating a new empty array for every missing metric on every
       // source row. Array.isArray(undefined) takes the same early exit.
       const values = rawInsights?.[key] || row[key];
@@ -3213,7 +3217,8 @@ function renderCalendar() {
     }
 
     let rankingValues = summary.rankingValues;
-    for (const key of RANKING_METRIC_KEYS) {
+    for (let rankingIndex = 0; rankingIndex < RANKING_METRIC_KEY_LIST.length; rankingIndex++) {
+      const key = RANKING_METRIC_KEY_LIST[rankingIndex];
       if (rankingValues && hasOwnInsightField(rankingValues, key)) continue;
       const candidate = row[key] ?? rawInsights?.[key];
       if (candidate === undefined || candidate === null) continue;
