@@ -24,6 +24,13 @@ const LEAD_PRIORITY = [
 ];
 const MESSAGE_SET = new Set(MESSAGE_PRIORITY);
 const LEAD_SET = new Set(LEAD_PRIORITY);
+let actionMapsCreated = 0;
+const LEGACY_ACTION_ROWS = Math.ceil(ROWS / 5);
+
+function createActionTotalsMap() {
+  actionMapsCreated++;
+  return new Map();
+}
 
 function createRows() {
   return Array.from({ length: ROWS }, (_, index) => {
@@ -60,7 +67,7 @@ function createRows() {
 
 function preferredValuesLegacy(actions) {
   if (!Array.isArray(actions)) return { results: null, lead_results: null };
-  const totals = new Map();
+  const totals = createActionTotalsMap();
   for (const item of actions) {
     if (!item) continue;
     const type = item.action_type;
@@ -114,11 +121,21 @@ function legacyMetricValues(row, cache) {
   return result;
 }
 
-function writePreferredValues(actions, target) {
+function writePreferredValues(actions, target, reuseMap = false) {
   target.results = null;
   target.lead_results = null;
-  if (!Array.isArray(actions)) return target;
-  const totals = new Map();
+  if (!Array.isArray(actions) || actions.length === 0) return target;
+  let totals;
+  if (reuseMap) {
+    totals = target.actionTotalsScratch;
+    if (!totals) {
+      totals = target.actionTotalsScratch = createActionTotalsMap();
+    } else {
+      totals.clear();
+    }
+  } else {
+    totals = createActionTotalsMap();
+  }
   for (const item of actions) {
     if (!item) continue;
     const type = item.action_type;
@@ -134,7 +151,7 @@ function writePreferredValues(actions, target) {
   return target;
 }
 
-function readMetricValuesInto(row, target) {
+function readMetricValuesInto(row, target, reuseActionMap = false) {
   const totals = row.action_totals;
   if (totals && typeof totals === "object" && !Array.isArray(totals)) {
     target.results = null;
@@ -152,7 +169,7 @@ function readMetricValuesInto(row, target) {
       }
     }
   } else {
-    writePreferredValues(row.raw_insights?.actions, target);
+    writePreferredValues(row.raw_insights?.actions, target, reuseActionMap);
   }
   if (target.results === null) {
     target.results = Number(row.message_results ?? row.results) || 0;
@@ -165,18 +182,20 @@ function readMetricValuesInto(row, target) {
 
 function measure(mode) {
   if (typeof global.gc !== "function") throw new Error("Run with --expose-gc");
+  actionMapsCreated = 0;
   const rows = createRows();
   global.gc();
   const beforeHeap = process.memoryUsage().heapUsed;
   const cache = mode === "weakmap" ? new WeakMap() : null;
-  const scratch = mode === "scratch" ? { results: 0, lead_results: 0 } : null;
+  const scratch = mode === "weakmap" ? null : { results: 0, lead_results: 0 };
+  const reuseActionMap = mode === "scratch-reuse";
   let results = 0;
   let leads = 0;
   const started = performance.now();
   for (const row of rows) {
     const metrics = mode === "weakmap"
       ? legacyMetricValues(row, cache)
-      : readMetricValuesInto(row, scratch);
+      : readMetricValuesInto(row, scratch, reuseActionMap);
     results += metrics.results;
     leads += metrics.lead_results;
   }
@@ -197,6 +216,8 @@ function measure(mode) {
     retainedHeapBytes: Math.max(0, retainedHeapBytes),
     retainedMetricValueObjects: mode === "weakmap" ? ROWS : 1,
     weakMapEntries: mode === "weakmap" ? ROWS : 0,
+    actionMapsCreated,
+    retainedActionTotalsMaps: mode === "scratch-reuse" && scratch.actionTotalsScratch ? 1 : 0,
     retainedSampleChecksum: retainedSample.results + retainedSample.lead_results
   };
 }
@@ -215,41 +236,54 @@ function child(mode) {
 const argument = process.argv.find(value => value.startsWith("--measure="));
 if (argument) {
   const mode = argument.slice("--measure=".length);
-  if (mode !== "weakmap" && mode !== "scratch") throw new Error("Unknown mode");
+  if (mode !== "weakmap" && mode !== "scratch" && mode !== "scratch-reuse") throw new Error("Unknown mode");
   console.log(JSON.stringify(measure(mode), null, 2));
 } else {
   const weakmap = child("weakmap");
   const scratch = child("scratch");
-  assert.equal(weakmap.results, scratch.results, "results totals must be identical");
-  assert.equal(weakmap.leads, scratch.leads, "lead totals must be identical");
+  const scratchReuse = child("scratch-reuse");
+  for (const candidate of [scratch, scratchReuse]) {
+    assert.equal(weakmap.results, candidate.results, "results totals must be identical");
+    assert.equal(weakmap.leads, candidate.leads, "lead totals must be identical");
+    assert.equal(candidate.retainedMetricValueObjects, 1);
+    assert.equal(candidate.weakMapEntries, 0);
+  }
   assert.equal(weakmap.retainedMetricValueObjects, ROWS);
-  assert.equal(scratch.retainedMetricValueObjects, 1);
-  assert.equal(scratch.weakMapEntries, 0);
+  assert.equal(weakmap.actionMapsCreated, LEGACY_ACTION_ROWS);
+  assert.equal(scratch.actionMapsCreated, LEGACY_ACTION_ROWS);
+  assert.equal(scratchReuse.actionMapsCreated, 1);
+  assert.equal(scratchReuse.retainedActionTotalsMaps, 1);
+  assert.equal(scratch.retainedActionTotalsMaps, 0);
   const heapReduction = weakmap.retainedHeapBytes > 0
-    ? (1 - scratch.retainedHeapBytes / weakmap.retainedHeapBytes) * 100
+    ? (1 - scratchReuse.retainedHeapBytes / weakmap.retainedHeapBytes) * 100
     : null;
   console.log(JSON.stringify({
-    benchmark: "source_row_metric_values_scratch_reuse",
+    benchmark: "source_row_metric_values_and_legacy_action_map_reuse",
     source_rows: ROWS,
+    legacy_action_rows: LEGACY_ACTION_ROWS,
     legacy_month_mix: "80% action_totals, 20% legacy raw_insights.actions",
     retained_metric_value_objects: {
       per_row_WeakMap: weakmap.retainedMetricValueObjects,
-      reusable_scratch: scratch.retainedMetricValueObjects
+      caller_owned_scratch: scratch.retainedMetricValueObjects,
+      caller_owned_scratch_and_map: scratchReuse.retainedMetricValueObjects
     },
-    WeakMap_entries: {
-      per_row_WeakMap: weakmap.weakMapEntries,
-      reusable_scratch: scratch.weakMapEntries
+    action_maps_created: {
+      per_row_WeakMap: weakmap.actionMapsCreated,
+      caller_owned_scratch: scratch.actionMapsCreated,
+      caller_owned_scratch_and_map: scratchReuse.actionMapsCreated
     },
     retained_heap_bytes_after_gc: {
       per_row_WeakMap: weakmap.retainedHeapBytes,
-      reusable_scratch: scratch.retainedHeapBytes
+      caller_owned_scratch: scratch.retainedHeapBytes,
+      caller_owned_scratch_and_map: scratchReuse.retainedHeapBytes
     },
-    retained_heap_reduction_percent: heapReduction === null ? null : Number(heapReduction.toFixed(1)),
+    retained_heap_reduction_percent_vs_WeakMap: heapReduction === null ? null : Number(heapReduction.toFixed(1)),
     elapsed_ms: {
       per_row_WeakMap: weakmap.elapsedMs,
-      reusable_scratch: scratch.elapsedMs
+      caller_owned_scratch: scratch.elapsedMs,
+      caller_owned_scratch_and_map: scratchReuse.elapsedMs
     },
-    correctness: "Exact results and lead totals across all 120,060 rows, including explicit zeros, absent totals, legacy action arrays and top-level fallbacks.",
-    scope_note: "Synthetic Node --expose-gc benchmark. Heap figures are traced V8 heap deltas in isolated child processes, not browser memory, RSS or live Meta workloads."
+    correctness: "Exact results and lead totals across all 120,060 rows, including duplicate action types, priority fallback, explicit zeros, absent totals, legacy arrays and top-level fallbacks.",
+    scope_note: "Synthetic Node --expose-gc benchmark. Heap figures are retained V8 heap deltas in isolated child processes, not browser memory, RSS or live Meta workloads."
   }, null, 2));
 }

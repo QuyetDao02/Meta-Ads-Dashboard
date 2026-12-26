@@ -264,9 +264,16 @@
   function getPreferredActionValues(actions, target) {
     target.results = null;
     target.lead_results = null;
-    if (!Array.isArray(actions)) return target;
+    if (!Array.isArray(actions) || actions.length === 0) return target;
 
-    const totals = new Map();
+    // The caller reuses this scratch object for an entire source-row scan.
+    // Reuse its Map too, instead of allocating one Map for every legacy row.
+    let totals = target.actionTotalsScratch;
+    if (!totals) {
+      totals = target.actionTotalsScratch = new Map();
+    } else {
+      totals.clear();
+    }
 
     // One pass over Meta actions supplies both messaging and lead metrics.
     for (const item of actions) {

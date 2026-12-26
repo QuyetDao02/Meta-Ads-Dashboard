@@ -157,8 +157,14 @@ const accountRows = {
       frequency: 3.5,
       costPerThruplay: 8.5,
       actions: [
-        { action_type: "messaging_conversation_started_7d", value: "3" },
-        { action_type: "lead", value: "2" }
+        // Split duplicate action values must be summed, while lower-priority
+        // variants must not override the preferred action type.
+        { action_type: "messaging_conversation_started_7d", value: "1" },
+        { action_type: "messaging_conversation_started_7d", value: "2" },
+        { action_type: "onsite_conversion.messaging_conversation_started", value: "999" },
+        { action_type: "lead", value: "1" },
+        { action_type: "lead", value: "1" },
+        { action_type: "onsite_conversion.lead_grouped", value: "999" }
       ]
     }),
     ...Array.from({ length: EXTRA_CAMPAIGNS }, (_, index) =>
