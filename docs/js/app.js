@@ -261,10 +261,10 @@
   const MESSAGE_ACTION_PRIORITY_SET = new Set(MESSAGE_ACTION_PRIORITY);
   const LEAD_ACTION_PRIORITY_SET = new Set(LEAD_ACTION_PRIORITY);
 
-  function getPreferredActionValues(actions) {
-    if (!Array.isArray(actions)) {
-      return { results: null, lead_results: null };
-    }
+  function getPreferredActionValues(actions, target) {
+    target.results = null;
+    target.lead_results = null;
+    if (!Array.isArray(actions)) return target;
 
     const totals = new Map();
 
@@ -283,23 +283,21 @@
       );
     }
 
-    let results = null;
     for (const actionType of MESSAGE_ACTION_PRIORITY) {
       if (totals.has(actionType)) {
-        results = totals.get(actionType);
+        target.results = totals.get(actionType);
         break;
       }
     }
 
-    let lead_results = null;
     for (const actionType of LEAD_ACTION_PRIORITY) {
       if (totals.has(actionType)) {
-        lead_results = totals.get(actionType);
+        target.lead_results = totals.get(actionType);
         break;
       }
     }
 
-    return { results, lead_results };
+    return target;
   }
 
   // Backend-normalized rows already carry action_totals. Prefer this compact
@@ -330,70 +328,39 @@
     return accountId;
   }
 
-  const metricValuesCache = new WeakMap();
-
-  function getMetricValues(row) {
-    if (row && typeof row === "object") {
-      const cached = metricValuesCache.get(row);
-      if (cached) return cached;
-    }
-
+  // Every loaded source row is consumed once by the per-month KPI/object
+  // summary pass. Fill a caller-owned scratch object instead of retaining one
+  // WeakMap result object for every row in the monthly cache.
+  function getMetricValues(row, target) {
     const actionTotals = row?.action_totals;
-    let messageResults = null;
-    let leadResults = null;
 
     if (
       actionTotals &&
       typeof actionTotals === "object" &&
       !Array.isArray(actionTotals)
     ) {
-      messageResults = getPreferredActionValueFromTotals(
+      target.results = getPreferredActionValueFromTotals(
         actionTotals,
         MESSAGE_ACTION_PRIORITY
       );
-      leadResults = getPreferredActionValueFromTotals(
+      target.lead_results = getPreferredActionValueFromTotals(
         actionTotals,
         LEAD_ACTION_PRIORITY
       );
     } else {
-      // Older stored months predate action_totals; preserve their raw-actions
-      // calculation and top-level normalized-field fallbacks.
-      const values = getPreferredActionValues(row?.raw_insights?.actions);
-      messageResults = values.results;
-      leadResults = values.lead_results;
+      // Older stored months predate action_totals; keep their raw-actions
+      // calculation while writing directly into the reusable target.
+      getPreferredActionValues(row?.raw_insights?.actions, target);
     }
 
-    const result = {
-      results: messageResults === null
-        ? (Number(row?.message_results ?? row?.results) || 0)
-        : messageResults,
-      lead_results: leadResults === null
-        ? (Number(row?.lead_results) || 0)
-        : leadResults
-    };
-
-    if (row && typeof row === "object") {
-      metricValuesCache.set(row, result);
+    if (target.results === null) {
+      target.results = Number(row?.message_results ?? row?.results) || 0;
+    }
+    if (target.lead_results === null) {
+      target.lead_results = Number(row?.lead_results) || 0;
     }
 
-    return result;
-  }
-
-  function getMetricValue(row, field) {
-    if (field === "results" || field === "message_results") {
-      return getMetricValues(row).results;
-    }
-    if (field === "lead_results") {
-      return getMetricValues(row).lead_results;
-    }
-    return Number(row?.[field]) || 0;
-  }
-
-  function sumMetric(rows, field) {
-    return rows.reduce(
-      (total, row) => total + getMetricValue(row, field),
-      0
-    );
+    return target;
   }
 
   // =====================================
@@ -2281,12 +2248,13 @@ function renderCalendar() {
     const currencySet = new Set();
     const spendByCurrencyDate = new Map();
     const resultsByDate = new Map();
+    const actionMetrics = { results: 0, lead_results: 0 };
 
     for (const row of rows) {
       const currency = row.account_currency || "UNKNOWN";
       const date = row.date_start;
       const spendValue = Number(row.spend) || 0;
-      const actionMetrics = getMetricValues(row);
+      getMetricValues(row, actionMetrics);
 
       spend[currency] =
         (spend[currency] || 0) + spendValue;
@@ -2395,6 +2363,7 @@ function renderCalendar() {
       clicks = 0;
       results = 0;
       leads = 0;
+      const actionMetrics = { results: 0, lead_results: 0 };
 
       for (const row of rows) {
         const currency = row.account_currency || "UNKNOWN";
@@ -2402,7 +2371,7 @@ function renderCalendar() {
           (spend[currency] || 0) + (Number(row.spend) || 0);
         impressions += Number(row.impressions) || 0;
         clicks += Number(row.clicks) || 0;
-        const actionMetrics = getMetricValues(row);
+        getMetricValues(row, actionMetrics);
         results += actionMetrics.results;
         leads += actionMetrics.lead_results;
       }
@@ -2652,6 +2621,7 @@ function renderCalendar() {
     // Record first-seen order directly. This preserves stable spend ties and
     // avoids copying Map.values() into another array after grouping.
     const aggregated = [];
+    const actionMetrics = { results: 0, lead_results: 0 };
 
     // Filter account scope during grouping to avoid allocating a second
     // array containing every selected row.
@@ -2712,7 +2682,7 @@ function renderCalendar() {
       item.spend += Number(row.spend) || 0;
       item.impressions += Number(row.impressions) || 0;
       item.clicks += Number(row.clicks) || 0;
-      const actionMetrics = getMetricValues(row);
+      getMetricValues(row, actionMetrics);
       item.results += actionMetrics.results;
       item.lead_results += actionMetrics.lead_results;
 
@@ -3245,6 +3215,7 @@ function renderCalendar() {
       groups: new Map(),
       metrics: createEmptyManagerMetrics()
     };
+    const actionMetrics = { results: 0, lead_results: 0 };
 
     for (const row of rows) {
       // Read the three shared numeric KPIs once; both the page KPIs and each
@@ -3252,7 +3223,7 @@ function renderCalendar() {
       const spend = Number(row.spend) || 0;
       const impressions = Number(row.impressions) || 0;
       const clicks = Number(row.clicks) || 0;
-      const actionMetrics = getMetricValues(row);
+      getMetricValues(row, actionMetrics);
       addManagerKpiRow(
         summary.metrics,
         row,

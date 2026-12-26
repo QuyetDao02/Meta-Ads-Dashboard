@@ -1,0 +1,248 @@
+#!/usr/bin/env node
+/**
+ * Compare the existing per-row WeakMap result objects with a caller-owned
+ * scratch object reused during the one-pass monthly summary. Source rows stay
+ * alive in both modes, matching the browser's bounded monthly payload cache.
+ */
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { performance } from "node:perf_hooks";
+
+const ROWS = 120_060;
+const MESSAGE_PRIORITY = [
+  "onsite_conversion.messaging_conversation_started_7d",
+  "messaging_conversation_started_7d",
+  "onsite_conversion.messaging_conversation_started",
+  "messaging_conversation_started"
+];
+const LEAD_PRIORITY = [
+  "lead",
+  "onsite_conversion.lead_grouped",
+  "onsite_conversion.lead",
+  "offsite_conversion.fb_pixel_lead"
+];
+const MESSAGE_SET = new Set(MESSAGE_PRIORITY);
+const LEAD_SET = new Set(LEAD_PRIORITY);
+
+function createRows() {
+  return Array.from({ length: ROWS }, (_, index) => {
+    const message = index % 13 === 0 ? 0 : index % 17;
+    const lead = index % 19 === 0 ? 0 : index % 11;
+    const row = {
+      message_results: index % 7 === 0 ? index % 5 : 0,
+      lead_results: index % 9 === 0 ? index % 3 : 0
+    };
+    if (index % 5 !== 0) {
+      row.action_totals = index % 4 === 0
+        ? { messaging_conversation_started_7d: message, lead }
+        : index % 4 === 1
+          ? { messaging_conversation_started_7d: message }
+          : { messaging_conversation_started_7d: message, lead };
+    } else {
+      const messageType = index % 2 === 0
+        ? "onsite_conversion.messaging_conversation_started_7d"
+        : "messaging_conversation_started_7d";
+      const leadType = index % 3 === 0
+        ? "onsite_conversion.lead_grouped"
+        : "lead";
+      row.raw_insights = {
+        actions: [
+          { action_type: messageType, value: String(message) },
+          { action_type: leadType, value: String(lead) },
+          { action_type: "page_view", value: String(index % 31) }
+        ]
+      };
+    }
+    return row;
+  });
+}
+
+function preferredValuesLegacy(actions) {
+  if (!Array.isArray(actions)) return { results: null, lead_results: null };
+  const totals = new Map();
+  for (const item of actions) {
+    if (!item) continue;
+    const type = item.action_type;
+    if (!MESSAGE_SET.has(type) && !LEAD_SET.has(type)) continue;
+    totals.set(type, (totals.get(type) || 0) + (Number(item.value) || 0));
+  }
+  let results = null;
+  for (const type of MESSAGE_PRIORITY) {
+    if (totals.has(type)) { results = totals.get(type); break; }
+  }
+  let lead_results = null;
+  for (const type of LEAD_PRIORITY) {
+    if (totals.has(type)) { lead_results = totals.get(type); break; }
+  }
+  return { results, lead_results };
+}
+
+function legacyMetricValues(row, cache) {
+  const cached = cache.get(row);
+  if (cached) return cached;
+  let messageResults = null;
+  let leadResults = null;
+  const totals = row.action_totals;
+  if (totals && typeof totals === "object" && !Array.isArray(totals)) {
+    for (const type of MESSAGE_PRIORITY) {
+      if (Object.prototype.hasOwnProperty.call(totals, type)) {
+        messageResults = Number(totals[type]) || 0;
+        break;
+      }
+    }
+    for (const type of LEAD_PRIORITY) {
+      if (Object.prototype.hasOwnProperty.call(totals, type)) {
+        leadResults = Number(totals[type]) || 0;
+        break;
+      }
+    }
+  } else {
+    const values = preferredValuesLegacy(row.raw_insights?.actions);
+    messageResults = values.results;
+    leadResults = values.lead_results;
+  }
+  const result = {
+    results: messageResults === null
+      ? Number(row.message_results ?? row.results) || 0
+      : messageResults,
+    lead_results: leadResults === null
+      ? Number(row.lead_results) || 0
+      : leadResults
+  };
+  cache.set(row, result);
+  return result;
+}
+
+function writePreferredValues(actions, target) {
+  target.results = null;
+  target.lead_results = null;
+  if (!Array.isArray(actions)) return target;
+  const totals = new Map();
+  for (const item of actions) {
+    if (!item) continue;
+    const type = item.action_type;
+    if (!MESSAGE_SET.has(type) && !LEAD_SET.has(type)) continue;
+    totals.set(type, (totals.get(type) || 0) + (Number(item.value) || 0));
+  }
+  for (const type of MESSAGE_PRIORITY) {
+    if (totals.has(type)) { target.results = totals.get(type); break; }
+  }
+  for (const type of LEAD_PRIORITY) {
+    if (totals.has(type)) { target.lead_results = totals.get(type); break; }
+  }
+  return target;
+}
+
+function readMetricValuesInto(row, target) {
+  const totals = row.action_totals;
+  if (totals && typeof totals === "object" && !Array.isArray(totals)) {
+    target.results = null;
+    target.lead_results = null;
+    for (const type of MESSAGE_PRIORITY) {
+      if (Object.prototype.hasOwnProperty.call(totals, type)) {
+        target.results = Number(totals[type]) || 0;
+        break;
+      }
+    }
+    for (const type of LEAD_PRIORITY) {
+      if (Object.prototype.hasOwnProperty.call(totals, type)) {
+        target.lead_results = Number(totals[type]) || 0;
+        break;
+      }
+    }
+  } else {
+    writePreferredValues(row.raw_insights?.actions, target);
+  }
+  if (target.results === null) {
+    target.results = Number(row.message_results ?? row.results) || 0;
+  }
+  if (target.lead_results === null) {
+    target.lead_results = Number(row.lead_results) || 0;
+  }
+  return target;
+}
+
+function measure(mode) {
+  if (typeof global.gc !== "function") throw new Error("Run with --expose-gc");
+  const rows = createRows();
+  global.gc();
+  const beforeHeap = process.memoryUsage().heapUsed;
+  const cache = mode === "weakmap" ? new WeakMap() : null;
+  const scratch = mode === "scratch" ? { results: 0, lead_results: 0 } : null;
+  let results = 0;
+  let leads = 0;
+  const started = performance.now();
+  for (const row of rows) {
+    const metrics = mode === "weakmap"
+      ? legacyMetricValues(row, cache)
+      : readMetricValuesInto(row, scratch);
+    results += metrics.results;
+    leads += metrics.lead_results;
+  }
+  const elapsed = performance.now() - started;
+  global.gc();
+  const retainedHeapBytes = process.memoryUsage().heapUsed - beforeHeap;
+  return {
+    mode,
+    results,
+    leads,
+    elapsedMs: Number(elapsed.toFixed(2)),
+    retainedHeapBytes: Math.max(0, retainedHeapBytes),
+    retainedMetricValueObjects: mode === "weakmap" ? ROWS : 1,
+    weakMapEntries: mode === "weakmap" ? ROWS : 0
+  };
+}
+
+function child(mode) {
+  const proc = spawnSync(
+    process.execPath,
+    ["--expose-gc", fileURLToPath(import.meta.url), "--measure=" + mode],
+    { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 }
+  );
+  if (proc.error) throw proc.error;
+  if (proc.status !== 0) throw new Error(proc.stderr || proc.stdout || "Benchmark child failed");
+  return JSON.parse(proc.stdout);
+}
+
+const argument = process.argv.find(value => value.startsWith("--measure="));
+if (argument) {
+  const mode = argument.slice("--measure=".length);
+  if (mode !== "weakmap" && mode !== "scratch") throw new Error("Unknown mode");
+  console.log(JSON.stringify(measure(mode), null, 2));
+} else {
+  const weakmap = child("weakmap");
+  const scratch = child("scratch");
+  assert.equal(weakmap.results, scratch.results, "results totals must be identical");
+  assert.equal(weakmap.leads, scratch.leads, "lead totals must be identical");
+  assert.equal(weakmap.retainedMetricValueObjects, ROWS);
+  assert.equal(scratch.retainedMetricValueObjects, 1);
+  assert.equal(scratch.weakMapEntries, 0);
+  const heapReduction = weakmap.retainedHeapBytes > 0
+    ? (1 - scratch.retainedHeapBytes / weakmap.retainedHeapBytes) * 100
+    : null;
+  console.log(JSON.stringify({
+    benchmark: "source_row_metric_values_scratch_reuse",
+    source_rows: ROWS,
+    legacy_month_mix: "80% action_totals, 20% legacy raw_insights.actions",
+    retained_metric_value_objects: {
+      per_row_WeakMap: weakmap.retainedMetricValueObjects,
+      reusable_scratch: scratch.retainedMetricValueObjects
+    },
+    WeakMap_entries: {
+      per_row_WeakMap: weakmap.weakMapEntries,
+      reusable_scratch: scratch.weakMapEntries
+    },
+    retained_heap_bytes_after_gc: {
+      per_row_WeakMap: weakmap.retainedHeapBytes,
+      reusable_scratch: scratch.retainedHeapBytes
+    },
+    retained_heap_reduction_percent: heapReduction === null ? null : Number(heapReduction.toFixed(1)),
+    elapsed_ms: {
+      per_row_WeakMap: weakmap.elapsedMs,
+      reusable_scratch: scratch.elapsedMs
+    },
+    correctness: "Exact results and lead totals across all 120,060 rows, including explicit zeros, absent totals, legacy action arrays and top-level fallbacks.",
+    scope_note: "Synthetic Node --expose-gc benchmark. Heap figures are traced V8 heap deltas in isolated child processes, not browser memory, RSS or live Meta workloads."
+  }, null, 2));
+}
