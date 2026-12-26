@@ -1015,7 +1015,10 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
     const campaignButton = page.locator(
       "#dataTable [data-action='open-campaign']"
     );
-    await campaignButton.waitFor();
+    await page.waitForFunction(() =>
+      document.querySelector("#rowCount")?.textContent ===
+      "1 đối tượng quảng cáo (đã cộng dồn theo ID)"
+    );
     assert.equal(await campaignButton.count(), 1);
 
     const searchQuery = `Campaign Extra ${EXTRA_CAMPAIGNS}`;
