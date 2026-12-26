@@ -3594,6 +3594,7 @@ function renderCalendar() {
   // Debounce rapid search input so a long Ads Manager list is scanned and
   // rendered once after typing pauses, rather than once for every keystroke.
   const TABLE_SEARCH_DEBOUNCE_MS = 120;
+  const TABLE_SEARCH_PREFIX_DEBOUNCE_MS = 50;
   let tableSearchTimer = null;
 
   // Cache normalized search fields on stable aggregated rows. Table search
@@ -4455,17 +4456,32 @@ function renderCalendar() {
   $("columnPreset")?.addEventListener("change", () => { activeCustomColumns=null; state.page = 1; renderTable(); });
   $("columnPreset")?.addEventListener("dblclick", openColumnEditor);
 
-  $("tableSearch").addEventListener("input", () => {
+  $("tableSearch").addEventListener("input", event => {
     state.page = 1;
 
     if (tableSearchTimer !== null) {
       window.clearTimeout(tableSearchTimer);
     }
 
+    const query = event.currentTarget.value
+      .trim()
+      .toLocaleLowerCase("vi");
+    const cachedSearch = tableSearchMatchCache;
+    const canNarrowCachedMatches = Boolean(
+      cachedSearch &&
+      query.length > cachedSearch.query.length &&
+      query.startsWith(cachedSearch.query)
+    );
+    // A search that extends a small cached result set can render sooner.
+    // Keep the normal delay for first searches, broad results and backspaces.
+    const delay = canNarrowCachedMatches
+      ? TABLE_SEARCH_PREFIX_DEBOUNCE_MS
+      : TABLE_SEARCH_DEBOUNCE_MS;
+
     tableSearchTimer = window.setTimeout(() => {
       tableSearchTimer = null;
       renderTable();
-    }, TABLE_SEARCH_DEBOUNCE_MS);
+    }, delay);
   });
 
   $("prevPage").addEventListener("click", () => {
