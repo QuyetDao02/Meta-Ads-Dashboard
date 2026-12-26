@@ -180,9 +180,10 @@ const legacy = measure("copy");
 const adopt = measure("adopt");
 assert.deepEqual(adopt.snapshot, legacy.snapshot,
   "Map adoption must preserve exact insertion order, metadata, metrics and first-ranking values");
-assert.equal(legacy.counters.copiedEntries, 1,
-  "only the campaign first appearing after month zero should be inserted");
-assert.equal(adopt.counters.copiedEntries, 1);
+assert.equal(legacy.counters.copiedEntries, OBJECTS,
+  "the legacy path copies all first-month entries plus the one later campaign");
+assert.equal(adopt.counters.copiedEntries, 1,
+  "the adoption path inserts only the one campaign first appearing after month zero");
 assert.equal(legacy.counters.adoptedMaps, 0);
 assert.equal(adopt.counters.adoptedMaps, 1);
 
