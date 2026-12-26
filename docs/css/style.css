@@ -682,15 +682,16 @@ body { min-width: 320px; overflow-x: hidden; }
   .table-panel { min-width: 0; }
   .table-heading { align-items: stretch; flex-direction: column; gap: 10px; padding: 13px 11px; }
   .table-tools { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; gap: 8px; }
-  .table-tools > * { width: 100%; max-width: none; min-height: 40px; margin: 0; }
-  .search-input { height: 40px; font-size: 12px; }
+  .table-tools > * { width: 100%; max-width: none; min-height: 44px; margin: 0; }
+  .search-input { height: 44px; min-height: 44px; font-size: 12px; }
+  .row-link { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 4px; }
   .table-scroll { width: 100%; max-height: 62vh; overflow: auto; -webkit-overflow-scrolling: touch; }
   table { min-width: 1050px; font-size: 10px; }
   th { position: sticky; top: 0; padding: 11px 9px; }
   td { padding: 10px 9px; }
   .table-footer { gap: 8px; padding: 10px; font-size: 9px; }
   .table-footer > div { display: flex; gap: 5px; }
-  .table-footer .btn { min-height: 38px; margin: 0; padding: 8px 10px; }
+  .table-footer .btn { min-height: 44px; margin: 0; padding: 10px 12px; }
   footer { padding: 18px 4px 8px; font-size: 8px; line-height: 1.5; }
 
   /* Modal cột và chi tiết quảng cáo vừa màn hình */

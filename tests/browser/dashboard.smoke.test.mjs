@@ -1580,6 +1580,24 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       `table overflow must stay inside its scroll container: ${JSON.stringify(mobileTable)}`
     );
 
+    const mobileAdsTouchTargets = await page.evaluate(() => {
+      const height = id => {
+        const element = document.getElementById(id);
+        return element ? element.getBoundingClientRect().height : 0;
+      };
+      const rowLink = document.querySelector("#dataTable [data-action='open-campaign']");
+      return {
+        controls: ["customizeColumnsBtn", "columnPreset", "tableSearch", "prevPage", "nextPage"]
+          .map(height),
+        rowLinkHeight: rowLink ? rowLink.getBoundingClientRect().height : 0
+      };
+    });
+    assert.ok(
+      mobileAdsTouchTargets.controls.every(height => height >= 44) &&
+      mobileAdsTouchTargets.rowLinkHeight >= 44,
+      `Ads Manager tools, pagination and drill-down must have 44 px touch targets: ${JSON.stringify(mobileAdsTouchTargets)}`
+    );
+
     // The column editor must also stay within a phone viewport.
     await page.locator("#customizeColumnsBtn").click();
     await page.waitForSelector("#columnEditorModal.open");
@@ -1701,7 +1719,16 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
         }),
         tableClientWidth: table?.clientWidth || 0,
         tableScrollWidth: table?.scrollWidth || 0,
-        tableScrollLeft: table?.scrollLeft || 0
+        tableScrollLeft: table?.scrollLeft || 0,
+        tableControlHeights: ["customizeColumnsBtn", "columnPreset", "tableSearch", "prevPage", "nextPage"]
+          .map(id => {
+            const element = document.getElementById(id);
+            return element ? element.getBoundingClientRect().height : 0;
+          }),
+        rowLinkHeight: (() => {
+          const link = document.querySelector("#dataTable [data-action='open-campaign']");
+          return link ? link.getBoundingClientRect().height : 0;
+        })()
       };
     });
     assert.ok(
@@ -1715,6 +1742,11 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       narrowMobileState.tableScrollWidth > narrowMobileState.tableClientWidth &&
       narrowMobileState.tableScrollLeft > 0,
       `wide table must scroll horizontally inside its own container at 320 px: ${JSON.stringify(narrowMobileState)}`
+    );
+    assert.ok(
+      narrowMobileState.tableControlHeights.every(height => height >= 44) &&
+      narrowMobileState.rowLinkHeight >= 44,
+      `Ads Manager controls and drill-down must retain 44 px touch targets at 320 px: ${JSON.stringify(narrowMobileState)}`
     );
 
     await page.locator("#dateRangeButton").click();
