@@ -90,6 +90,9 @@ jobs:
       - name: Benchmark Ads Manager sparse metric-map merge (10,001 objects × 12 months)
         run: node --expose-gc tests/benchmarks/manager_accumulator_merge.mjs
 
+      - name: Benchmark Ads Manager first-month aggregate Map adoption (10,001 objects × 12 months)
+        run: node tests/benchmarks/manager_summary_map_adoption.mjs
+
       - name: Benchmark Ads Manager cached hierarchy row index (8,000 campaigns)
         run: node tests/benchmarks/manager_hierarchy_index.mjs
 

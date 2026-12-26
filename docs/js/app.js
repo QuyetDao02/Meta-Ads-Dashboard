@@ -3348,6 +3348,15 @@ function renderCalendar() {
   function mergeManagerJobSummary(target, source) {
     mergeManagerMetrics(target.metrics, source.metrics);
 
+    // The first non-empty monthly summary can hand over its Map directly:
+    // this combined summary is the only remaining owner after the ordered
+    // merge, so copying every object key into the pre-created empty Map is
+    // unnecessary. Later months still merge into the established Map.
+    if (target.groups.size === 0 && source.groups.size > 0) {
+      target.groups = source.groups;
+      return;
+    }
+
     for (const [objectId, sourceRow] of source.groups) {
       const targetRow = target.groups.get(objectId);
       if (!targetRow) {
