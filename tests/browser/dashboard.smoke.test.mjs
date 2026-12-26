@@ -1057,8 +1057,8 @@ test("dashboard loads metrics, filters accounts, drills down and opens ad creati
       "adding a character must return the exact narrower result count"
     );
     await page.locator("#tableSearch").fill("Campaign Extra 0");
-    await page.waitForFunction((expected, pageInfo) =>
-      document.querySelector("#pageInfo")?.textContent?.trim() === pageInfo,
+    await page.waitForFunction(expected =>
+      document.querySelector("#pageInfo")?.textContent?.trim() === expected,
       expectedPageInfo(prefixSearchCount)
     );
     assert.equal(
