@@ -159,28 +159,12 @@ def get_action_result(
     if not isinstance(actions, list):
         return None
 
-    for preferred_type in action_types:
-        total = 0.0
-        found = False
-
-        for item in actions:
-            if not isinstance(item, dict):
-                continue
-
-            if _get_action_type(item) != preferred_type:
-                continue
-
-            value = to_number(item.get("value"))
-            if value is None:
-                continue
-
-            total += value
-            found = True
-
-        if found:
-            return total
-
-    return None
+    # Aggregate each action type once, then apply the same preference
+    # order. This avoids rescanning the full actions list per candidate.
+    return get_action_result_from_totals(
+        sum_action_values(actions),
+        action_types,
+    )
 
 
 def get_message_results(actions: Any) -> Optional[float]:
@@ -244,6 +228,20 @@ def sum_action_values(actions: Any) -> Dict[str, float]:
     return result
 
 
+def get_action_result_from_totals(
+    totals: Dict[str, float],
+    action_types: tuple,
+) -> Optional[float]:
+    """
+    Chọn biến thể action ưu tiên từ bảng tổng hợp đã tính sẵn.
+    Tránh quét lại danh sách actions nhiều lần trong normalize_insight.
+    """
+    for preferred_type in action_types:
+        if preferred_type in totals:
+            return totals[preferred_type]
+    return None
+
+
 # =====================================
 # OBJECT IDENTIFICATION
 # =====================================
@@ -296,14 +294,41 @@ def _validate_date(value: Any) -> Optional[str]:
         return None
 
 
+def _copy_meta_response_value(value: Any) -> Any:
+    """
+    Copy JSON-shaped Meta response values without deepcopy's per-object memo.
+
+    Meta Graph response rows are decoded from JSON and therefore contain
+    ordinary dict/list containers with immutable scalar leaves. Non-JSON
+    values use deepcopy as a compatibility fallback.
+    """
+    value_type = type(value)
+
+    if value is None or value_type in (str, int, float, bool):
+        return value
+
+    if value_type is list:
+        return [_copy_meta_response_value(item) for item in value]
+
+    if value_type is dict:
+        return {
+            key: _copy_meta_response_value(item)
+            for key, item in value.items()
+        }
+
+    return copy.deepcopy(value)
+
+
 # =====================================
 # NORMALIZE ONE INSIGHT
 # =====================================
 
-def normalize_insight(
+def _normalize_insight(
     row: Dict[str, Any],
     level: str,
     account: Optional[Dict[str, Any]] = None,
+    *,
+    reuse_raw_row: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """
     Chuẩn hóa một bản ghi Meta Insights.
@@ -383,9 +408,17 @@ def normalize_insight(
     # Preserve original Meta response
     # ---------------------------------
 
-    original_row = copy.deepcopy(row)
+    # The standard public normalizer creates an independent raw snapshot.
+    # The production task pipeline may transfer ownership of Meta's response
+    # rows: those dictionaries are not reused or mutated after normalization,
+    # so retaining them as raw_insights avoids a second full recursive copy.
+    original_row = row if reuse_raw_row else copy.deepcopy(row)
 
-    result = copy.deepcopy(row)
+    result = (
+        _copy_meta_response_value(row)
+        if reuse_raw_row
+        else copy.deepcopy(row)
+    )
 
     # ---------------------------------
     # Account information
@@ -417,20 +450,10 @@ def normalize_insight(
     # Hierarchy IDs and names
     # ---------------------------------
 
-    hierarchy_fields = (
-        "campaign_id",
-        "campaign_name",
-        "adset_id",
-        "adset_name",
-        "ad_id",
-        "ad_name",
-    )
-
-    for field in hierarchy_fields:
-
-        if field in row:
-            result[field] = row[field]
-
+    # The initial deepcopy already preserves every hierarchy field.
+    # Reassigning them from the input would reintroduce nested aliases and
+    # defeat the isolation guarantee, so only normalize the current-level ID.
+    
     # Đảm bảo ID của cấp hiện tại được giữ.
     if level == "campaign":
         result["campaign_id"] = object_id
@@ -466,12 +489,16 @@ def normalize_insight(
 
     if isinstance(actions, list):
 
-        message_results = get_message_results(
-            actions
+        # One pass over Meta actions supplies action_totals and both
+        # preferred result metrics; avoid three independent list scans.
+        action_totals = sum_action_values(actions)
+        message_results = get_action_result_from_totals(
+            action_totals,
+            MESSAGE_ACTION_TYPES,
         )
-
-        lead_results = get_lead_results(
-            actions
+        lead_results = get_action_result_from_totals(
+            action_totals,
+            LEAD_ACTION_TYPES,
         )
 
         result["message_results"] = message_results
@@ -485,11 +512,7 @@ def normalize_insight(
         )
 
         result["action_count"] = len(actions)
-
-        # Bản tổng hợp action theo loại.
-        result["action_totals"] = sum_action_values(
-            actions
-        )
+        result["action_totals"] = action_totals
 
     else:
 
@@ -538,15 +561,22 @@ def normalize_insight(
 # NORMALIZE MULTIPLE INSIGHTS
 # =====================================
 
-def normalize_insights(
+def normalize_insight(
+    row: Dict[str, Any],
+    level: str,
+    account: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Normalize one row while keeping an independent raw snapshot."""
+    return _normalize_insight(row, level, account, reuse_raw_row=False)
+
+
+def _normalize_insights(
     rows: Any,
     level: str,
     account: Optional[Dict[str, Any]] = None,
+    *,
+    reuse_raw_rows: bool = False,
 ) -> List[Dict[str, Any]]:
-    """
-    Chuẩn hóa danh sách Meta Insights.
-    """
-
     if not isinstance(rows, list):
         logger.warning(
             "Insights data is not a list: level=%s",
@@ -555,21 +585,18 @@ def normalize_insights(
         return []
 
     normalized = []
-
     invalid_count = 0
 
     for row in rows:
-
-        item = normalize_insight(
+        item = _normalize_insight(
             row=row,
             level=level,
             account=account,
+            reuse_raw_row=reuse_raw_rows,
         )
-
         if item is None:
             invalid_count += 1
             continue
-
         normalized.append(item)
 
     if invalid_count:
@@ -586,8 +613,42 @@ def normalize_insights(
         len(normalized),
         invalid_count,
     )
-
     return normalized
+
+
+def normalize_insights(
+    rows: Any,
+    level: str,
+    account: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Normalize rows and copy the original Meta payload for each result."""
+    return _normalize_insights(
+        rows,
+        level,
+        account,
+        reuse_raw_rows=False,
+    )
+
+
+def normalize_insights_owned(
+    rows: Any,
+    level: str,
+    account: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Normalize a response whose row dictionaries are transferred to this call.
+
+    The caller must not mutate or reuse the input rows after this call. Their
+    original dictionaries are retained as each result's raw_insights payload,
+    while normalized top-level/nested fields are independently deep-copied.
+    This ownership-transfer path avoids a second recursive copy per row.
+    """
+    return _normalize_insights(
+        rows,
+        level,
+        account,
+        reuse_raw_rows=True,
+    )
 
 
 # =====================================

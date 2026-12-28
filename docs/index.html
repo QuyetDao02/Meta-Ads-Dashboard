@@ -50,6 +50,11 @@
       <input
         id="accountSearch"
         type="search"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-haspopup="listbox"
+        aria-controls="accountDropdownList"
+        aria-expanded="false"
         placeholder="Tìm theo tên hoặc ID tài khoản..."
         autocomplete="off"
       >
@@ -59,10 +64,12 @@
         id="accountPickerToggle"
         class="picker-toggle"
         aria-label="Mở danh sách tài khoản"
+        aria-controls="accountDropdownList"
+        aria-expanded="false"
       >⌄</button>
 
       <div id="accountDropdown" class="account-dropdown hidden">
-        <div class="account-dropdown-list" id="accountDropdownList">
+        <div class="account-dropdown-list" id="accountDropdownList" role="listbox" aria-label="Tài khoản quảng cáo" aria-multiselectable="true">
           <div class="picker-empty">Đang tải tài khoản...</div>
         </div>
       </div>
@@ -76,14 +83,14 @@
   <div class="filter-field date-field">
     <label>KHOẢNG THỜI GIAN</label>
 
-    <button type="button" id="dateRangeButton" class="date-range-button">
+    <button type="button" id="dateRangeButton" class="date-range-button" aria-haspopup="dialog" aria-expanded="false" aria-controls="dateRangeDropdown">
       <span id="dateRangeText">7 ngày qua</span>
       <span>▾</span>
     </button>
 
-    <div id="dateRangeDropdown" class="date-range-dropdown hidden">
+    <div id="dateRangeDropdown" class="date-range-dropdown hidden" role="dialog" aria-modal="false" aria-labelledby="calendarTitle">
 
-      <div class="date-presets">
+      <div class="date-presets" role="group" aria-label="Khoảng thời gian đặt sẵn">
         <div class="preset-heading">Giá trị đặt sẵn của khoảng ngày</div>
 
         <button type="button" data-preset="today">Hôm nay</button>
@@ -105,14 +112,14 @@
         <div class="calendar-toolbar">
           <strong id="calendarTitle">Chọn khoảng ngày</strong>
           <div>
-            <button type="button" id="calendarPrev">‹</button>
-            <button type="button" id="calendarNext">›</button>
+            <button type="button" id="calendarPrev" aria-label="Tháng trước">‹</button>
+            <button type="button" id="calendarNext" aria-label="Tháng sau">›</button>
           </div>
         </div>
 
         <div id="calendarMonths" class="calendar-months"></div>
 
-        <div class="calendar-selected">
+        <div class="calendar-selected" role="status" aria-live="polite" aria-atomic="true">
           <div>
             <small>Ngày bắt đầu</small>
             <strong id="selectedStart">—</strong>
@@ -150,14 +157,14 @@
             <span class="context-icon">▤</span>
             <div><strong>Quản lý quảng cáo</strong><small id="accountContext">Tất cả tài khoản quảng cáo</small></div>
           </div>
-          <div class="hierarchy-breadcrumb" id="hierarchyBreadcrumb">
-            <button class="crumb active" data-level="campaign">Tất cả chiến dịch</button>
-          </div>
+          <nav class="hierarchy-breadcrumb" id="hierarchyBreadcrumb" aria-label="Đường dẫn cấp quảng cáo">
+            <button type="button" class="crumb active" data-level="campaign" aria-current="location">Tất cả chiến dịch</button>
+          </nav>
         </div>
         <div class="level-tabs" role="tablist" aria-label="Cấp quảng cáo">
-          <button class="level-tab active" data-level="campaign" role="tab"><span class="tab-icon">▦</span> Chiến dịch</button>
-          <button class="level-tab" data-level="adset" role="tab"><span class="tab-icon">▤</span> Nhóm quảng cáo <span class="tab-sub">Ad sets</span></button>
-          <button class="level-tab" data-level="ad" role="tab"><span class="tab-icon">▣</span> Quảng cáo <span class="tab-sub">Ads</span></button>
+          <button id="managerTabCampaign" class="level-tab active" data-level="campaign" role="tab" aria-selected="true" aria-controls="managerLevelPanel" tabindex="0"><span class="tab-icon">▦</span> Chiến dịch</button>
+          <button id="managerTabAdset" class="level-tab" data-level="adset" role="tab" aria-selected="false" aria-disabled="true" aria-controls="managerLevelPanel" tabindex="-1"><span class="tab-icon">▤</span> Nhóm quảng cáo <span class="tab-sub">Ad sets</span></button>
+          <button id="managerTabAd" class="level-tab" data-level="ad" role="tab" aria-selected="false" aria-disabled="true" aria-controls="managerLevelPanel" tabindex="-1"><span class="tab-icon">▣</span> Quảng cáo <span class="tab-sub">Ads</span></button>
         </div>
       </section>
 
@@ -221,7 +228,7 @@
           </article>
         </div>
 
-        <section class="panel table-panel">
+        <section class="panel table-panel" id="managerLevelPanel" role="tabpanel" aria-labelledby="managerTabCampaign" tabindex="0">
           <div class="table-heading">
             <div><h3 id="tableTitle">Chi tiết dữ liệu quảng cáo</h3><p id="rowCount">0 bản ghi</p></div>
             <div class="table-tools"><button type="button" id="customizeColumnsBtn" class="btn btn-light customize-columns-btn">⚙ Tùy chỉnh cột</button><select id="columnPreset" class="column-preset" aria-label="Bộ cột đặt sẵn"><option value="performance">Hiệu quả</option><option value="delivery">Phân phối</option><option value="performance_clicks">Hiệu quả và lượt click</option><option value="instant_experience">Trải nghiệm tức thì</option><option value="app">Quảng cáo ứng dụng</option><option value="traffic">Lưu lượng truy cập</option><option value="engagement">Lượt tương tác</option><option value="video">Lượt tương tác với video</option><option value="app_engagement">Lượt tương tác với ứng dụng</option><option value="carousel">Lượt tương tác với thẻ quay vòng</option><option value="messaging">Lượt tương tác qua tin nhắn</option><option value="groups">Nhóm Facebook</option><option value="messaging_conversion">Lượt chuyển đổi nhắn tin</option><option value="sales">Doanh số</option><option value="settings">Thiết lập</option><option value="offline">Lượt chuyển đổi offline</option><option value="funnel">Quy trình chuyển đổi</option><option value="all">Tất cả chỉ số</option></select><input id="tableSearch" class="search-input" type="search" placeholder="Tìm chiến dịch, nhóm, quảng cáo..."></div>
@@ -236,7 +243,7 @@
               <tbody id="dataTable"></tbody>
             </table>
           </div>
-          <div class="table-footer"><span id="pageInfo">—</span><div><button class="btn btn-light" id="prevPage">Trước</button><button class="btn btn-light" id="nextPage">Tiếp</button></div></div>
+          <div class="table-footer"><span id="pageInfo" role="status" aria-live="polite" aria-atomic="true">—</span><div><button type="button" class="btn btn-light" id="prevPage" aria-label="Trang trước" aria-controls="managerLevelPanel">Trước</button><button type="button" class="btn btn-light" id="nextPage" aria-label="Trang tiếp theo" aria-controls="managerLevelPanel">Tiếp</button></div></div>
         </section>
       </section>
       <footer>Meta Ads Dashboard <span>•</span> Dữ liệu quảng cáo được đồng bộ tự động từ Meta API</footer>
