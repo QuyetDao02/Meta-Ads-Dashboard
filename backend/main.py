@@ -14,7 +14,11 @@ from config import (
     today_local,
     validate_config,
 )
-from meta_api import MetaAPIClient, MetaAPIError
+from meta_api import (
+    MetaAPIClient,
+    MetaAPIError,
+    MetaAPIRequestBudgetExceeded,
+)
 from processor import normalize_insights_owned
 from storage import (
     get_storage_stats,
@@ -32,6 +36,12 @@ from storage import (
 
 PROCESS_BUDGET_SECONDS = int(
     os.getenv("PROCESS_BUDGET_SECONDS", "240")
+)
+
+# Reserve time inside the soft budget to persist sync_state.json and push data
+# before GitHub Actions reaches its hard job timeout.
+PROCESS_FINALIZE_RESERVE_SECONDS = int(
+    os.getenv("PROCESS_FINALIZE_RESERVE_SECONDS", "180")
 )
 
 CHUNK_DAYS = int(
@@ -354,6 +364,10 @@ def process_task(client, account, task, audit=False):
         outcome = "success"
         return rows_received
 
+    except MetaAPIRequestBudgetExceeded:
+        outcome = "paused_for_budget"
+        raise
+
     finally:
         elapsed = time.monotonic() - task_started_at
         if metrics_before is None:
@@ -408,126 +422,156 @@ def run_tasks(
     # previous linear-search behavior while avoiding repeated full scans.
     pending_index = None
 
-    for index in range(start_index, total):
-        elapsed = time.monotonic() - started_at
+    finalize_reserve = min(
+        PROCESS_FINALIZE_RESERVE_SECONDS,
+        max(1, PROCESS_BUDGET_SECONDS // 10),
+    )
+    soft_budget_seconds = max(
+        1,
+        PROCESS_BUDGET_SECONDS - finalize_reserve,
+    )
+    phase_deadline = started_at + soft_budget_seconds
+    manages_request_deadline = isinstance(client, MetaAPIClient)
 
-        if elapsed >= PROCESS_BUDGET_SECONDS:
-            LOGGER.warning(
-                "%s reached the time budget. "
-                "Checkpoint saved at task %s/%s.",
-                phase_name,
-                index,
-                total,
-            )
-            break
+    if manages_request_deadline:
+        client.set_request_deadline(phase_deadline)
 
-        task = tasks[index]
-        account_id = task["account_id"]
-        account = accounts_map.get(account_id)
-
-        if account is None:
-            if not skip_missing_accounts:
-                raise RuntimeError(
-                    f"Account {account_id} is not accessible. "
-                    "Stopping sync without advancing checkpoint."
-                )
-            LOGGER.warning(
-                "Skipping task for inaccessible/removed account=%s "
-                "level=%s since=%s until=%s; existing stored data is retained.",
-                account_id,
-                task.get("level"),
-                task.get("since"),
-                task.get("until"),
-            )
-        else:
-            try:
-                process_task(
-                    client,
-                    account,
-                    task,
-                    audit=(phase_name == "audit"),
-                )
-            except MetaAPIError as exc:
-                if not (
-                    defer_transient_errors
-                    and pending_key
-                    and client._is_transient_meta_error(exc)
-                ):
-                    raise
-
-                pending = state.setdefault(pending_key, [])
-                task_key = (
-                    task.get("account_id"),
-                    task.get("level"),
-                    task.get("since"),
-                    task.get("until"),
-                )
-                if pending_index is None:
-                    pending_index = {}
-                    for item in pending:
-                        item_key = (
-                            item.get("account_id"),
-                            item.get("level"),
-                            item.get("since"),
-                            item.get("until"),
-                        )
-                        pending_index.setdefault(item_key, item)
-
-                pending_item = pending_index.get(task_key)
-                if pending_item is None:
-                    pending_item = {
-                        **task,
-                        "attempts": 1,
-                        "last_error": str(exc)[:500],
-                        "deferred_at": datetime.now().astimezone().isoformat(),
-                    }
-                    pending.append(pending_item)
-                    pending_index[task_key] = pending_item
-                else:
-                    pending_item["attempts"] = int(pending_item.get("attempts", 0)) + 1
-                    pending_item["last_error"] = str(exc)[:500]
-                    pending_item["deferred_at"] = datetime.now().astimezone().isoformat()
-
+    try:
+        for index in range(start_index, total):
+            if time.monotonic() >= phase_deadline:
                 LOGGER.warning(
-                    "%s task deferred for a later retry; checkpoint will "
-                    "continue without marking the task as successful: "
-                    "account=%s level=%s date=%s..%s error=%s",
+                    "%s reached its soft time budget. "
+                    "Checkpoint will be saved at task %s/%s, leaving "
+                    "%s seconds for final persistence.",
                     phase_name,
+                    index,
+                    total,
+                    finalize_reserve,
+                )
+                break
+
+            task = tasks[index]
+            account_id = task["account_id"]
+            account = accounts_map.get(account_id)
+
+            if account is None:
+                if not skip_missing_accounts:
+                    raise RuntimeError(
+                        f"Account {account_id} is not accessible. "
+                        "Stopping sync without advancing checkpoint."
+                    )
+                LOGGER.warning(
+                    "Skipping task for inaccessible/removed account=%s "
+                    "level=%s since=%s until=%s; existing stored data is retained.",
                     account_id,
                     task.get("level"),
                     task.get("since"),
                     task.get("until"),
-                    str(exc)[:300],
                 )
+            else:
+                try:
+                    process_task(
+                        client,
+                        account,
+                        task,
+                        audit=(phase_name == "audit"),
+                    )
+                except MetaAPIRequestBudgetExceeded as exc:
+                    LOGGER.warning(
+                        "%s paused before the GitHub Actions hard timeout; "
+                        "current task remains uncommitted for the next run: "
+                        "account=%s level=%s date=%s..%s reason=%s",
+                        phase_name,
+                        account_id,
+                        task.get("level"),
+                        task.get("since"),
+                        task.get("until"),
+                        str(exc)[:300],
+                    )
+                    break
+                except MetaAPIError as exc:
+                    if not (
+                        defer_transient_errors
+                        and pending_key
+                        and client._is_transient_meta_error(exc)
+                    ):
+                        raise
 
-        completed = index + 1
-        state[index_key] = completed
+                    pending = state.setdefault(pending_key, [])
+                    task_key = (
+                        task.get("account_id"),
+                        task.get("level"),
+                        task.get("since"),
+                        task.get("until"),
+                    )
+                    if pending_index is None:
+                        pending_index = {}
+                        for item in pending:
+                            item_key = (
+                                item.get("account_id"),
+                                item.get("level"),
+                                item.get("since"),
+                                item.get("until"),
+                            )
+                            pending_index.setdefault(item_key, item)
 
-        processed_since_commit += 1
+                    pending_item = pending_index.get(task_key)
+                    if pending_item is None:
+                        pending_item = {
+                            **task,
+                            "attempts": 1,
+                            "last_error": str(exc)[:500],
+                            "deferred_at": datetime.now().astimezone().isoformat(),
+                        }
+                        pending.append(pending_item)
+                        pending_index[task_key] = pending_item
+                    else:
+                        pending_item["attempts"] = int(pending_item.get("attempts", 0)) + 1
+                        pending_item["last_error"] = str(exc)[:500]
+                        pending_item["deferred_at"] = datetime.now().astimezone().isoformat()
 
-        LOGGER.info(
-            "%s progress: %s/%s (%.1f%%)",
-            phase_name,
-            completed,
-            total,
-            completed * 100 / total if total else 100,
-        )
+                    LOGGER.warning(
+                        "%s task deferred for a later retry; checkpoint will "
+                        "continue without marking the task as successful: "
+                        "account=%s level=%s date=%s..%s error=%s",
+                        phase_name,
+                        account_id,
+                        task.get("level"),
+                        task.get("since"),
+                        task.get("until"),
+                        str(exc)[:300],
+                    )
 
-        if processed_since_commit >= COMMIT_EVERY_TASKS:
-            # Persist the exact task checkpoint before committing data. If the
-            # process stops between checkpoints, already completed tasks may
-            # replay; storage merges are idempotent and retain existing rows.
-            save_sync_state(state)
-            commit_progress(
-                f"Meta Ads data sync - {phase_name}"
+            completed = index + 1
+            state[index_key] = completed
+
+            processed_since_commit += 1
+
+            LOGGER.info(
+                "%s progress: %s/%s (%.1f%%)",
+                phase_name,
+                completed,
+                total,
+                completed * 100 / total if total else 100,
             )
-            processed_since_commit = 0
 
-    # Also persist progress when a phase ends or the time budget is reached.
+            if processed_since_commit >= COMMIT_EVERY_TASKS:
+                # Persist the exact task checkpoint before committing data. If the
+                # process stops between checkpoints, already completed tasks may
+                # replay; storage merges are idempotent and retain existing rows.
+                save_sync_state(state)
+                commit_progress(
+                    f"Meta Ads data sync - {phase_name}"
+                )
+                processed_since_commit = 0
+    finally:
+        if manages_request_deadline:
+            client.clear_request_deadline()
+
+    # Also persist progress when a phase ends or its soft budget is reached.
     save_sync_state(state)
 
     return completed >= total
-
 
 
 # ============================================================
@@ -839,6 +883,15 @@ def run():
 
     if PROCESS_BUDGET_SECONDS < 1:
         raise ValueError("PROCESS_BUDGET_SECONDS must be >= 1")
+
+    if PROCESS_FINALIZE_RESERVE_SECONDS < 0:
+        raise ValueError("PROCESS_FINALIZE_RESERVE_SECONDS must be >= 0")
+
+    if PROCESS_FINALIZE_RESERVE_SECONDS >= PROCESS_BUDGET_SECONDS:
+        raise ValueError(
+            "PROCESS_FINALIZE_RESERVE_SECONDS must be smaller than "
+            "PROCESS_BUDGET_SECONDS"
+        )
 
     if COMMIT_EVERY_TASKS < 1:
         raise ValueError("COMMIT_EVERY_TASKS must be >= 1")

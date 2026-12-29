@@ -178,6 +178,10 @@ class MetaAPIError(RuntimeError):
         self.details = details or {}
 
 
+class MetaAPIRequestBudgetExceeded(MetaAPIError):
+    """Stop a task cleanly before the workflow's hard timeout is reached."""
+
+
 # =====================================
 # CLIENT
 # =====================================
@@ -219,6 +223,50 @@ class MetaAPIClient:
             "retry_count": 0,
             "retry_sleep_seconds": 0.0,
         }
+        self._request_deadline: Optional[float] = None
+
+    def set_request_deadline(self, deadline: Optional[float]) -> None:
+        """Set a monotonic deadline shared by all API requests in one sync phase."""
+        self._request_deadline = (
+            float(deadline) if deadline is not None else None
+        )
+
+    def clear_request_deadline(self) -> None:
+        """Remove the current phase deadline before another phase starts."""
+        self._request_deadline = None
+
+    def _remaining_request_seconds(self) -> Optional[float]:
+        if self._request_deadline is None:
+            return None
+
+        remaining = self._request_deadline - time.monotonic()
+        if remaining <= 0:
+            raise MetaAPIRequestBudgetExceeded(
+                "Sync phase time budget reached; leaving the current task "
+                "uncommitted so the next workflow run can retry it.",
+                details={
+                    "reason": "process_time_budget",
+                    "remaining_seconds": round(remaining, 3),
+                },
+            )
+        return remaining
+
+    def _sleep_for_retry(self, delay_seconds: float) -> None:
+        """Only sleep when the full backoff fits before the phase deadline."""
+        remaining = self._remaining_request_seconds()
+        if remaining is not None and delay_seconds >= remaining:
+            raise MetaAPIRequestBudgetExceeded(
+                "Retry backoff would exceed the sync phase time budget; "
+                "leaving the current task uncommitted for the next run.",
+                details={
+                    "reason": "process_time_budget",
+                    "remaining_seconds": round(remaining, 3),
+                    "retry_delay_seconds": round(delay_seconds, 3),
+                },
+            )
+
+        self._record_retry(delay_seconds)
+        time.sleep(delay_seconds)
 
     def request_metrics_snapshot(self) -> Dict[str, Any]:
         """Return a detached snapshot of cumulative HTTP/retry metrics."""
@@ -537,13 +585,19 @@ class MetaAPIClient:
 
         for attempt in range(MAX_RETRIES + 1):
 
+            remaining = self._remaining_request_seconds()
+            request_timeout = (
+                REQUEST_TIMEOUT
+                if remaining is None
+                else min(float(REQUEST_TIMEOUT), remaining)
+            )
             request_started = time.monotonic()
             try:
 
                 response = self.session.get(
                     url,
                     params=request_params,
-                    timeout=REQUEST_TIMEOUT,
+                    timeout=request_timeout,
                 )
 
             except requests.RequestException as exc:
@@ -551,6 +605,7 @@ class MetaAPIClient:
                 self._record_request_attempt(
                     time.monotonic() - request_started
                 )
+                self._remaining_request_seconds()
                 last_error = MetaAPIError(
                     f"Meta network request failed: {exc}"
                 )
@@ -571,8 +626,7 @@ class MetaAPIClient:
                     exc,
                 )
 
-                self._record_retry(delay)
-                time.sleep(delay)
+                self._sleep_for_retry(delay)
                 continue
 
             request_elapsed_seconds = time.monotonic() - request_started
@@ -591,6 +645,7 @@ class MetaAPIClient:
                 request_elapsed_seconds,
                 payload,
             )
+            self._remaining_request_seconds()
 
             graph_error = self._extract_graph_error(
                 payload
@@ -717,8 +772,7 @@ class MetaAPIClient:
                 response_telemetry["estimated_time_to_regain_access"] or "unavailable",
             )
 
-            self._record_retry(delay)
-            time.sleep(delay)
+            self._sleep_for_retry(delay)
 
         if last_error:
             raise last_error
@@ -819,8 +873,7 @@ class MetaAPIClient:
                     delay,
                     current_url.split("?")[0],
                 )
-                self._record_retry(delay)
-                time.sleep(delay)
+                self._sleep_for_retry(delay)
 
             if not isinstance(data, list):
                 raise last_page_error or MetaAPIError(
@@ -1084,6 +1137,9 @@ class MetaAPIClient:
 
         except MetaAPIError as exc:
 
+            if isinstance(exc, MetaAPIRequestBudgetExceeded):
+                raise
+
             # A transient Meta service error is not a field validation
             # failure. Retry this exact field group before giving up.
             # In particular, do not let a temporary outage during recursive
@@ -1127,8 +1183,7 @@ class MetaAPIClient:
                     delay,
                     str(exc)[:300],
                 )
-                self._record_retry(delay)
-                time.sleep(delay)
+                self._sleep_for_retry(delay)
 
                 return self._fetch_insight_field_set(
                     url=url,

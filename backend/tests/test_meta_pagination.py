@@ -10,7 +10,12 @@ BACKEND_DIR = os.path.abspath(
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from meta_api import MetaAPIClient, MetaAPIError, INSIGHTS_FIELD_SET_RETRIES
+from meta_api import (
+    MetaAPIClient,
+    MetaAPIError,
+    MetaAPIRequestBudgetExceeded,
+    INSIGHTS_FIELD_SET_RETRIES,
+)
 
 
 class MetaPaginationTests(unittest.TestCase):
@@ -144,6 +149,86 @@ class MetaPaginationTests(unittest.TestCase):
             [12],
         )
         self.assertIn("trace-error-456", "\\n".join(captured.output))
+
+    def test_expired_request_budget_stops_before_network_io(self):
+        self.client.set_request_deadline(time.monotonic() - 1)
+
+        with patch.object(self.client.session, "get") as get:
+            with self.assertRaises(MetaAPIRequestBudgetExceeded):
+                self.client._request(
+                    "GET",
+                    "https://graph.facebook.com/v25.0/act_123/insights",
+                )
+
+        get.assert_not_called()
+
+    def test_retry_backoff_is_not_started_when_it_exceeds_phase_budget(self):
+        response = Mock()
+        response.ok = False
+        response.status_code = 500
+        response.text = (
+            '{"error":{"message":"An unknown error occurred",'
+            '"code":1,"error_subcode":99}}'
+        )
+        response.headers = {}
+        response.json.return_value = {
+            "error": {
+                "message": "An unknown error occurred",
+                "code": 1,
+                "error_subcode": 99,
+            }
+        }
+        self.client.set_request_deadline(time.monotonic() + 0.5)
+
+        with (
+            patch.object(self.client.session, "get", return_value=response) as get,
+            patch("meta_api.time.sleep") as sleep,
+        ):
+            with self.assertRaises(MetaAPIRequestBudgetExceeded):
+                self.client._request(
+                    "GET",
+                    "https://graph.facebook.com/v25.0/act_123/insights",
+                )
+
+        get.assert_called_once()
+        sleep.assert_not_called()
+        self.assertEqual(
+            self.client.request_metrics_snapshot()["retry_count"],
+            0,
+        )
+
+    def test_field_group_propagates_budget_pause_without_retrying(self):
+        budget_error = MetaAPIRequestBudgetExceeded(
+            "soft sync budget reached",
+        )
+        report = {
+            "requested": [],
+            "supported": [],
+            "unsupported": [],
+            "failed": [],
+        }
+
+        with (
+            patch.object(
+                self.client,
+                "_paginate",
+                side_effect=budget_error,
+            ) as paginate,
+            patch("meta_api.time.sleep") as sleep,
+        ):
+            with self.assertRaises(MetaAPIRequestBudgetExceeded):
+                self.client._fetch_insight_field_set(
+                    url="https://graph.facebook.com/v25.0/act_123/insights",
+                    base_params={},
+                    required_fields=("account_id", "campaign_id"),
+                    optional_fields=("clicks", "actions"),
+                    level="campaign",
+                    report=report,
+                )
+
+        paginate.assert_called_once()
+        sleep.assert_not_called()
+        self.assertEqual(report["unsupported"], [])
 
     def test_paginate_follows_next_url_and_yields_all_rows(self):
         first_url = (

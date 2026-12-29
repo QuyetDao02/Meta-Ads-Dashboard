@@ -11,7 +11,7 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 import main
-from meta_api import MetaAPIClient, MetaAPIError
+from meta_api import MetaAPIClient, MetaAPIError, MetaAPIRequestBudgetExceeded
 
 
 class ProcessTaskOwnershipTests(unittest.TestCase):
@@ -192,6 +192,55 @@ class SyncCheckpointBatchingTests(unittest.TestCase):
                 ("save", 5),
             ],
         )
+
+    def test_budget_pause_saves_checkpoint_without_advancing_current_task(self):
+        client = MetaAPIClient(access_token="test-token")
+        self.addCleanup(client.session.close)
+        tasks = [
+            {
+                "account_id": "123456",
+                "level": "campaign",
+                "since": "2026-12-01",
+                "until": "2026-12-07",
+            },
+            {
+                "account_id": "123456",
+                "level": "adset",
+                "since": "2026-12-01",
+                "until": "2026-12-07",
+            },
+        ]
+        state = {"task_index": 1}
+
+        with (
+            patch.object(main, "PROCESS_BUDGET_SECONDS", 30),
+            patch.object(main, "PROCESS_FINALIZE_RESERVE_SECONDS", 5),
+            patch.object(
+                main,
+                "process_task",
+                side_effect=MetaAPIRequestBudgetExceeded(
+                    "soft sync deadline reached",
+                ),
+            ) as process_task,
+            patch.object(main, "save_sync_state") as save_state,
+            patch.object(main, "COMMIT_EVERY_TASKS", 50),
+        ):
+            completed = main.run_tasks(
+                client=client,
+                accounts_map={"123456": {"account_id": "123456"}},
+                tasks=tasks,
+                start_index=1,
+                state=state,
+                index_key="task_index",
+                phase_name="incremental",
+                started_at=time.monotonic(),
+            )
+
+        self.assertFalse(completed)
+        self.assertEqual(state["task_index"], 1)
+        process_task.assert_called_once()
+        save_state.assert_called_once_with(state)
+        self.assertIsNone(client._request_deadline)
 
     def test_final_partial_batch_is_checkpointed_without_extra_commit(self):
         completed, state, events = self._run(3, 2)
