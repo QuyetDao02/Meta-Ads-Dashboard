@@ -280,6 +280,53 @@ class SyncCheckpointBatchingTests(unittest.TestCase):
         self.assertGreaterEqual(save_state.call_count, 2)
         commit.assert_called_once_with("Meta Ads incremental sync")
 
+    def test_failed_meta_task_persists_prior_completed_checkpoint(self):
+        task = {
+            "account_id": "123456",
+            "level": "campaign",
+            "since": "2026-12-01",
+            "until": "2026-12-01",
+        }
+        state = {}
+        process_results = [
+            None,
+            MetaAPIError(
+                "Meta API failed after retries",
+                status_code=500,
+            ),
+        ]
+
+        with (
+            patch.object(
+                main,
+                "process_task",
+                side_effect=process_results,
+            ),
+            patch.object(main, "save_sync_state") as save_state,
+            patch.object(main, "commit_progress") as commit,
+            patch.object(main, "COMMIT_EVERY_TASKS", 50),
+        ):
+            with self.assertRaisesRegex(
+                MetaAPIError,
+                "Meta API failed after retries",
+            ):
+                main.run_tasks(
+                    client=unittest.mock.Mock(),
+                    accounts_map={"123456": {"account_id": "123456"}},
+                    tasks=[task, task],
+                    start_index=0,
+                    state=state,
+                    index_key="task_index",
+                    phase_name="incremental",
+                    started_at=time.monotonic(),
+                )
+
+        self.assertEqual(state["task_index"], 1)
+        save_state.assert_called_once_with(state)
+        commit.assert_called_once_with(
+            "Meta Ads data sync - incremental interrupted"
+        )
+
     def test_final_partial_batch_is_checkpointed_without_extra_commit(self):
         completed, state, events = self._run(3, 2)
 

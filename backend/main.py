@@ -401,6 +401,28 @@ def process_task(client, account, task, audit=False):
 
 
 
+def persist_interrupted_progress(state, phase_name):
+    """Persist successful tasks before propagating a later task failure.
+
+    The failing task is not checkpointed because run_tasks() advances its
+    index only after process_task() returns successfully. This commits the
+    state and data from earlier tasks in the current batch, preventing them
+    from being needlessly replayed after an API/storage failure.
+    """
+    try:
+        save_sync_state(state)
+        commit_progress(
+            f"Meta Ads data sync - {phase_name} interrupted"
+        )
+    except Exception:
+        # Preserve the original task exception; a failed checkpoint attempt
+        # should be visible in logs without masking the root cause.
+        LOGGER.exception(
+            "%s task failed and completed progress could not be persisted.",
+            phase_name,
+        )
+
+
 def run_tasks(
     client,
     accounts_map,
@@ -495,6 +517,7 @@ def run_tasks(
                         and pending_key
                         and client._is_transient_meta_error(exc)
                     ):
+                        persist_interrupted_progress(state, phase_name)
                         raise
 
                     pending = state.setdefault(pending_key, [])
@@ -541,6 +564,9 @@ def run_tasks(
                         task.get("until"),
                         str(exc)[:300],
                     )
+                except Exception:
+                    persist_interrupted_progress(state, phase_name)
+                    raise
 
             completed = index + 1
             state[index_key] = completed
