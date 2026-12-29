@@ -61,6 +61,90 @@ class MetaPaginationTests(unittest.TestCase):
         self.assertEqual(metrics["retry_sleep_seconds"], 1.0)
         self.assertGreaterEqual(metrics["http_seconds"], 0.0)
 
+    def test_success_response_logs_rate_limit_headers_and_trace_id(self):
+        response = Mock()
+        response.ok = True
+        response.status_code = 200
+        response.headers = {
+            "x-app-usage": '{"call_count": 18, "total_time": 7, "total_cputime": 5}',
+            "x-ad-account-usage": '{"acc_id_util_pct": 9.5, "reset_time_duration": 60}',
+            "x-business-use-case-usage": (
+                '{"business-123":[{"type":"ads_insights","call_count":12,'
+                '"total_cputime":8,"total_time":6,'
+                '"estimated_time_to_regain_access":0}]}'
+            ),
+            "x-fb-trace-id": "trace-success-123",
+        }
+        response.json.return_value = {"data": []}
+
+        with (
+            patch.object(self.client.session, "get", return_value=response),
+            self.assertLogs("meta_api", level="INFO") as captured,
+        ):
+            payload = self.client._request(
+                "GET",
+                "https://graph.facebook.com/v25.0/act_123/insights",
+            )
+
+        self.assertEqual(payload, {"data": []})
+        log_output = "\\n".join(captured.output)
+        self.assertIn("X-App-Usage", log_output)
+        self.assertIn("X-Ad-Account-Usage", log_output)
+        self.assertIn("X-Business-Use-Case-Usage", log_output)
+        self.assertIn("estimated_time_to_regain_access", log_output)
+        self.assertIn("trace-success-123", log_output)
+
+    def test_error_response_attaches_rate_limit_headers_and_trace_id(self):
+        response = Mock()
+        response.ok = False
+        response.status_code = 500
+        response.text = (
+            '{"error":{"message":"An unknown error occurred",'
+            '"code":1,"error_subcode":99}}'
+        )
+        response.headers = {
+            "x-business-use-case-usage": (
+                '{"business-123":[{"type":"ads_insights","call_count":95,'
+                '"total_cputime":20,"total_time":18,'
+                '"estimated_time_to_regain_access":12}]}'
+            ),
+            "x-fb-trace-id": "trace-error-456",
+        }
+        response.json.return_value = {
+            "error": {
+                "message": "An unknown error occurred",
+                "code": 1,
+                "error_subcode": 99,
+            }
+        }
+
+        with (
+            patch.object(self.client.session, "get", return_value=response),
+            patch("meta_api.MAX_RETRIES", 0),
+            self.assertLogs("meta_api", level="INFO") as captured,
+        ):
+            with self.assertRaises(MetaAPIError) as raised:
+                self.client._request(
+                    "GET",
+                    "https://graph.facebook.com/v25.0/act_123/insights",
+                )
+
+        self.assertEqual(
+            raised.exception.details["fbtrace_id"],
+            "trace-error-456",
+        )
+        self.assertEqual(
+            raised.exception.details["rate_limit_usage"][
+                "X-Business-Use-Case-Usage"
+            ]["business-123"][0]["call_count"],
+            95,
+        )
+        self.assertEqual(
+            raised.exception.details["estimated_time_to_regain_access"],
+            [12],
+        )
+        self.assertIn("trace-error-456", "\\n".join(captured.output))
+
     def test_paginate_follows_next_url_and_yields_all_rows(self):
         first_url = (
             "https://graph.facebook.com/v25.0/act_123/insights"

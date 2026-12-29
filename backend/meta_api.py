@@ -234,6 +234,107 @@ class MetaAPIClient:
         metrics["retry_count"] += 1
         metrics["retry_sleep_seconds"] += max(0.0, delay_seconds)
 
+    @staticmethod
+    def _decode_usage_header(value: Any) -> Any:
+        """Decode a JSON usage header while safely retaining unknown formats."""
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return value
+        try:
+            return json.loads(value)
+        except (TypeError, ValueError):
+            return value[:2000]
+
+    @classmethod
+    def _extract_response_telemetry(
+        cls,
+        response: Any,
+        payload: Any,
+    ) -> Dict[str, Any]:
+        """Extract rate-limit usage and Meta trace identifiers from one response."""
+        headers = getattr(response, "headers", None) or {}
+        usage_headers = {}
+
+        for header_name in (
+            "X-App-Usage",
+            "X-Ad-Account-Usage",
+            "X-Business-Use-Case-Usage",
+        ):
+            value = headers.get(header_name)
+            if value is None:
+                value = headers.get(header_name.lower())
+            if value is not None:
+                usage_headers[header_name] = cls._decode_usage_header(value)
+
+        graph_error = cls._extract_graph_error(payload)
+        payload_trace_id = (
+            payload.get("fbtrace_id")
+            if isinstance(payload, dict)
+            else None
+        ) or graph_error.get("fbtrace_id")
+        header_trace_id = headers.get("x-fb-trace-id")
+        if header_trace_id is None:
+            header_trace_id = headers.get("X-FB-Trace-ID")
+
+        regain_access_estimates = []
+
+        def collect_regain_estimates(value: Any) -> None:
+            if isinstance(value, dict):
+                for key, nested in value.items():
+                    if key == "estimated_time_to_regain_access":
+                        regain_access_estimates.append(nested)
+                    else:
+                        collect_regain_estimates(nested)
+            elif isinstance(value, list):
+                for nested in value:
+                    collect_regain_estimates(nested)
+
+        collect_regain_estimates(usage_headers)
+
+        return {
+            "rate_limit_usage": usage_headers,
+            "estimated_time_to_regain_access": regain_access_estimates,
+            "fbtrace_id": payload_trace_id or header_trace_id,
+            "x_fb_trace_id": header_trace_id,
+        }
+
+    def _log_response_telemetry(
+        self,
+        url: str,
+        response: Any,
+        elapsed_seconds: float,
+        payload: Any,
+    ) -> Dict[str, Any]:
+        telemetry = self._extract_response_telemetry(
+            response,
+            payload,
+        )
+        usage_headers = telemetry["rate_limit_usage"]
+        fbtrace_id = telemetry["fbtrace_id"]
+
+        # Log all error responses, including those without usage headers, so
+        # missing rate-limit telemetry is visible beside Meta's error/trace ID.
+        if usage_headers or fbtrace_id or not response.ok:
+            logger.info(
+                "Meta response telemetry: endpoint=%s HTTP=%s elapsed_ms=%.1f "
+                "usage_headers=%s estimated_time_to_regain_access_min=%s "
+                "fbtrace_id=%s",
+                urlparse(url).path,
+                response.status_code,
+                elapsed_seconds * 1000,
+                json.dumps(
+                    usage_headers,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ) if usage_headers else "{}",
+                telemetry["estimated_time_to_regain_access"] or "unavailable",
+                fbtrace_id or "unavailable",
+            )
+
+        return telemetry
+
     # =================================
     # URL HELPERS
     # =================================
@@ -472,9 +573,8 @@ class MetaAPIClient:
                 time.sleep(delay)
                 continue
 
-            self._record_request_attempt(
-                time.monotonic() - request_started
-            )
+            request_elapsed_seconds = time.monotonic() - request_started
+            self._record_request_attempt(request_elapsed_seconds)
 
             try:
                 payload = response.json()
@@ -482,6 +582,13 @@ class MetaAPIClient:
             except ValueError:
 
                 payload = {}
+
+            response_telemetry = self._log_response_telemetry(
+                url,
+                response,
+                request_elapsed_seconds,
+                payload,
+            )
 
             graph_error = self._extract_graph_error(
                 payload
@@ -507,13 +614,25 @@ class MetaAPIClient:
                 or f"HTTP {response.status_code}"
             )
 
+            error_details = dict(graph_error)
+            if response_telemetry["fbtrace_id"]:
+                error_details["fbtrace_id"] = response_telemetry["fbtrace_id"]
+            if response_telemetry["rate_limit_usage"]:
+                error_details["rate_limit_usage"] = (
+                    response_telemetry["rate_limit_usage"]
+                )
+            if response_telemetry["estimated_time_to_regain_access"]:
+                error_details["estimated_time_to_regain_access"] = (
+                    response_telemetry["estimated_time_to_regain_access"]
+                )
+
             error = MetaAPIError(
                 message=message,
                 status_code=response.status_code,
                 graph_code=graph_code,
                 graph_subcode=graph_subcode,
                 error_type=error_type,
-                details=graph_error,
+                details=error_details,
             )
 
             response_text_lower = response.text.lower()
@@ -576,7 +695,9 @@ class MetaAPIClient:
             )
 
             logger.warning(
-                "Meta API retry %s/%s: HTTP=%s code=%s subcode=%s wait=%.1fs message=%s",
+                "Meta API retry %s/%s: HTTP=%s code=%s subcode=%s wait=%.1fs "
+                "message=%s fbtrace_id=%s usage_headers=%s "
+                "estimated_time_to_regain_access_min=%s",
                 attempt + 1,
                 MAX_RETRIES,
                 response.status_code,
@@ -584,6 +705,14 @@ class MetaAPIClient:
                 graph_subcode,
                 delay,
                 message[:300],
+                response_telemetry["fbtrace_id"] or "unavailable",
+                json.dumps(
+                    response_telemetry["rate_limit_usage"],
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ) if response_telemetry["rate_limit_usage"] else "{}",
+                response_telemetry["estimated_time_to_regain_access"] or "unavailable",
             )
 
             self._record_retry(delay)
