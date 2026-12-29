@@ -1,7 +1,7 @@
 import os
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 BACKEND_DIR = os.path.abspath(
@@ -18,6 +18,48 @@ class MetaPaginationTests(unittest.TestCase):
     def setUp(self):
         self.client = MetaAPIClient(access_token="test-token")
         self.addCleanup(self.client.session.close)
+
+    def test_request_metrics_include_http_attempts_and_backoff(self):
+        failed = Mock()
+        failed.ok = False
+        failed.status_code = 503
+        failed.text = '{"error":{"message":"temporary service failure","code":1}}'
+        failed.headers = {}
+        failed.json.return_value = {
+            "error": {
+                "message": "temporary service failure",
+                "code": 1,
+            }
+        }
+
+        success = Mock()
+        success.ok = True
+        success.status_code = 200
+        success.json.return_value = {"data": []}
+
+        with (
+            patch.object(
+                self.client.session,
+                "get",
+                side_effect=[failed, success],
+            ) as get,
+            patch("meta_api.MAX_RETRIES", 1),
+            patch("meta_api.random.uniform", return_value=0),
+            patch("meta_api.time.sleep") as sleep,
+        ):
+            payload = self.client._request(
+                "GET",
+                "https://graph.facebook.com/v25.0/act_123/insights",
+            )
+
+        self.assertEqual(payload, {"data": []})
+        self.assertEqual(get.call_count, 2)
+        sleep.assert_called_once_with(1)
+        metrics = self.client.request_metrics_snapshot()
+        self.assertEqual(metrics["http_requests"], 2)
+        self.assertEqual(metrics["retry_count"], 1)
+        self.assertEqual(metrics["retry_sleep_seconds"], 1.0)
+        self.assertGreaterEqual(metrics["http_seconds"], 0.0)
 
     def test_paginate_follows_next_url_and_yields_all_rows(self):
         first_url = (
@@ -232,6 +274,7 @@ class MetaPaginationTests(unittest.TestCase):
                 side_effect=[error, [row]],
             ) as paginate,
             patch("meta_api.time.sleep"),
+            patch("meta_api.random.uniform", return_value=0),
         ):
             rows = self.client._fetch_insight_field_set(
                 url="https://graph.facebook.com/v25.0/act_123/insights",
@@ -244,6 +287,9 @@ class MetaPaginationTests(unittest.TestCase):
 
         self.assertEqual(rows, [row])
         self.assertEqual(paginate.call_count, 2)
+        metrics = self.client.request_metrics_snapshot()
+        self.assertEqual(metrics["retry_count"], 1)
+        self.assertEqual(metrics["retry_sleep_seconds"], 30.0)
         self.assertEqual(
             paginate.call_args_list[0].args[1]["fields"],
             paginate.call_args_list[1].args[1]["fields"],

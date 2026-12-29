@@ -11,7 +11,7 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 import main
-from meta_api import MetaAPIError
+from meta_api import MetaAPIClient, MetaAPIError
 
 
 class ProcessTaskOwnershipTests(unittest.TestCase):
@@ -50,6 +50,37 @@ class ProcessTaskOwnershipTests(unittest.TestCase):
             "campaign",
             _take_ownership=True,
         )
+
+    def test_failed_task_logs_elapsed_time_and_retry_deltas(self):
+        client = MetaAPIClient(access_token="test-token")
+        self.addCleanup(client.session.close)
+
+        def fail_insights(**kwargs):
+            client._record_request_attempt(0.5)
+            client._record_retry(2.0)
+            raise MetaAPIError("temporary Meta failure", status_code=503)
+
+        with (
+            patch.object(client, "get_insights", side_effect=fail_insights),
+            self.assertLogs(main.LOGGER, level="INFO") as captured,
+        ):
+            with self.assertRaisesRegex(MetaAPIError, "temporary Meta failure"):
+                main.process_task(
+                    client=client,
+                    account={"account_id": "123456"},
+                    task={
+                        "account_id": "123456",
+                        "level": "campaign",
+                        "since": "2026-12-01",
+                        "until": "2026-12-07",
+                    },
+                )
+
+        telemetry = "\n".join(captured.output)
+        self.assertIn("Task telemetry: outcome=failed", telemetry)
+        self.assertIn("http_requests=1", telemetry)
+        self.assertIn("retries=1", telemetry)
+        self.assertIn("retry_sleep_seconds=2.00s", telemetry)
 
 
 class DeferredTaskIndexTests(unittest.TestCase):

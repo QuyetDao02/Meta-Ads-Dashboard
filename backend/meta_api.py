@@ -211,6 +211,28 @@ class MetaAPIClient:
             "unsupported": [],
             "failed": [],
         }
+        # Cumulative per-client telemetry. Task-level snapshots are differenced
+        # by process_task(), so metrics never need to be reset between tasks.
+        self._request_metrics = {
+            "http_requests": 0,
+            "http_seconds": 0.0,
+            "retry_count": 0,
+            "retry_sleep_seconds": 0.0,
+        }
+
+    def request_metrics_snapshot(self) -> Dict[str, Any]:
+        """Return a detached snapshot of cumulative HTTP/retry metrics."""
+        return dict(self._request_metrics)
+
+    def _record_request_attempt(self, elapsed_seconds: float) -> None:
+        metrics = self._request_metrics
+        metrics["http_requests"] += 1
+        metrics["http_seconds"] += max(0.0, elapsed_seconds)
+
+    def _record_retry(self, delay_seconds: float) -> None:
+        metrics = self._request_metrics
+        metrics["retry_count"] += 1
+        metrics["retry_sleep_seconds"] += max(0.0, delay_seconds)
 
     # =================================
     # URL HELPERS
@@ -412,6 +434,7 @@ class MetaAPIClient:
 
         for attempt in range(MAX_RETRIES + 1):
 
+            request_started = time.monotonic()
             try:
 
                 response = self.session.get(
@@ -422,6 +445,9 @@ class MetaAPIClient:
 
             except requests.RequestException as exc:
 
+                self._record_request_attempt(
+                    time.monotonic() - request_started
+                )
                 last_error = MetaAPIError(
                     f"Meta network request failed: {exc}"
                 )
@@ -442,8 +468,13 @@ class MetaAPIClient:
                     exc,
                 )
 
+                self._record_retry(delay)
                 time.sleep(delay)
                 continue
+
+            self._record_request_attempt(
+                time.monotonic() - request_started
+            )
 
             try:
                 payload = response.json()
@@ -555,6 +586,7 @@ class MetaAPIClient:
                 message[:300],
             )
 
+            self._record_retry(delay)
             time.sleep(delay)
 
         if last_error:
@@ -656,6 +688,7 @@ class MetaAPIClient:
                     delay,
                     current_url.split("?")[0],
                 )
+                self._record_retry(delay)
                 time.sleep(delay)
 
             if not isinstance(data, list):
@@ -963,6 +996,7 @@ class MetaAPIClient:
                     delay,
                     str(exc)[:300],
                 )
+                self._record_retry(delay)
                 time.sleep(delay)
 
                 return self._fetch_insight_field_set(

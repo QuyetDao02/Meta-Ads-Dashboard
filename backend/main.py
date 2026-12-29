@@ -297,53 +297,93 @@ def process_task(client, account, task, audit=False):
         audit,
     )
 
-    rows = client.get_insights(
-        account_id=account_id,
-        level=level,
-        since=since,
-        until=until,
+    task_started_at = time.monotonic()
+    metrics_before = (
+        client.request_metrics_snapshot()
+        if isinstance(client, MetaAPIClient)
+        else None
     )
+    outcome = "failed"
 
-    rows_received = len(rows)
-    normalized = normalize_insights_owned(
-        rows,
-        level,
-        account,
-    )
-    # The returned raw_insights entries now own the Meta row dictionaries.
-    # Release the source list container before storage processing.
-    del rows
-
-    if audit:
-        saved = upsert_audit_ads(
-            account,
-            normalized,
-            since,
-            until,
-            level,
-        )
-    else:
-        # normalize_insights_owned() produced a fresh row graph for this
-        # task. Storage consumes it synchronously and the caller does not
-        # reuse the normalized rows after persistence.
-        saved = update_ads(
-            account,
-            normalized,
-            since,
-            until,
-            level,
-            _take_ownership=True,
+    try:
+        rows = client.get_insights(
+            account_id=account_id,
+            level=level,
+            since=since,
+            until=until,
         )
 
-    LOGGER.info(
-        "Completed account=%s level=%s rows_received=%s rows_saved=%s",
-        account_id,
-        level,
-        rows_received,
-        saved,
-    )
+        rows_received = len(rows)
+        normalized = normalize_insights_owned(
+            rows,
+            level,
+            account,
+        )
+        # The returned raw_insights entries now own the Meta row dictionaries.
+        # Release the source list container before storage processing.
+        del rows
 
-    return rows_received
+        if audit:
+            saved = upsert_audit_ads(
+                account,
+                normalized,
+                since,
+                until,
+                level,
+            )
+        else:
+            # normalize_insights_owned() produced a fresh row graph for this
+            # task. Storage consumes it synchronously and the caller does not
+            # reuse the normalized rows after persistence.
+            saved = update_ads(
+                account,
+                normalized,
+                since,
+                until,
+                level,
+                _take_ownership=True,
+            )
+
+        LOGGER.info(
+            "Completed account=%s level=%s rows_received=%s rows_saved=%s",
+            account_id,
+            level,
+            rows_received,
+            saved,
+        )
+        outcome = "success"
+        return rows_received
+
+    finally:
+        elapsed = time.monotonic() - task_started_at
+        if metrics_before is None:
+            LOGGER.info(
+                "Task telemetry: outcome=%s account=%s level=%s "
+                "date=%s..%s elapsed=%.2fs",
+                outcome,
+                account_id,
+                level,
+                since,
+                until,
+                elapsed,
+            )
+        else:
+            metrics_after = client.request_metrics_snapshot()
+            LOGGER.info(
+                "Task telemetry: outcome=%s account=%s level=%s "
+                "date=%s..%s elapsed=%.2fs http_requests=%s "
+                "http_seconds=%.2fs retries=%s retry_sleep_seconds=%.2fs",
+                outcome,
+                account_id,
+                level,
+                since,
+                until,
+                elapsed,
+                metrics_after["http_requests"] - metrics_before["http_requests"],
+                metrics_after["http_seconds"] - metrics_before["http_seconds"],
+                metrics_after["retry_count"] - metrics_before["retry_count"],
+                metrics_after["retry_sleep_seconds"] - metrics_before["retry_sleep_seconds"],
+            )
 
 
 
