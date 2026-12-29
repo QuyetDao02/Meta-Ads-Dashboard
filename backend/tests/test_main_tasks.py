@@ -242,6 +242,44 @@ class SyncCheckpointBatchingTests(unittest.TestCase):
         save_state.assert_called_once_with(state)
         self.assertIsNone(client._request_deadline)
 
+    def test_incremental_sync_commits_checkpoint_after_budget_pause(self):
+        tasks = main.build_account_tasks(
+            ["123456"],
+            "2026-12-01",
+            "2026-12-07",
+        )
+        state = {
+            "incremental_sync_since": "2026-12-01",
+            "incremental_sync_until": "2026-12-07",
+            "incremental_sync_account_ids": ["123456"],
+            "incremental_sync_task_index": 1,
+            "incremental_sync_task_fingerprint": main.task_fingerprint(tasks),
+        }
+        client = unittest.mock.Mock()
+
+        with (
+            patch.object(
+                main,
+                "process_task",
+                side_effect=MetaAPIRequestBudgetExceeded(
+                    "soft sync deadline reached",
+                ),
+            ),
+            patch.object(main, "save_sync_state") as save_state,
+            patch.object(main, "commit_progress") as commit,
+        ):
+            completed = main.run_incremental_sync(
+                client,
+                {"123456": {"account_id": "123456"}},
+                state,
+            )
+
+        self.assertFalse(completed)
+        self.assertEqual(state["incremental_sync_task_index"], 1)
+        self.assertNotIn("last_incremental_sync", state)
+        self.assertGreaterEqual(save_state.call_count, 2)
+        commit.assert_called_once_with("Meta Ads incremental sync")
+
     def test_final_partial_batch_is_checkpointed_without_extra_commit(self):
         completed, state, events = self._run(3, 2)
 
