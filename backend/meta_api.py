@@ -237,10 +237,10 @@ class MetaAPIClient:
     @staticmethod
     def _decode_usage_header(value: Any) -> Any:
         """Decode a JSON usage header while safely retaining unknown formats."""
-        if value is None:
+        # requests exposes HTTP headers as strings. Ignore non-string
+        # placeholders from mocks/adapters rather than logging arbitrary objects.
+        if not isinstance(value, str) or not value.strip():
             return None
-        if not isinstance(value, str):
-            return value
         try:
             return json.loads(value)
         except (TypeError, ValueError):
@@ -264,7 +264,7 @@ class MetaAPIClient:
             value = headers.get(header_name)
             if value is None:
                 value = headers.get(header_name.lower())
-            if value is not None:
+            if isinstance(value, str) and value.strip():
                 usage_headers[header_name] = cls._decode_usage_header(value)
 
         graph_error = cls._extract_graph_error(payload)
@@ -276,6 +276,8 @@ class MetaAPIClient:
         header_trace_id = headers.get("x-fb-trace-id")
         if header_trace_id is None:
             header_trace_id = headers.get("X-FB-Trace-ID")
+        if not isinstance(header_trace_id, str) or not header_trace_id.strip():
+            header_trace_id = None
 
         regain_access_estimates = []
 
