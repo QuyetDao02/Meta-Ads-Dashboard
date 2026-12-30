@@ -3,6 +3,7 @@ import json
 import logging
 import random
 import time
+from itertools import chain
 
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlparse
@@ -177,6 +178,10 @@ class MetaAPIError(RuntimeError):
         self.details = details or {}
 
 
+class MetaAPIRequestBudgetExceeded(MetaAPIError):
+    """Stop a task cleanly before the workflow's hard timeout is reached."""
+
+
 # =====================================
 # CLIENT
 # =====================================
@@ -210,6 +215,175 @@ class MetaAPIClient:
             "unsupported": [],
             "failed": [],
         }
+        # Cumulative per-client telemetry. Task-level snapshots are differenced
+        # by process_task(), so metrics never need to be reset between tasks.
+        self._request_metrics = {
+            "http_requests": 0,
+            "http_seconds": 0.0,
+            "retry_count": 0,
+            "retry_sleep_seconds": 0.0,
+        }
+        self._request_deadline: Optional[float] = None
+
+    def set_request_deadline(self, deadline: Optional[float]) -> None:
+        """Set a monotonic deadline shared by all API requests in one sync phase."""
+        self._request_deadline = (
+            float(deadline) if deadline is not None else None
+        )
+
+    def clear_request_deadline(self) -> None:
+        """Remove the current phase deadline before another phase starts."""
+        self._request_deadline = None
+
+    def _remaining_request_seconds(self) -> Optional[float]:
+        if self._request_deadline is None:
+            return None
+
+        remaining = self._request_deadline - time.monotonic()
+        if remaining <= 0:
+            raise MetaAPIRequestBudgetExceeded(
+                "Sync phase time budget reached; leaving the current task "
+                "uncommitted so the next workflow run can retry it.",
+                details={
+                    "reason": "process_time_budget",
+                    "remaining_seconds": round(remaining, 3),
+                },
+            )
+        return remaining
+
+    def _sleep_for_retry(self, delay_seconds: float) -> None:
+        """Only sleep when the full backoff fits before the phase deadline."""
+        remaining = self._remaining_request_seconds()
+        if remaining is not None and delay_seconds >= remaining:
+            raise MetaAPIRequestBudgetExceeded(
+                "Retry backoff would exceed the sync phase time budget; "
+                "leaving the current task uncommitted for the next run.",
+                details={
+                    "reason": "process_time_budget",
+                    "remaining_seconds": round(remaining, 3),
+                    "retry_delay_seconds": round(delay_seconds, 3),
+                },
+            )
+
+        self._record_retry(delay_seconds)
+        time.sleep(delay_seconds)
+
+    def request_metrics_snapshot(self) -> Dict[str, Any]:
+        """Return a detached snapshot of cumulative HTTP/retry metrics."""
+        return dict(self._request_metrics)
+
+    def _record_request_attempt(self, elapsed_seconds: float) -> None:
+        metrics = self._request_metrics
+        metrics["http_requests"] += 1
+        metrics["http_seconds"] += max(0.0, elapsed_seconds)
+
+    def _record_retry(self, delay_seconds: float) -> None:
+        metrics = self._request_metrics
+        metrics["retry_count"] += 1
+        metrics["retry_sleep_seconds"] += max(0.0, delay_seconds)
+
+    @staticmethod
+    def _decode_usage_header(value: Any) -> Any:
+        """Decode a JSON usage header while safely retaining unknown formats."""
+        # requests exposes HTTP headers as strings. Ignore non-string
+        # placeholders from mocks/adapters rather than logging arbitrary objects.
+        if not isinstance(value, str) or not value.strip():
+            return None
+        try:
+            return json.loads(value)
+        except (TypeError, ValueError):
+            return value[:2000]
+
+    @classmethod
+    def _extract_response_telemetry(
+        cls,
+        response: Any,
+        payload: Any,
+    ) -> Dict[str, Any]:
+        """Extract rate-limit usage and Meta trace identifiers from one response."""
+        headers = getattr(response, "headers", None) or {}
+        usage_headers = {}
+
+        for header_name in (
+            "X-App-Usage",
+            "X-Ad-Account-Usage",
+            "X-Business-Use-Case-Usage",
+        ):
+            value = headers.get(header_name)
+            if value is None:
+                value = headers.get(header_name.lower())
+            if isinstance(value, str) and value.strip():
+                usage_headers[header_name] = cls._decode_usage_header(value)
+
+        graph_error = cls._extract_graph_error(payload)
+        payload_trace_id = (
+            payload.get("fbtrace_id")
+            if isinstance(payload, dict)
+            else None
+        ) or graph_error.get("fbtrace_id")
+        header_trace_id = headers.get("x-fb-trace-id")
+        if header_trace_id is None:
+            header_trace_id = headers.get("X-FB-Trace-ID")
+        if not isinstance(header_trace_id, str) or not header_trace_id.strip():
+            header_trace_id = None
+
+        regain_access_estimates = []
+
+        def collect_regain_estimates(value: Any) -> None:
+            if isinstance(value, dict):
+                for key, nested in value.items():
+                    if key == "estimated_time_to_regain_access":
+                        regain_access_estimates.append(nested)
+                    else:
+                        collect_regain_estimates(nested)
+            elif isinstance(value, list):
+                for nested in value:
+                    collect_regain_estimates(nested)
+
+        collect_regain_estimates(usage_headers)
+
+        return {
+            "rate_limit_usage": usage_headers,
+            "estimated_time_to_regain_access": regain_access_estimates,
+            "fbtrace_id": payload_trace_id or header_trace_id,
+            "x_fb_trace_id": header_trace_id,
+        }
+
+    def _log_response_telemetry(
+        self,
+        url: str,
+        response: Any,
+        elapsed_seconds: float,
+        payload: Any,
+    ) -> Dict[str, Any]:
+        telemetry = self._extract_response_telemetry(
+            response,
+            payload,
+        )
+        usage_headers = telemetry["rate_limit_usage"]
+        fbtrace_id = telemetry["fbtrace_id"]
+
+        # Log all error responses, including those without usage headers, so
+        # missing rate-limit telemetry is visible beside Meta's error/trace ID.
+        if usage_headers or fbtrace_id or not response.ok:
+            logger.info(
+                "Meta response telemetry: endpoint=%s HTTP=%s elapsed_ms=%.1f "
+                "usage_headers=%s estimated_time_to_regain_access_min=%s "
+                "fbtrace_id=%s",
+                urlparse(url).path,
+                response.status_code,
+                elapsed_seconds * 1000,
+                json.dumps(
+                    usage_headers,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ) if usage_headers else "{}",
+                telemetry["estimated_time_to_regain_access"] or "unavailable",
+                fbtrace_id or "unavailable",
+            )
+
+        return telemetry
 
     # =================================
     # URL HELPERS
@@ -411,16 +585,27 @@ class MetaAPIClient:
 
         for attempt in range(MAX_RETRIES + 1):
 
+            remaining = self._remaining_request_seconds()
+            request_timeout = (
+                REQUEST_TIMEOUT
+                if remaining is None
+                else min(float(REQUEST_TIMEOUT), remaining)
+            )
+            request_started = time.monotonic()
             try:
 
                 response = self.session.get(
                     url,
                     params=request_params,
-                    timeout=REQUEST_TIMEOUT,
+                    timeout=request_timeout,
                 )
 
             except requests.RequestException as exc:
 
+                self._record_request_attempt(
+                    time.monotonic() - request_started
+                )
+                self._remaining_request_seconds()
                 last_error = MetaAPIError(
                     f"Meta network request failed: {exc}"
                 )
@@ -441,8 +626,11 @@ class MetaAPIClient:
                     exc,
                 )
 
-                time.sleep(delay)
+                self._sleep_for_retry(delay)
                 continue
+
+            request_elapsed_seconds = time.monotonic() - request_started
+            self._record_request_attempt(request_elapsed_seconds)
 
             try:
                 payload = response.json()
@@ -450,6 +638,14 @@ class MetaAPIClient:
             except ValueError:
 
                 payload = {}
+
+            response_telemetry = self._log_response_telemetry(
+                url,
+                response,
+                request_elapsed_seconds,
+                payload,
+            )
+            self._remaining_request_seconds()
 
             graph_error = self._extract_graph_error(
                 payload
@@ -475,13 +671,25 @@ class MetaAPIClient:
                 or f"HTTP {response.status_code}"
             )
 
+            error_details = dict(graph_error)
+            if response_telemetry["fbtrace_id"]:
+                error_details["fbtrace_id"] = response_telemetry["fbtrace_id"]
+            if response_telemetry["rate_limit_usage"]:
+                error_details["rate_limit_usage"] = (
+                    response_telemetry["rate_limit_usage"]
+                )
+            if response_telemetry["estimated_time_to_regain_access"]:
+                error_details["estimated_time_to_regain_access"] = (
+                    response_telemetry["estimated_time_to_regain_access"]
+                )
+
             error = MetaAPIError(
                 message=message,
                 status_code=response.status_code,
                 graph_code=graph_code,
                 graph_subcode=graph_subcode,
                 error_type=error_type,
-                details=graph_error,
+                details=error_details,
             )
 
             response_text_lower = response.text.lower()
@@ -544,7 +752,9 @@ class MetaAPIClient:
             )
 
             logger.warning(
-                "Meta API retry %s/%s: HTTP=%s code=%s subcode=%s wait=%.1fs message=%s",
+                "Meta API retry %s/%s: HTTP=%s code=%s subcode=%s wait=%.1fs "
+                "message=%s fbtrace_id=%s usage_headers=%s "
+                "estimated_time_to_regain_access_min=%s",
                 attempt + 1,
                 MAX_RETRIES,
                 response.status_code,
@@ -552,9 +762,17 @@ class MetaAPIClient:
                 graph_subcode,
                 delay,
                 message[:300],
+                response_telemetry["fbtrace_id"] or "unavailable",
+                json.dumps(
+                    response_telemetry["rate_limit_usage"],
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ) if response_telemetry["rate_limit_usage"] else "{}",
+                response_telemetry["estimated_time_to_regain_access"] or "unavailable",
             )
 
-            time.sleep(delay)
+            self._sleep_for_retry(delay)
 
         if last_error:
             raise last_error
@@ -655,7 +873,7 @@ class MetaAPIClient:
                     delay,
                     current_url.split("?")[0],
                 )
-                time.sleep(delay)
+                self._sleep_for_retry(delay)
 
             if not isinstance(data, list):
                 raise last_page_error or MetaAPIError(
@@ -844,6 +1062,29 @@ class MetaAPIClient:
             str(row.get("date_stop", "")),
         )
 
+    @staticmethod
+    def _merge_insight_rows(rows, level: str) -> List[Dict[str, Any]]:
+        """
+        Merge duplicate rows returned by Insights field-splitting requests.
+
+        The row dictionaries come from this client's private API response
+        buffers. Reuse the first dictionary for each identity and merge later
+        fields into it instead of making another shallow dict copy per row.
+        The returned list takes ownership of those dictionaries.
+        """
+        merged = {}
+
+        for row in rows:
+            key = MetaAPIClient._insight_row_key(row, level)
+            existing = merged.get(key)
+
+            if existing is None:
+                merged[key] = row
+            else:
+                existing.update(row)
+
+        return list(merged.values())
+
     # =================================
     # INSIGHT REQUEST
     # =================================
@@ -880,11 +1121,12 @@ class MetaAPIClient:
 
         try:
 
-            rows = list(
-                self._paginate(
-                    url,
-                    params,
-                )
+            # Merge directly from the page iterator. This avoids materializing
+            # a second full list of response-row references before the identity
+            # map is built; only the current API page and merged result are held.
+            rows = self._merge_insight_rows(
+                self._paginate(url, params),
+                level,
             )
 
             report["supported"].extend(
@@ -895,6 +1137,9 @@ class MetaAPIClient:
 
         except MetaAPIError as exc:
 
+            if isinstance(exc, MetaAPIRequestBudgetExceeded):
+                raise
+
             # A transient Meta service error is not a field validation
             # failure. Retry this exact field group before giving up.
             # In particular, do not let a temporary outage during recursive
@@ -903,10 +1148,10 @@ class MetaAPIClient:
 
             if transient:
                 if transient_retry >= INSIGHTS_FIELD_SET_RETRIES:
-                    # If a large optional field group keeps triggering Meta
-                    # internal errors, isolate the problematic field(s)
-                    # instead of abandoning the entire account/date task.
-                    # Required identity and delivery fields are never dropped.
+                    # A service failure does not identify an unsupported
+                    # field. Keep every requested field and fail the task so
+                    # its checkpoint cannot advance with silently incomplete
+                    # metrics. The next workflow run can retry the full group.
                     time_range = base_params.get("time_range", "")
                     logger.error(
                         "Meta Insights field group failed after %s extra retries "
@@ -919,68 +1164,6 @@ class MetaAPIClient:
                         time_range,
                         str(exc)[:300],
                     )
-
-                    if len(optional_fields) > 1:
-                        middle = len(optional_fields) // 2
-                        left_fields = optional_fields[:middle]
-                        right_fields = optional_fields[middle:]
-
-                        logger.warning(
-                            "Isolating transient Meta error at level=%s: "
-                            "splitting %s optional fields into %s and %s.",
-                            level,
-                            len(optional_fields),
-                            len(left_fields),
-                            len(right_fields),
-                        )
-
-                        left_rows = self._fetch_insight_field_set(
-                            url=url,
-                            base_params=base_params,
-                            required_fields=required_fields,
-                            optional_fields=left_fields,
-                            level=level,
-                            report=report,
-                        )
-                        right_rows = self._fetch_insight_field_set(
-                            url=url,
-                            base_params=base_params,
-                            required_fields=required_fields,
-                            optional_fields=right_fields,
-                            level=level,
-                            report=report,
-                        )
-
-                        merged = {}
-                        for row in left_rows + right_rows:
-                            key = self._insight_row_key(row, level)
-                            if key not in merged:
-                                merged[key] = dict(row)
-                            else:
-                                merged[key].update(row)
-                        return list(merged.values())
-
-                    if len(optional_fields) == 1:
-                        field = optional_fields[0]
-                        report["unsupported"].append(field)
-                        logger.warning(
-                            "Skipping optional Meta field '%s' at level=%s "
-                            "after repeated internal API errors; required fields "
-                            "will still be fetched.",
-                            field,
-                            level,
-                        )
-                        return self._fetch_insight_field_set(
-                            url=url,
-                            base_params=base_params,
-                            required_fields=required_fields,
-                            optional_fields=(),
-                            level=level,
-                            report=report,
-                        )
-
-                    # The request containing required fields only failed.
-                    # Stop safely; do not advance the Backfill checkpoint.
                     raise
 
                 delay = min(
@@ -1000,7 +1183,7 @@ class MetaAPIClient:
                     delay,
                     str(exc)[:300],
                 )
-                time.sleep(delay)
+                self._sleep_for_retry(delay)
 
                 return self._fetch_insight_field_set(
                     url=url,
@@ -1085,23 +1268,12 @@ class MetaAPIClient:
                 report=report,
             )
 
-            # Hợp nhất theo khóa đối tượng + ngày.
-            merged = {}
-
-            for row in left_rows + right_rows:
-
-                key = self._insight_row_key(
-                    row,
-                    level,
-                )
-
-                if key not in merged:
-                    merged[key] = dict(row)
-
-                else:
-                    merged[key].update(row)
-
-            return list(merged.values())
+            # Merge with ownership of the private response rows; do not
+            # allocate another dictionary for every row in each field group.
+            return self._merge_insight_rows(
+                chain(left_rows, right_rows),
+                level,
+            )
 
     # =================================
     # GET INSIGHTS
@@ -1203,34 +1375,13 @@ class MetaAPIClient:
             len(report["requested"]),
         )
 
-        rows = self._fetch_insight_field_set(
+        result = self._fetch_insight_field_set(
             url=url,
             base_params=base_params,
             required_fields=required_fields,
             optional_fields=optional_fields,
             level=level,
             report=report,
-        )
-
-        # Loại bỏ bản ghi trùng khi các nhóm field
-        # được truy vấn riêng và hợp nhất.
-        deduplicated = {}
-
-        for row in rows:
-
-            key = self._insight_row_key(
-                row,
-                level,
-            )
-
-            if key not in deduplicated:
-                deduplicated[key] = dict(row)
-
-            else:
-                deduplicated[key].update(row)
-
-        result = list(
-            deduplicated.values()
         )
 
         report["supported"] = sorted(
