@@ -517,7 +517,6 @@ def run_tasks(
                         and pending_key
                         and client._is_transient_meta_error(exc)
                     ):
-                        persist_interrupted_progress(state, phase_name)
                         raise
 
                     pending = state.setdefault(pending_key, [])
@@ -565,7 +564,6 @@ def run_tasks(
                         str(exc)[:300],
                     )
                 except Exception:
-                    persist_interrupted_progress(state, phase_name)
                     raise
 
             completed = index + 1
@@ -590,6 +588,12 @@ def run_tasks(
                     f"Meta Ads data sync - {phase_name}"
                 )
                 processed_since_commit = 0
+    except Exception:
+        # Persist successful work before propagating any task-level failure,
+        # including missing-account and storage errors. The failing task's
+        # index is not advanced until process_task() returns successfully.
+        persist_interrupted_progress(state, phase_name)
+        raise
     finally:
         if manages_request_deadline:
             client.clear_request_deadline()

@@ -327,6 +327,49 @@ class SyncCheckpointBatchingTests(unittest.TestCase):
             "Meta Ads data sync - incremental interrupted"
         )
 
+    def test_missing_account_after_success_persists_prior_checkpoint(self):
+        first = {
+            "account_id": "123456",
+            "level": "campaign",
+            "since": "2026-12-01",
+            "until": "2026-12-01",
+        }
+        missing = {
+            "account_id": "987654",
+            "level": "campaign",
+            "since": "2026-12-01",
+            "until": "2026-12-01",
+        }
+        state = {}
+
+        with (
+            patch.object(main, "process_task") as process_task,
+            patch.object(main, "save_sync_state") as save_state,
+            patch.object(main, "commit_progress") as commit,
+            patch.object(main, "COMMIT_EVERY_TASKS", 50),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Account 987654 is not accessible",
+            ):
+                main.run_tasks(
+                    client=unittest.mock.Mock(),
+                    accounts_map={"123456": {"account_id": "123456"}},
+                    tasks=[first, missing],
+                    start_index=0,
+                    state=state,
+                    index_key="task_index",
+                    phase_name="incremental",
+                    started_at=time.monotonic(),
+                )
+
+        self.assertEqual(state["task_index"], 1)
+        process_task.assert_called_once()
+        save_state.assert_called_once_with(state)
+        commit.assert_called_once_with(
+            "Meta Ads data sync - incremental interrupted"
+        )
+
     def test_final_partial_batch_is_checkpointed_without_extra_commit(self):
         completed, state, events = self._run(3, 2)
 
