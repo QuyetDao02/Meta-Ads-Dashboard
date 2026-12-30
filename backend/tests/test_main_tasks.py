@@ -2,7 +2,7 @@ import os
 import sys
 import time
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
 BACKEND_DIR = os.path.abspath(
@@ -532,6 +532,146 @@ class DeferredTaskLifecycleTests(unittest.TestCase):
         self.assertTrue(completed)
         process_task.assert_called_once()
         self.assertNotIn("pending", state)
+
+
+
+class DeferredPhaseCheckpointTests(unittest.TestCase):
+
+    def setUp(self):
+        self.account_id = "123456"
+        self.account = {"account_id": self.account_id}
+        self.accounts = {self.account_id: self.account}
+        self.client = unittest.mock.Mock()
+        self.client._is_transient_meta_error.return_value = True
+
+    def _make_due(self, state, key):
+        for item in state.get(key, []):
+            item["not_before"] = (
+                datetime.now().astimezone() - timedelta(minutes=1)
+            ).isoformat()
+
+    def test_initial_sync_does_not_mark_complete_while_deferred_tasks_remain(self):
+        state = {}
+        transient = MetaAPIError("temporary Meta outage")
+
+        with (
+            patch.object(main, "CHUNK_DAYS", 365),
+            patch.object(main, "initial_date_range", return_value=("2026-01-01", "2026-12-30")),
+            patch.object(main, "process_task", side_effect=transient),
+            patch.object(main, "save_sync_state"),
+            patch.object(main, "commit_progress"),
+        ):
+            completed = main.run_initial_sync(
+                self.client,
+                self.accounts,
+                state,
+            )
+
+        self.assertFalse(completed)
+        self.assertFalse(state["initial_sync_complete"])
+        self.assertEqual(state["initial_sync_task_index"], 3)
+        self.assertEqual(len(state["initial_sync_pending_tasks"]), 3)
+
+        self._make_due(state, "initial_sync_pending_tasks")
+        with (
+            patch.object(main, "CHUNK_DAYS", 365),
+            patch.object(main, "process_task") as process_task,
+            patch.object(main, "save_sync_state"),
+            patch.object(main, "commit_progress"),
+        ):
+            completed = main.run_initial_sync(
+                self.client,
+                self.accounts,
+                state,
+            )
+
+        self.assertTrue(completed)
+        self.assertTrue(state["initial_sync_complete"])
+        self.assertNotIn("initial_sync_pending_tasks", state)
+        self.assertEqual(process_task.call_count, 3)
+
+    def test_incremental_checkpoint_is_retained_until_deferred_task_is_recovered(self):
+        state = {}
+        transient = MetaAPIError("temporary Meta outage")
+
+        with (
+            patch.object(main, "incremental_date_range", return_value=("2026-12-24", "2026-12-30")),
+            patch.object(main, "process_task", side_effect=[transient, None, None]),
+            patch.object(main, "save_sync_state"),
+            patch.object(main, "commit_progress"),
+        ):
+            completed = main.run_incremental_sync(
+                self.client,
+                self.accounts,
+                state,
+            )
+
+        self.assertFalse(completed)
+        self.assertEqual(state["incremental_sync_task_index"], 3)
+        self.assertEqual(len(state["incremental_sync_pending_tasks"]), 1)
+        self.assertEqual(state["incremental_sync_since"], "2026-12-24")
+        self.assertNotIn("last_incremental_sync", state)
+
+        self._make_due(state, "incremental_sync_pending_tasks")
+        with (
+            patch.object(main, "process_task") as process_task,
+            patch.object(main, "save_sync_state"),
+            patch.object(main, "commit_progress"),
+        ):
+            completed = main.run_incremental_sync(
+                self.client,
+                self.accounts,
+                state,
+            )
+
+        self.assertTrue(completed)
+        self.assertNotIn("incremental_sync_since", state)
+        self.assertNotIn("incremental_sync_pending_tasks", state)
+        self.assertIn("last_incremental_sync", state)
+        process_task.assert_called_once()
+
+    def test_audit_checkpoint_and_flag_remain_pending_until_recovery(self):
+        state = {"audit_pending": True}
+        transient = MetaAPIError("temporary Meta outage")
+
+        with (
+            patch.object(main, "today_local", return_value=date(2026, 12, 30)),
+            patch.object(main, "process_task", side_effect=[transient, None, None]),
+            patch.object(main, "save_sync_state"),
+            patch.object(main, "commit_progress"),
+        ):
+            completed = main.run_recent_audit(
+                self.client,
+                self.accounts,
+                state,
+            )
+
+        self.assertFalse(completed)
+        self.assertTrue(state["audit_pending"])
+        self.assertEqual(state["audit_task_index"], 3)
+        self.assertEqual(len(state["audit_pending_tasks"]), 1)
+        self.assertIn("audit_since", state)
+        self.assertNotIn("last_audit", state)
+
+        self._make_due(state, "audit_pending_tasks")
+        with (
+            patch.object(main, "today_local", return_value=date(2026, 12, 30)),
+            patch.object(main, "process_task") as process_task,
+            patch.object(main, "save_sync_state"),
+            patch.object(main, "commit_progress"),
+        ):
+            completed = main.run_recent_audit(
+                self.client,
+                self.accounts,
+                state,
+            )
+
+        self.assertTrue(completed)
+        self.assertFalse(state["audit_pending"])
+        self.assertNotIn("audit_since", state)
+        self.assertNotIn("audit_pending_tasks", state)
+        self.assertIn("last_audit", state)
+        process_task.assert_called_once()
 
 
 if __name__ == "__main__":
