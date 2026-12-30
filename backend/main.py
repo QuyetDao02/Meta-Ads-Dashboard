@@ -423,6 +423,172 @@ def persist_interrupted_progress(state, phase_name):
         )
 
 
+
+def _pending_task_identity(task):
+    return (
+        str(task.get("account_id") or ""),
+        str(task.get("level") or ""),
+        str(task.get("since") or ""),
+        str(task.get("until") or ""),
+    )
+
+
+def _deferred_retry_delay_seconds(error, attempts):
+    """Use Meta's regain-access estimate, or a bounded 30m exponential fallback."""
+    details = getattr(error, "details", None) or {}
+    estimated = details.get("defer_seconds") if isinstance(details, dict) else None
+    try:
+        estimated = float(estimated)
+    except (TypeError, ValueError):
+        estimated = 0
+
+    if estimated > 0:
+        return max(60, int(estimated + 60))
+
+    exponent = min(4, max(0, int(attempts) - 1))
+    return min(6 * 60 * 60, 30 * 60 * (2 ** exponent))
+
+
+def _refresh_deferred_task(item, error):
+    attempts = max(0, int(item.get("attempts", 0))) + 1
+    delay = _deferred_retry_delay_seconds(error, attempts)
+    now = datetime.now().astimezone()
+    item["attempts"] = attempts
+    item["last_error"] = str(error)[:500]
+    item["deferred_at"] = now.isoformat()
+    item["not_before"] = (now + timedelta(seconds=delay)).isoformat()
+    return item
+
+
+def _upsert_deferred_task(state, pending_key, task, error, pending_index=None):
+    pending = state.setdefault(pending_key, [])
+    if not isinstance(pending, list):
+        raise RuntimeError(f"Invalid deferred-task queue: {pending_key}")
+
+    if pending_index is None:
+        pending_index = {}
+        for item in pending:
+            if isinstance(item, dict):
+                pending_index.setdefault(_pending_task_identity(item), item)
+
+    task_key = _pending_task_identity(task)
+    item = pending_index.get(task_key)
+    if item is None:
+        item = dict(task)
+        pending.append(item)
+        pending_index[task_key] = item
+
+    _refresh_deferred_task(item, error)
+    return pending_index
+
+
+def _deferred_task_is_due(item, now):
+    raw = item.get("not_before")
+    if not raw:
+        return True
+    try:
+        not_before = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        # Recover older/malformed queue entries rather than leaving them stuck forever.
+        return True
+    if not_before.tzinfo is None:
+        not_before = not_before.astimezone()
+    return not_before <= now
+
+
+def _process_deferred_tasks(
+    client,
+    accounts_map,
+    state,
+    pending_key,
+    phase_name,
+    phase_deadline,
+):
+    """Replay eligible deferred tasks; retain every task until its data is saved."""
+    pending = state.get(pending_key) or []
+    if not isinstance(pending, list):
+        raise RuntimeError(f"Invalid deferred-task queue: {pending_key}")
+    if not pending:
+        state.pop(pending_key, None)
+        return
+
+    remaining = []
+    now = datetime.now().astimezone()
+
+    for position, item in enumerate(pending):
+        if time.monotonic() >= phase_deadline:
+            remaining.extend(pending[position:])
+            break
+
+        if not isinstance(item, dict):
+            remaining.extend(pending[position:])
+            state[pending_key] = remaining
+            raise RuntimeError(f"Invalid task entry in {pending_key}")
+
+        if not _deferred_task_is_due(item, now):
+            remaining.append(item)
+            continue
+
+        account_id = str(item.get("account_id") or "")
+        account = accounts_map.get(account_id)
+        if account is None:
+            LOGGER.warning(
+                "%s deferred task retained because account is not currently accessible: "
+                "account=%s level=%s",
+                phase_name,
+                account_id,
+                item.get("level"),
+            )
+            remaining.append(item)
+            continue
+
+        try:
+            process_task(
+                client,
+                account,
+                item,
+                audit=(phase_name == "audit"),
+            )
+        except MetaAPIRequestBudgetExceeded:
+            remaining.extend(pending[position:])
+            break
+        except MetaAPIError as exc:
+            if not client._is_transient_meta_error(exc):
+                remaining.extend(pending[position:])
+                state[pending_key] = remaining
+                raise
+            _refresh_deferred_task(item, exc)
+            remaining.append(item)
+            LOGGER.warning(
+                "%s deferred task remains queued for a later retry: "
+                "account=%s level=%s not_before=%s error=%s",
+                phase_name,
+                account_id,
+                item.get("level"),
+                item.get("not_before"),
+                str(exc)[:250],
+            )
+        except Exception:
+            remaining.extend(pending[position:])
+            state[pending_key] = remaining
+            raise
+        else:
+            LOGGER.info(
+                "%s deferred task recovered: account=%s level=%s "
+                "date=%s..%s",
+                phase_name,
+                account_id,
+                item.get("level"),
+                item.get("since"),
+                item.get("until"),
+            )
+
+    if remaining:
+        state[pending_key] = remaining
+    else:
+        state.pop(pending_key, None)
+
+
 def run_tasks(
     client,
     accounts_map,
@@ -459,6 +625,16 @@ def run_tasks(
         client.set_request_deadline(phase_deadline)
 
     try:
+        if defer_transient_errors and pending_key:
+            _process_deferred_tasks(
+                client=client,
+                accounts_map=accounts_map,
+                state=state,
+                pending_key=pending_key,
+                phase_name=phase_name,
+                phase_deadline=phase_deadline,
+            )
+
         for index in range(start_index, total):
             if time.monotonic() >= phase_deadline:
                 LOGGER.warning(
@@ -519,48 +695,30 @@ def run_tasks(
                     ):
                         raise
 
-                    pending = state.setdefault(pending_key, [])
-                    task_key = (
-                        task.get("account_id"),
-                        task.get("level"),
-                        task.get("since"),
-                        task.get("until"),
+                    pending_index = _upsert_deferred_task(
+                        state=state,
+                        pending_key=pending_key,
+                        task=task,
+                        error=exc,
+                        pending_index=pending_index,
                     )
-                    if pending_index is None:
-                        pending_index = {}
-                        for item in pending:
-                            item_key = (
-                                item.get("account_id"),
-                                item.get("level"),
-                                item.get("since"),
-                                item.get("until"),
-                            )
-                            pending_index.setdefault(item_key, item)
-
-                    pending_item = pending_index.get(task_key)
-                    if pending_item is None:
-                        pending_item = {
-                            **task,
-                            "attempts": 1,
-                            "last_error": str(exc)[:500],
-                            "deferred_at": datetime.now().astimezone().isoformat(),
-                        }
-                        pending.append(pending_item)
-                        pending_index[task_key] = pending_item
-                    else:
-                        pending_item["attempts"] = int(pending_item.get("attempts", 0)) + 1
-                        pending_item["last_error"] = str(exc)[:500]
-                        pending_item["deferred_at"] = datetime.now().astimezone().isoformat()
-
                     LOGGER.warning(
-                        "%s task deferred for a later retry; checkpoint will "
-                        "continue without marking the task as successful: "
-                        "account=%s level=%s date=%s..%s error=%s",
+                        "%s task deferred for a later retry; its checkpoint "
+                        "can advance because the exact task is durably queued: "
+                        "account=%s level=%s date=%s..%s not_before=%s error=%s",
                         phase_name,
                         account_id,
                         task.get("level"),
                         task.get("since"),
                         task.get("until"),
+                        next(
+                            (
+                                item.get("not_before")
+                                for item in state.get(pending_key, [])
+                                if _pending_task_identity(item) == _pending_task_identity(task)
+                            ),
+                            "unknown",
+                        ),
                         str(exc)[:300],
                     )
                 except Exception:
@@ -601,7 +759,9 @@ def run_tasks(
     # Also persist progress when a phase ends or its soft budget is reached.
     save_sync_state(state)
 
-    return completed >= total
+    return completed >= total and not (
+        defer_transient_errors and pending_key and state.get(pending_key)
+    )
 
 
 # ============================================================
@@ -677,6 +837,8 @@ def run_initial_sync(client, accounts_map, state):
         index_key="initial_sync_task_index",
         phase_name="initial",
         started_at=started_at,
+        defer_transient_errors=True,
+        pending_key="initial_sync_pending_tasks",
     )
 
     if completed:
@@ -774,6 +936,8 @@ def run_incremental_sync(client, accounts_map, state):
         index_key="incremental_sync_task_index",
         phase_name="incremental",
         started_at=started_at,
+        defer_transient_errors=True,
+        pending_key="incremental_sync_pending_tasks",
     )
 
     if completed:
@@ -874,6 +1038,8 @@ def run_recent_audit(client, accounts_map, state):
         index_key="audit_task_index",
         phase_name="audit",
         started_at=started_at,
+        defer_transient_errors=True,
+        pending_key="audit_pending_tasks",
     )
 
     if completed:
@@ -1031,7 +1197,11 @@ def run():
             state,
         )
 
-    elif state.get("audit_since") or state.get("audit_pending"):
+    elif (
+        state.get("audit_since")
+        or state.get("audit_pending")
+        or state.get("audit_pending_tasks")
+    ):
         LOGGER.info("A recent audit is pending.")
         run_recent_audit(
             client,
@@ -1039,7 +1209,10 @@ def run():
             state,
         )
 
-    elif state.get("incremental_sync_since"):
+    elif (
+        state.get("incremental_sync_since")
+        or state.get("incremental_sync_pending_tasks")
+    ):
         LOGGER.info("Resuming interrupted incremental sync.")
         run_incremental_sync(
             client,
