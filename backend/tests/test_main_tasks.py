@@ -2,6 +2,7 @@ import os
 import sys
 import time
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 BACKEND_DIR = os.path.abspath(
@@ -119,9 +120,10 @@ class DeferredTaskIndexTests(unittest.TestCase):
                 pending_key="pending",
             )
 
-        self.assertTrue(completed)
+        self.assertFalse(completed)
         self.assertEqual(state["task_index"], 2)
         self.assertEqual(len(state["pending"]), 1)
+        self.assertIn("not_before", state["pending"][0])
         self.assertEqual(state["pending"][0]["attempts"], 2)
         self.assertEqual(
             state["pending"][0]["account_id"],
@@ -383,6 +385,153 @@ class SyncCheckpointBatchingTests(unittest.TestCase):
                 ("save", 3),
             ],
         )
+
+
+
+
+class DeferredTaskLifecycleTests(unittest.TestCase):
+
+    def setUp(self):
+        self.task = {
+            "account_id": "123456",
+            "level": "campaign",
+            "since": "2026-12-01",
+            "until": "2026-12-07",
+        }
+        self.account = {"account_id": "123456"}
+
+    def test_transient_task_is_queued_and_other_accounts_continue(self):
+        other_task = {
+            "account_id": "987654",
+            "level": "campaign",
+            "since": "2026-12-01",
+            "until": "2026-12-07",
+        }
+        client = unittest.mock.Mock()
+        client._is_transient_meta_error.return_value = True
+        state = {}
+
+        with (
+            patch.object(
+                main,
+                "process_task",
+                side_effect=[MetaAPIError("temporary service issue"), None],
+            ) as process_task,
+            patch.object(main, "save_sync_state"),
+            patch.object(main, "commit_progress"),
+            patch.object(main, "COMMIT_EVERY_TASKS", 50),
+        ):
+            completed = main.run_tasks(
+                client=client,
+                accounts_map={
+                    "123456": self.account,
+                    "987654": {"account_id": "987654"},
+                },
+                tasks=[self.task, other_task],
+                start_index=0,
+                state=state,
+                index_key="task_index",
+                phase_name="incremental",
+                started_at=time.monotonic(),
+                defer_transient_errors=True,
+                pending_key="pending",
+            )
+
+        self.assertFalse(completed)
+        self.assertEqual(state["task_index"], 2)
+        self.assertEqual(len(state["pending"]), 1)
+        self.assertEqual(state["pending"][0]["account_id"], "123456")
+        self.assertEqual(process_task.call_count, 2)
+
+    def test_deferred_task_is_not_retried_early_then_is_replayed_and_removed(self):
+        client = unittest.mock.Mock()
+        client._is_transient_meta_error.return_value = True
+        state = {}
+
+        with (
+            patch.object(
+                main,
+                "process_task",
+                side_effect=MetaAPIError(
+                    "temporary lockout",
+                    details={"defer_seconds": 3600},
+                ),
+            ),
+            patch.object(main, "save_sync_state"),
+            patch.object(main, "commit_progress"),
+        ):
+            completed = main.run_tasks(
+                client=client,
+                accounts_map={"123456": self.account},
+                tasks=[self.task],
+                start_index=0,
+                state=state,
+                index_key="task_index",
+                phase_name="incremental",
+                started_at=time.monotonic(),
+                defer_transient_errors=True,
+                pending_key="pending",
+            )
+
+        self.assertFalse(completed)
+        self.assertEqual(state["task_index"], 1)
+        self.assertEqual(len(state["pending"]), 1)
+        self.assertGreaterEqual(
+            (
+                datetime.fromisoformat(state["pending"][0]["not_before"])
+                - datetime.now().astimezone()
+            ).total_seconds(),
+            3500,
+        )
+
+        # A later scheduled run before not_before must not call Meta again.
+        with (
+            patch.object(main, "process_task") as process_task,
+            patch.object(main, "save_sync_state"),
+            patch.object(main, "commit_progress"),
+        ):
+            completed = main.run_tasks(
+                client=client,
+                accounts_map={"123456": self.account},
+                tasks=[self.task],
+                start_index=1,
+                state=state,
+                index_key="task_index",
+                phase_name="incremental",
+                started_at=time.monotonic(),
+                defer_transient_errors=True,
+                pending_key="pending",
+            )
+
+        self.assertFalse(completed)
+        process_task.assert_not_called()
+        self.assertEqual(len(state["pending"]), 1)
+
+        # Once the retry window has passed, a successful replay clears the queue.
+        state["pending"][0]["not_before"] = (
+            datetime.now().astimezone() - timedelta(minutes=1)
+        ).isoformat()
+        with (
+            patch.object(main, "process_task") as process_task,
+            patch.object(main, "save_sync_state"),
+            patch.object(main, "commit_progress"),
+        ):
+            completed = main.run_tasks(
+                client=client,
+                accounts_map={"123456": self.account},
+                tasks=[self.task],
+                start_index=1,
+                state=state,
+                index_key="task_index",
+                phase_name="incremental",
+                started_at=time.monotonic(),
+                defer_transient_errors=True,
+                pending_key="pending",
+            )
+
+        self.assertTrue(completed)
+        process_task.assert_called_once()
+        self.assertNotIn("pending", state)
 
 
 if __name__ == "__main__":

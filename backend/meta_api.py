@@ -1,6 +1,7 @@
 
 import json
 import logging
+import math
 import random
 import time
 from itertools import chain
@@ -348,6 +349,34 @@ class MetaAPIClient:
             "fbtrace_id": payload_trace_id or header_trace_id,
             "x_fb_trace_id": header_trace_id,
         }
+
+
+    @staticmethod
+    def _estimate_regain_access_wait_seconds(estimates: Any) -> Optional[int]:
+        """Return the largest valid Meta regain-access estimate (header values are minutes)."""
+        minutes = []
+
+        def collect(value: Any) -> None:
+            if isinstance(value, dict):
+                for nested in value.values():
+                    collect(nested)
+            elif isinstance(value, list):
+                for nested in value:
+                    collect(nested)
+            elif isinstance(value, bool) or value is None:
+                return
+            else:
+                try:
+                    parsed = float(value.strip() if isinstance(value, str) else value)
+                except (TypeError, ValueError):
+                    return
+                if math.isfinite(parsed) and parsed > 0:
+                    minutes.append(parsed)
+
+        collect(estimates)
+        if not minutes:
+            return None
+        return int(math.ceil(max(minutes) * 60))
 
     def _log_response_telemetry(
         self,
@@ -729,6 +758,23 @@ class MetaAPIClient:
             )
 
             if permanent or not retryable:
+                raise error
+
+            regain_wait_seconds = self._estimate_regain_access_wait_seconds(
+                response_telemetry["estimated_time_to_regain_access"]
+            )
+            if regain_wait_seconds is not None and regain_wait_seconds >= 300:
+                error.details["defer_seconds"] = regain_wait_seconds
+                logger.warning(
+                    "Meta signaled access recovery in approximately %.1f minutes; "
+                    "skipping futile immediate retries and deferring this task. "
+                    "HTTP=%s code=%s subcode=%s fbtrace_id=%s",
+                    regain_wait_seconds / 60,
+                    response.status_code,
+                    graph_code,
+                    graph_subcode,
+                    response_telemetry["fbtrace_id"] or "unavailable",
+                )
                 raise error
 
             if attempt >= MAX_RETRIES:
@@ -1147,6 +1193,9 @@ class MetaAPIClient:
             transient = self._is_transient_meta_error(exc)
 
             if transient:
+                if (getattr(exc, "details", None) or {}).get("defer_seconds"):
+                    raise
+
                 if transient_retry >= INSIGHTS_FIELD_SET_RETRIES:
                     # A service failure does not identify an unsupported
                     # field. Keep every requested field and fail the task so
