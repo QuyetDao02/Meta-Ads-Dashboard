@@ -12,6 +12,7 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 import main
+import backfill_history
 from meta_api import MetaAPIClient, MetaAPIError, MetaAPIRequestBudgetExceeded
 
 
@@ -672,6 +673,66 @@ class DeferredPhaseCheckpointTests(unittest.TestCase):
         self.assertNotIn("audit_pending_tasks", state)
         self.assertIn("last_audit", state)
         process_task.assert_called_once()
+
+
+class BackfillDeferredQueueTests(unittest.TestCase):
+
+    def test_backfill_respects_not_before_without_direct_pre_retry(self):
+        account = {
+            "account_id": "123456",
+            "id": "123456",
+            "name": "Test Account",
+            "currency": "VND",
+        }
+        since = "2026-01-01"
+        until = "2026-12-30"
+        with patch.object(main, "CHUNK_DAYS", 365):
+            tasks = main.build_initial_tasks(["123456"], since, until)
+
+        pending_task = {
+            "account_id": "123456",
+            "level": "campaign",
+            "since": "2026-12-24",
+            "until": "2026-12-30",
+            "attempts": 2,
+            "not_before": (
+                datetime.now().astimezone() + timedelta(hours=1)
+            ).isoformat(),
+            "last_error": "Meta temporary limit",
+        }
+        state = {
+            "backfill_since": since,
+            "backfill_until": until,
+            "backfill_account_ids": ["123456"],
+            "backfill_task_index": len(tasks),
+            "backfill_total_tasks": len(tasks),
+            "backfill_task_fingerprint": main.task_fingerprint(tasks),
+            "backfill_pending_tasks": [pending_task],
+            "backfill_complete": False,
+        }
+        client = unittest.mock.Mock()
+        client.validate_token.return_value = {"id": "test-user"}
+        client.get_ad_accounts.return_value = [account]
+
+        with (
+            patch.object(backfill_history, "setup_logging"),
+            patch.object(backfill_history, "validate_config"),
+            patch.object(backfill_history, "MetaAPIClient", return_value=client),
+            patch.object(backfill_history, "save_accounts"),
+            patch.object(backfill_history, "load_sync_state", return_value=state),
+            patch.object(backfill_history, "save_sync_state"),
+            patch.object(backfill_history, "commit_progress"),
+            patch.object(backfill_history, "CHUNK_DAYS", 365),
+            patch.object(main, "process_task") as process_task,
+        ):
+            completed = backfill_history.run_backfill()
+
+        self.assertFalse(completed)
+        self.assertFalse(state["backfill_complete"])
+        self.assertEqual(state["backfill_task_index"], len(tasks))
+        self.assertEqual(len(state["backfill_pending_tasks"]), 1)
+        process_task.assert_not_called()
+
 
 
 if __name__ == "__main__":
