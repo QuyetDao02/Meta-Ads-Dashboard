@@ -723,6 +723,9 @@ class BackfillDeferredQueueTests(unittest.TestCase):
             patch.object(backfill_history, "save_sync_state"),
             patch.object(backfill_history, "commit_progress"),
             patch.object(backfill_history, "CHUNK_DAYS", 365),
+            patch.object(main, "CHUNK_DAYS", 365),
+            patch.object(main, "save_sync_state"),
+            patch.object(main, "commit_progress"),
             patch.object(main, "process_task") as process_task,
         ):
             completed = backfill_history.run_backfill()
