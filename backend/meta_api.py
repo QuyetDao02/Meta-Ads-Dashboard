@@ -60,6 +60,11 @@ RETRYABLE_SUBCODES = {
 INSIGHTS_FIELD_SET_RETRIES = 3
 INSIGHTS_FIELD_SET_RETRY_BASE_SECONDS = 30
 
+# Repeated Insights service failures are not useful to hammer with the full
+# request retry budget. Defer known Meta outage signatures after a few tries.
+META_REPEAT_OUTAGE_DEFERRAL_ATTEMPTS = 3
+META_REPEAT_OUTAGE_MIN_DEFER_SECONDS = 5 * 60
+
 # Meta đôi khi trả HTTP 200 nhưng payload thiếu data trong lúc dịch vụ
 # Insights đang lỗi. Retry riêng trang hiện tại trước khi báo lỗi lên tầng field.
 PAGINATION_EMPTY_DATA_RETRIES = 3
@@ -770,6 +775,36 @@ class MetaAPIClient:
                     "skipping futile immediate retries and deferring this task. "
                     "HTTP=%s code=%s subcode=%s fbtrace_id=%s",
                     regain_wait_seconds / 60,
+                    response.status_code,
+                    graph_code,
+                    graph_subcode,
+                    response_telemetry["fbtrace_id"] or "unavailable",
+                )
+                raise error
+
+            # Meta commonly reports a zero regain estimate throughout a sustained
+            # code 1/subcode 99 or subcode 1504044 outage, then exposes the actual
+            # lockout window only after many timed-out retries. Stop early once
+            # the same known outage has repeated; the task layer will persist it
+            # and retry on a later workflow run without dropping any fields.
+            repeated_meta_outage = (
+                (graph_code == 1 and graph_subcode == 99)
+                or graph_subcode == 1504044
+            )
+            if (
+                repeated_meta_outage
+                and attempt + 1 >= META_REPEAT_OUTAGE_DEFERRAL_ATTEMPTS
+            ):
+                error.details["defer_seconds"] = max(
+                    META_REPEAT_OUTAGE_MIN_DEFER_SECONDS,
+                    regain_wait_seconds or 0,
+                )
+                logger.warning(
+                    "Meta repeated a known transient outage for %s consecutive "
+                    "requests; deferring this task for at least %.1f minutes. "
+                    "HTTP=%s code=%s subcode=%s fbtrace_id=%s",
+                    attempt + 1,
+                    error.details["defer_seconds"] / 60,
                     response.status_code,
                     graph_code,
                     graph_subcode,
