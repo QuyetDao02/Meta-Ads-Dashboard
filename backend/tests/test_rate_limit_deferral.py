@@ -62,6 +62,71 @@ class MetaRegainAccessDeferralTests(unittest.TestCase):
         self.assertEqual(caught.exception.graph_subcode, 99)
         self.assertEqual(caught.exception.details["defer_seconds"], 45 * 60)
 
+    def test_repeated_known_outage_defers_after_three_requests_without_estimate(self):
+        cases = [
+            (
+                500,
+                {
+                    "error": {
+                        "message": "An unknown error occurred",
+                        "code": 1,
+                        "error_subcode": 99,
+                    }
+                },
+            ),
+            (
+                400,
+                {
+                    "error": {
+                        "message": "Service temporarily unavailable",
+                        "code": 2,
+                        "error_subcode": 1504044,
+                    }
+                },
+            ),
+        ]
+
+        for status_code, payload in cases:
+            with self.subTest(status_code=status_code, payload=payload):
+                client = MetaAPIClient(access_token="test-token")
+                self.addCleanup(client.session.close)
+
+                response = Mock()
+                response.status_code = status_code
+                response.ok = False
+                response.text = json.dumps(payload)
+                response.headers = {
+                    "X-Business-Use-Case-Usage": json.dumps([
+                        {
+                            "type": "ads_insights",
+                            "estimated_time_to_regain_access": 0,
+                        }
+                    ])
+                }
+                response.json.return_value = payload
+
+                with (
+                    patch.object(
+                        client.session,
+                        "get",
+                        side_effect=[response, response, response],
+                    ) as get,
+                    patch.object(client, "_sleep_for_retry") as sleep,
+                ):
+                    with self.assertRaises(MetaAPIError) as caught:
+                        client._request(
+                            "GET",
+                            "https://graph.facebook.com/v25.0/act_123456/insights",
+                            {"level": "ad"},
+                        )
+
+                self.assertEqual(get.call_count, 3)
+                self.assertEqual(sleep.call_count, 2)
+                self.assertEqual(
+                    caught.exception.details["defer_seconds"],
+                    5 * 60,
+                )
+
     def test_field_group_does_not_repeat_a_deferred_lockout(self):
         client = MetaAPIClient(access_token="test-token")
         self.addCleanup(client.session.close)
