@@ -591,12 +591,17 @@ class DeferredPhaseCheckpointTests(unittest.TestCase):
         self.assertNotIn("initial_sync_pending_tasks", state)
         self.assertEqual(process_task.call_count, 3)
 
-    def test_incremental_checkpoint_is_retained_until_deferred_task_is_recovered(self):
+    def test_incremental_checkpoint_advances_while_deferred_task_remains_queued(self):
         state = {}
         transient = MetaAPIError("temporary Meta outage")
+        date_ranges = [
+            ("2026-12-24", "2026-12-30"),
+            ("2026-12-25", "2026-12-31"),
+            ("2026-12-25", "2026-12-31"),
+        ]
 
         with (
-            patch.object(main, "incremental_date_range", return_value=("2026-12-24", "2026-12-30")),
+            patch.object(main, "incremental_date_range", side_effect=date_ranges) as date_range,
             patch.object(main, "process_task", side_effect=[transient, None, None]),
             patch.object(main, "save_sync_state"),
             patch.object(main, "commit_progress"),
@@ -607,12 +612,34 @@ class DeferredPhaseCheckpointTests(unittest.TestCase):
                 state,
             )
 
-        self.assertFalse(completed)
-        self.assertEqual(state["incremental_sync_task_index"], 3)
+        # The current window is complete even though its exact failed task
+        # remains durably queued for a later retry.
+        self.assertTrue(completed)
+        self.assertNotIn("incremental_sync_since", state)
+        self.assertNotIn("incremental_sync_task_index", state)
         self.assertEqual(len(state["incremental_sync_pending_tasks"]), 1)
-        self.assertEqual(state["incremental_sync_since"], "2026-12-24")
-        self.assertNotIn("last_incremental_sync", state)
+        self.assertIn("last_incremental_sync", state)
 
+        # A retry that is not due must not block fetching the next date window.
+        with (
+            patch.object(main, "process_task") as process_task,
+            patch.object(main, "save_sync_state"),
+            patch.object(main, "commit_progress"),
+        ):
+            completed = main.run_incremental_sync(
+                self.client,
+                self.accounts,
+                state,
+            )
+
+        self.assertTrue(completed)
+        self.assertEqual(process_task.call_count, 3)
+        self.assertNotIn("incremental_sync_since", state)
+        self.assertEqual(len(state["incremental_sync_pending_tasks"]), 1)
+        self.assertEqual(date_range.call_count, 2)
+
+        # Once due, the deferred task is replayed and removed without
+        # preventing the same run from completing its current window.
         self._make_due(state, "incremental_sync_pending_tasks")
         with (
             patch.object(main, "process_task") as process_task,
@@ -626,12 +653,12 @@ class DeferredPhaseCheckpointTests(unittest.TestCase):
             )
 
         self.assertTrue(completed)
-        self.assertNotIn("incremental_sync_since", state)
+        self.assertEqual(process_task.call_count, 4)
         self.assertNotIn("incremental_sync_pending_tasks", state)
-        self.assertIn("last_incremental_sync", state)
-        process_task.assert_called_once()
+        self.assertNotIn("incremental_sync_since", state)
+        self.assertEqual(date_range.call_count, 3)
 
-    def test_audit_checkpoint_and_flag_remain_pending_until_recovery(self):
+    def test_audit_checkpoint_advances_while_deferred_task_remains_queued(self):
         state = {"audit_pending": True}
         transient = MetaAPIError("temporary Meta outage")
 
@@ -647,16 +674,17 @@ class DeferredPhaseCheckpointTests(unittest.TestCase):
                 state,
             )
 
-        self.assertFalse(completed)
-        self.assertTrue(state["audit_pending"])
-        self.assertEqual(state["audit_task_index"], 3)
+        self.assertTrue(completed)
+        self.assertFalse(state["audit_pending"])
+        self.assertNotIn("audit_since", state)
         self.assertEqual(len(state["audit_pending_tasks"]), 1)
-        self.assertIn("audit_since", state)
-        self.assertNotIn("last_audit", state)
+        self.assertIn("last_audit", state)
 
+        # A later scheduled audit retries the retained task when it is due.
+        state["audit_pending"] = True
         self._make_due(state, "audit_pending_tasks")
         with (
-            patch.object(main, "today_local", return_value=date(2026, 12, 30)),
+            patch.object(main, "today_local", return_value=date(2026, 12, 31)),
             patch.object(main, "process_task") as process_task,
             patch.object(main, "save_sync_state"),
             patch.object(main, "commit_progress"),
@@ -672,7 +700,53 @@ class DeferredPhaseCheckpointTests(unittest.TestCase):
         self.assertNotIn("audit_since", state)
         self.assertNotIn("audit_pending_tasks", state)
         self.assertIn("last_audit", state)
-        process_task.assert_called_once()
+        self.assertEqual(process_task.call_count, 4)
+
+    def test_run_does_not_let_deferred_audit_queue_starve_incremental_sync(self):
+        future_retry = (
+            datetime.now().astimezone() + timedelta(hours=1)
+        ).isoformat()
+        state = {
+            "initial_sync_complete": True,
+            "incremental_sync_pending_tasks": [{
+                "account_id": self.account_id,
+                "level": "ad",
+                "since": "2026-12-24",
+                "until": "2026-12-30",
+                "attempts": 1,
+                "not_before": future_retry,
+            }],
+            "audit_pending_tasks": [{
+                "account_id": self.account_id,
+                "level": "ad",
+                "since": "2026-12-24",
+                "until": "2026-12-30",
+                "attempts": 1,
+                "not_before": future_retry,
+            }],
+        }
+        client = unittest.mock.Mock()
+        client.validate_token.return_value = {"id": "test-user"}
+        client.get_ad_accounts.return_value = [{"account_id": self.account_id}]
+
+        with (
+            patch.object(main, "validate_config"),
+            patch.object(main, "MetaAPIClient", return_value=client),
+            patch.object(main, "get_account_map", return_value=self.accounts),
+            patch.object(main, "save_accounts"),
+            patch.object(main, "prune_expired_data", return_value={}),
+            patch.object(main, "load_sync_state", return_value=state),
+            patch.object(main, "save_sync_state"),
+            patch.object(main, "run_incremental_sync", return_value=True) as incremental,
+            patch.object(main, "run_recent_audit") as audit,
+            patch.object(main, "commit_progress"),
+            patch.object(main, "get_storage_stats", return_value={}),
+        ):
+            main.run()
+
+        incremental.assert_called_once_with(client, self.accounts, state)
+        audit.assert_not_called()
+        self.assertTrue(state["audit_pending"])
 
 
 class BackfillDeferredQueueTests(unittest.TestCase):
