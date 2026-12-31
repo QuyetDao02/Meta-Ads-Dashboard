@@ -601,6 +601,7 @@ def run_tasks(
     skip_missing_accounts=False,
     defer_transient_errors=False,
     pending_key=None,
+    allow_pending_queue_completion=False,
 ):
     total = len(tasks)
     completed = start_index
@@ -759,9 +760,30 @@ def run_tasks(
     # Also persist progress when a phase ends or its soft budget is reached.
     save_sync_state(state)
 
-    return completed >= total and not (
-        defer_transient_errors and pending_key and state.get(pending_key)
+    phase_tasks_complete = completed >= total
+    has_deferred_tasks = bool(
+        defer_transient_errors
+        and pending_key
+        and state.get(pending_key)
     )
+
+    # Incremental sync and audit may move their date window forward while
+    # retaining failed tasks in the durable retry queue. Initial sync and
+    # historical backfill keep the default strict behavior and cannot be
+    # marked complete while deferred tasks remain.
+    if phase_tasks_complete and has_deferred_tasks:
+        if not allow_pending_queue_completion:
+            return False
+
+        LOGGER.warning(
+            "%s task list completed with %s deferred task(s) still queued; "
+            "the date checkpoint can advance and the exact failed tasks "
+            "will be retried in a later run.",
+            phase_name,
+            len(state[pending_key]),
+        )
+
+    return phase_tasks_complete
 
 
 # ============================================================
@@ -938,6 +960,7 @@ def run_incremental_sync(client, accounts_map, state):
         started_at=started_at,
         defer_transient_errors=True,
         pending_key="incremental_sync_pending_tasks",
+        allow_pending_queue_completion=True,
     )
 
     if completed:
@@ -1040,6 +1063,7 @@ def run_recent_audit(client, accounts_map, state):
         started_at=started_at,
         defer_transient_errors=True,
         pending_key="audit_pending_tasks",
+        allow_pending_queue_completion=True,
     )
 
     if completed:
@@ -1197,11 +1221,10 @@ def run():
             state,
         )
 
-    elif (
-        state.get("audit_since")
-        or state.get("audit_pending")
-        or state.get("audit_pending_tasks")
-    ):
+    elif state.get("audit_since") or state.get("audit_pending"):
+        # Do not select the audit phase solely because its deferred retry
+        # queue is non-empty. Doing so would replay an ineligible task and
+        # starve incremental sync on every scheduled workflow run.
         LOGGER.info("A recent audit is pending.")
         run_recent_audit(
             client,
@@ -1209,19 +1232,15 @@ def run():
             state,
         )
 
-    elif (
-        state.get("incremental_sync_since")
-        or state.get("incremental_sync_pending_tasks")
-    ):
-        LOGGER.info("Resuming interrupted incremental sync.")
-        run_incremental_sync(
-            client,
-            accounts_map,
-            state,
-        )
-
     else:
-        LOGGER.info("Starting normal incremental sync.")
+        if (
+            state.get("incremental_sync_since")
+            or state.get("incremental_sync_pending_tasks")
+        ):
+            LOGGER.info("Resuming incremental sync with retained retry tasks.")
+        else:
+            LOGGER.info("Starting normal incremental sync.")
+
         completed = run_incremental_sync(
             client,
             accounts_map,
@@ -1229,7 +1248,8 @@ def run():
         )
 
         if completed:
-            # Schedule audit for the next workflow execution.
+            # Schedule audit after every completed incremental window,
+            # including runs that resumed from a deferred-task-only state.
             state["audit_pending"] = True
             save_sync_state(state)
 
