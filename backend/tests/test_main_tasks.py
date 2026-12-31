@@ -599,9 +599,10 @@ class DeferredPhaseCheckpointTests(unittest.TestCase):
             ("2026-12-25", "2026-12-31"),
             ("2026-12-25", "2026-12-31"),
         ]
+        date_range = unittest.mock.Mock(side_effect=date_ranges)
 
         with (
-            patch.object(main, "incremental_date_range", side_effect=date_ranges) as date_range,
+            patch.object(main, "incremental_date_range", date_range),
             patch.object(main, "process_task", side_effect=[transient, None, None]),
             patch.object(main, "save_sync_state"),
             patch.object(main, "commit_progress"),
@@ -622,6 +623,7 @@ class DeferredPhaseCheckpointTests(unittest.TestCase):
 
         # A retry that is not due must not block fetching the next date window.
         with (
+            patch.object(main, "incremental_date_range", date_range),
             patch.object(main, "process_task") as process_task,
             patch.object(main, "save_sync_state"),
             patch.object(main, "commit_progress"),
@@ -642,6 +644,7 @@ class DeferredPhaseCheckpointTests(unittest.TestCase):
         # preventing the same run from completing its current window.
         self._make_due(state, "incremental_sync_pending_tasks")
         with (
+            patch.object(main, "incremental_date_range", date_range),
             patch.object(main, "process_task") as process_task,
             patch.object(main, "save_sync_state"),
             patch.object(main, "commit_progress"),
